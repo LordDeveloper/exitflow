@@ -859,8 +859,22 @@
         #interfaceCards { margin-top: 12px; }
         #interfaceCards .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         .uplink-dns { display: grid; gap: 4px; margin-top: 8px; }
+        .uplink-dns-head { display: flex; align-items: center; gap: 8px; }
         .uplink-dns span, .uplink-dns small { color: var(--muted); font-size: 12px; line-height: 1.6; }
-        .uplink-dns button { width: auto; justify-self: start; font-variant-numeric: tabular-nums; }
+        .uplink-dns-addresses { display: flex; flex-wrap: wrap; gap: 6px; }
+        .uplink-dns button { width: auto; font-variant-numeric: tabular-nums; }
+        .uplink-dns-live {
+            width: 8px; height: 8px; border-radius: 50%; background: #34d399;
+            opacity: 0; flex: 0 0 auto;
+        }
+        .uplink-dns.is-live .uplink-dns-live { opacity: 1; animation: uplink-dns-blink 1.1s ease-in-out infinite; }
+        @keyframes uplink-dns-blink {
+            0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.65); }
+            50% { opacity: 0.2; box-shadow: 0 0 0 5px rgba(52, 211, 153, 0); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .uplink-dns.is-live .uplink-dns-live { animation: none; }
+        }
         #interfaceEditor { width: min(650px, 94vw); max-height: 90vh; overflow: auto; }
         #interfaceEditor fieldset { min-width: 0; margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
         #interfaceEditor [hidden] { display: none; }
@@ -1110,7 +1124,7 @@
                     <h2>مدیریت اینترفیس‌ها</h2>
                     <button type="button" id="interfacePingAllBtn" class="info compact" disabled>پینگ همگانی</button>
                 </div>
-                <p class="muted">هر اینترفیس یک DNS جدا دارد. همان آدرس را در تنظیمات کنسول وارد کنید. این DNS ترافیک را تونل نمی‌کند؛ فقط پرس‌وجوی DNS از همان اینترفیس خارج می‌شود و فقط دستگاهی که اینترنتش عادی است از آن جواب می‌گیرد.</p>
+                <p class="muted">هر اینترفیس دو آدرس DNS دارد. هر دو را در تنظیمات کنسول وارد کنید. این DNS ترافیک را تونل نمی‌کند؛ فقط پرس‌وجوی DNS از همان اینترفیس خارج می‌شود و فقط دستگاهی که اینترنتش عادی است از آن جواب می‌گیرد. نقطهٔ سبز وقتی چشمک می‌زند که کلاینتی در حال استفاده از آن است.</p>
                 <form id="exitConfigForm" class="exit-config">
                     <label class="exit-drop" for="exitConfigFile">
                         <span class="exit-drop-title">فایل کانفیگ WireGuard</span>
@@ -1845,6 +1859,7 @@
         stopLiveTimer();
         monitoring = false;
         interfaceDnsByName = new Map();
+        consoleDnsUse = new Map();
         consoleDnsSignature = '';
         consoleDnsTicket += 1;
         interfaceCards.replaceChildren();
@@ -5417,8 +5432,11 @@
         prevTimestamp = now;
 
         const mangleBytes = new Map();
+        const dnsBytes = new Map();
         let upstreamMangleBytes = 0;
         mangleRules.forEach((rule) => {
+            const dnsName = /^Exitflow dns ([A-Za-z0-9_.-]+)(?: secondary)?$/.exec(rule.comment || '');
+            if (dnsName) dnsBytes.set(dnsName[1], (dnsBytes.get(dnsName[1]) || 0) + (Number(rule.bytes) || 0));
             const mark = markOf(rule);
             if (mark === 'mv2tr') upstreamMangleBytes += Number(rule.bytes) || 0;
             const list = rule['src-address-list'] || '';
@@ -5469,6 +5487,7 @@
             };
             return rank(a) - rank(b) || a.name.localeCompare(b.name, 'en');
         });
+        noteConsoleDnsUse(dnsBytes, now);
         document.getElementById('wgTabCount').textContent = String(wgCatalog.filter(isListedWireGuardPeer).length);
         if (monitoring && !relayBusy && syncInstalledRelays(wgList, wgPeers)
             && !document.getElementById('tabWireguard').hidden) {
@@ -8025,14 +8044,41 @@
     const CONSOLE_DNS_NET = '172.31.253.';
     const CONSOLE_DNS_VIP_LIST = 'ef-dns-vips';
     const CONSOLE_DNS_VPN_LIST = 'ef-vpn-clients';
-    const CONSOLE_DNS_UPSTREAM = '1.1.1.1';
+    const CONSOLE_DNS_SLOTS = [
+        { secondary: false, upstream: '1.1.1.1' },
+        { secondary: true, upstream: '1.0.0.1' }
+    ];
     const CONSOLE_DNS_ANCHOR = '192.0.2.255';
+    const CONSOLE_DNS_USE_MS = 20000;
     let interfaceDnsByName = new Map();
+    let consoleDnsUse = new Map();
     let consoleDnsSignature = '';
     let consoleDnsTicket = 0;
 
-    function consoleDnsComment(name) {
-        return 'Exitflow dns ' + name;
+    function consoleDnsComment(name, secondary = false) {
+        return 'Exitflow dns ' + name + (secondary ? ' secondary' : '');
+    }
+
+    function consoleDnsComments(name) {
+        return CONSOLE_DNS_SLOTS.map(slot => consoleDnsComment(name, slot.secondary));
+    }
+
+    function consoleDnsRecentlyUsed(name, now = Date.now()) {
+        const seen = consoleDnsUse.get(name)?.seenAt || 0;
+        return Boolean(seen) && now - seen < CONSOLE_DNS_USE_MS;
+    }
+
+    function noteConsoleDnsUse(totals, now) {
+        const active = new Set();
+        totals.forEach((bytes, name) => {
+            const previous = consoleDnsUse.get(name);
+            const seenAt = previous && bytes > previous.bytes ? now : (previous?.seenAt || 0);
+            consoleDnsUse.set(name, { bytes, seenAt });
+            if (consoleDnsRecentlyUsed(name, now)) active.add(name);
+        });
+        for (const card of interfaceCards.querySelectorAll('[data-uplink-interface]')) {
+            card.querySelector('.uplink-dns')?.classList.toggle('is-live', active.has(card.dataset.uplinkInterface));
+        }
     }
 
     function consoleDnsMark(name) {
@@ -8054,10 +8100,17 @@
         return (toInt(base) & mask) === (toInt(ip) & mask);
     }
 
-    function tunnelAllowsDns(peers, name) {
+    function tunnelAllowsUpstream(peers, name, upstream) {
         return peers.some(peer => peer.interface === name && !isTrue(peer.disabled)
             && String(peer['allowed-address'] || '').split(',')
-                .some(prefix => prefixContainsIp(prefix, CONSOLE_DNS_UPSTREAM)));
+                .some(prefix => prefixContainsIp(prefix, upstream)));
+    }
+
+    function tunnelDnsWarning(peers, name) {
+        const missing = CONSOLE_DNS_SLOTS.filter(slot => !tunnelAllowsUpstream(peers, name, slot.upstream));
+        if (!missing.length) return '';
+        const addresses = missing.map(slot => slot.upstream).join(' و ');
+        return 'Peer فعال ' + addresses + ' را در AllowedIPs ندارد؛ تا باز نشود این DNS جواب نمی‌دهد';
     }
 
     async function addRouterRow(path, body) {
@@ -8114,12 +8167,12 @@
     }
 
     async function deleteConsoleDnsRules(name, kept, onlyPaths) {
-        const comment = consoleDnsComment(name);
+        const comments = new Set(consoleDnsComments(name));
         const paths = onlyPaths || ['/ip/firewall/mangle', '/ip/firewall/nat', '/ip/firewall/filter', '/ip/firewall/raw'];
         const groups = await Promise.all(paths.map(path => apiList(path + '?.proplist=.id,comment')));
         for (const [index, rows] of groups.entries()) {
             for (const row of rows) {
-                if (row.comment !== comment || !row['.id'] || (kept && kept.has(row['.id']))) continue;
+                if (!comments.has(row.comment) || !row['.id'] || (kept && kept.has(row['.id']))) continue;
                 await deleteById(paths[index], row['.id']);
             }
         }
@@ -8179,49 +8232,51 @@
         return rows.find(row => row.comment === comment && !isTrue(row.disabled) && predicate(row));
     }
 
-    async function ensureMarkedDnsRules(name, ip, snapshot) {
-        const comment = consoleDnsComment(name);
+    async function ensureMarkedDnsRules(name, slots, snapshot) {
         const mark = consoleDnsMark(name);
-        for (const protocol of ['udp', 'tcp']) {
-            if (!dnsRule(snapshot.mangles, comment, row => row.chain === 'prerouting' && row.action === 'mark-connection' && row.protocol === protocol)) {
-                await addRouterRow('/ip/firewall/mangle', {
-                    chain: 'prerouting',
-                    action: 'mark-connection',
-                    protocol,
-                    'dst-address': ip,
-                    'dst-port': '53',
-                    'src-address-list': '!' + CONSOLE_DNS_VPN_LIST,
-                    'new-connection-mark': mark,
-                    passthrough: 'yes',
-                    comment
-                });
-            }
-            if (!dnsRule(snapshot.mangles, comment, row => row.chain === 'prerouting' && row.action === 'mark-routing' && row.protocol === protocol)) {
-                await addRouterRow('/ip/firewall/mangle', {
-                    chain: 'prerouting',
-                    action: 'mark-routing',
-                    protocol,
-                    'dst-address': ip,
-                    'dst-port': '53',
-                    'src-address-list': '!' + CONSOLE_DNS_VPN_LIST,
-                    'new-routing-mark': name,
-                    passthrough: 'yes',
-                    comment
-                });
-            }
-            if (!dnsRule(snapshot.nats, comment, row => row.chain === 'dstnat' && row.protocol === protocol)) {
-                await addRouterRow('/ip/firewall/nat', {
-                    chain: 'dstnat',
-                    action: 'dst-nat',
-                    protocol,
-                    'dst-address': ip,
-                    'dst-port': '53',
-                    'connection-mark': mark,
-                    'src-address-list': '!' + CONSOLE_DNS_VPN_LIST,
-                    'to-addresses': CONSOLE_DNS_UPSTREAM,
-                    'to-ports': '53',
-                    comment
-                });
+        const comment = consoleDnsComment(name);
+        for (const slot of slots) {
+            for (const protocol of ['udp', 'tcp']) {
+                if (!dnsRule(snapshot.mangles, slot.comment, row => row.chain === 'prerouting' && row.action === 'mark-connection' && row.protocol === protocol && ipOnly(row['dst-address']) === slot.ip)) {
+                    await addRouterRow('/ip/firewall/mangle', {
+                        chain: 'prerouting',
+                        action: 'mark-connection',
+                        protocol,
+                        'dst-address': slot.ip,
+                        'dst-port': '53',
+                        'src-address-list': '!' + CONSOLE_DNS_VPN_LIST,
+                        'new-connection-mark': mark,
+                        passthrough: 'yes',
+                        comment: slot.comment
+                    });
+                }
+                if (!dnsRule(snapshot.mangles, slot.comment, row => row.chain === 'prerouting' && row.action === 'mark-routing' && row.protocol === protocol && ipOnly(row['dst-address']) === slot.ip)) {
+                    await addRouterRow('/ip/firewall/mangle', {
+                        chain: 'prerouting',
+                        action: 'mark-routing',
+                        protocol,
+                        'dst-address': slot.ip,
+                        'dst-port': '53',
+                        'src-address-list': '!' + CONSOLE_DNS_VPN_LIST,
+                        'new-routing-mark': name,
+                        passthrough: 'yes',
+                        comment: slot.comment
+                    });
+                }
+                if (!dnsRule(snapshot.nats, slot.comment, row => row.chain === 'dstnat' && row.protocol === protocol && ipOnly(row['dst-address']) === slot.ip)) {
+                    await addRouterRow('/ip/firewall/nat', {
+                        chain: 'dstnat',
+                        action: 'dst-nat',
+                        protocol,
+                        'dst-address': slot.ip,
+                        'dst-port': '53',
+                        'connection-mark': mark,
+                        'src-address-list': '!' + CONSOLE_DNS_VPN_LIST,
+                        'to-addresses': slot.upstream,
+                        'to-ports': '53',
+                        comment: slot.comment
+                    });
+                }
             }
         }
         let filter = dnsRule(snapshot.filters, comment, row => row.chain === 'forward' && row.action === 'accept');
@@ -8245,8 +8300,8 @@
         }
     }
 
-    async function ensureConsoleDnsAddress(name, addresses) {
-        const comment = consoleDnsComment(name);
+    async function ensureConsoleDnsAddress(name, addresses, secondary) {
+        const comment = consoleDnsComment(name, secondary);
         const owned = addresses.filter(row => row.comment === comment && isIpv4(ipOnly(row.address)));
         const keeper = owned[0];
         for (const extra of owned.slice(1)) {
@@ -8272,8 +8327,7 @@
         return ip;
     }
 
-    async function ensureConsoleDnsVip(name, ip, lists) {
-        const comment = consoleDnsComment(name);
+    async function ensureConsoleDnsVip(name, ip, lists, comment = consoleDnsComment(name)) {
         const rows = lists.filter(row => row.list === CONSOLE_DNS_VIP_LIST && row.comment === comment);
         const keeper = rows.find(row => ipOnly(row.address) === ip) || rows[0];
         for (const extra of rows) {
@@ -8317,10 +8371,9 @@
         }
     }
 
-    async function ensureDnsDown(name, ip, raws) {
-        const comment = consoleDnsComment(name);
+    async function ensureDnsDown(comment, ip, raws) {
         for (const protocol of ['udp', 'tcp']) {
-            if (raws.some(row => row.comment === comment && row.protocol === protocol && row.action === 'drop' && !isTrue(row.disabled))) continue;
+            if (raws.some(row => row.comment === comment && row.protocol === protocol && row.action === 'drop' && ipOnly(row['dst-address']) === ip && !isTrue(row.disabled))) continue;
             await addRouterRow('/ip/firewall/raw', {
                 chain: 'prerouting',
                 action: 'drop',
@@ -8338,11 +8391,12 @@
             apiList('/ip/address?.proplist=.id,comment'),
             apiList('/ip/firewall/address-list?.proplist=.id,list,comment')
         ]);
+        const comments = new Set(consoleDnsComments(name));
         for (const row of addresses) {
-            if (row.comment === consoleDnsComment(name) && row['.id']) await deleteById('/ip/address', row['.id']);
+            if (comments.has(row.comment) && row['.id']) await deleteById('/ip/address', row['.id']);
         }
         for (const row of lists) {
-            if (row.list === CONSOLE_DNS_VIP_LIST && row.comment === consoleDnsComment(name) && row['.id']) {
+            if (row.list === CONSOLE_DNS_VIP_LIST && comments.has(row.comment) && row['.id']) {
                 await deleteById('/ip/firewall/address-list', row['.id']);
             }
         }
@@ -8357,14 +8411,18 @@
             apiList('/ip/address?.proplist=.id,comment'),
             apiList('/ip/firewall/address-list?.proplist=.id,list,comment')
         ]);
-        for (const row of addresses) {
-            if (row.comment === consoleDnsComment(oldName) && row['.id']) {
-                await apiFetch('/ip/address/' + assertId(row['.id']), 'PATCH', { comment: consoleDnsComment(newName) });
+        for (const secondary of [false, true]) {
+            const oldComment = consoleDnsComment(oldName, secondary);
+            const newComment = consoleDnsComment(newName, secondary);
+            for (const row of addresses) {
+                if (row.comment === oldComment && row['.id']) {
+                    await apiFetch('/ip/address/' + assertId(row['.id']), 'PATCH', { comment: newComment });
+                }
             }
-        }
-        for (const row of lists) {
-            if (row.list === CONSOLE_DNS_VIP_LIST && row.comment === consoleDnsComment(oldName) && row['.id']) {
-                await apiFetch('/ip/firewall/address-list/' + assertId(row['.id']), 'PATCH', { comment: consoleDnsComment(newName) });
+            for (const row of lists) {
+                if (row.list === CONSOLE_DNS_VIP_LIST && row.comment === oldComment && row['.id']) {
+                    await apiFetch('/ip/firewall/address-list/' + assertId(row['.id']), 'PATCH', { comment: newComment });
+                }
             }
         }
         await deleteConsoleDnsRules(oldName);
@@ -8391,25 +8449,30 @@
         for (const iface of uplinks) {
             const disabled = isTrue(iface.disabled);
             try {
-                const ip = await ensureConsoleDnsAddress(iface.name, addresses);
-                await ensureConsoleDnsVip(iface.name, ip, lists);
+                const slots = [];
+                for (const slot of CONSOLE_DNS_SLOTS) {
+                    const ip = await ensureConsoleDnsAddress(iface.name, addresses, slot.secondary);
+                    const comment = consoleDnsComment(iface.name, slot.secondary);
+                    await ensureConsoleDnsVip(iface.name, ip, lists, comment);
+                    slots.push({ ...slot, ip, comment });
+                }
+                const ips = slots.map(slot => slot.ip);
                 if (disabled) {
-                    await ensureDnsDown(iface.name, ip, raws);
+                    for (const slot of slots) await ensureDnsDown(slot.comment, slot.ip, raws);
                     await deleteConsoleDnsRules(iface.name, null, ['/ip/firewall/mangle', '/ip/firewall/nat', '/ip/firewall/filter']);
-                    result.set(iface.name, { ip, state: 'off', detail: 'اینترفیس خاموش است و این DNS جواب نمی‌دهد' });
+                    result.set(iface.name, { ips, ip: ips[0], state: 'off', detail: 'اینترفیس خاموش است و این DNS جواب نمی‌دهد' });
                     continue;
                 }
+                const comments = new Set(slots.map(slot => slot.comment));
                 for (const row of raws) {
-                    if (row.comment === consoleDnsComment(iface.name) && row.action === 'drop' && row['.id']) {
+                    if (comments.has(row.comment) && row.action === 'drop' && row['.id']) {
                         await deleteById('/ip/firewall/raw', row['.id']);
                     }
                 }
                 await ensureConsoleDnsExit(iface.name, snapshot);
-                await ensureMarkedDnsRules(iface.name, ip, snapshot);
-                const detail = tunnelAllowsDns(peers, iface.name)
-                    ? ''
-                    : 'Peer فعال، 1.1.1.1 را در AllowedIPs ندارد؛ تا آن را باز نکنید این DNS جواب نمی‌دهد';
-                result.set(iface.name, { ip, state: detail ? 'warn' : 'ready', detail });
+                await ensureMarkedDnsRules(iface.name, slots, snapshot);
+                const detail = tunnelDnsWarning(peers, iface.name);
+                result.set(iface.name, { ips, ip: ips[0], state: detail ? 'warn' : 'ready', detail });
             } catch (error) {
                 result.set(iface.name, { state: 'error', detail: error.message });
             }
@@ -8417,7 +8480,7 @@
         await ensureDirectOnlyDnsDrops(raws);
         const names = new Set(uplinks.map(iface => iface.name));
         const staleComment = comment => {
-            const match = /^Exitflow dns ([A-Za-z0-9_.-]+)$/.exec(comment || '');
+            const match = /^Exitflow dns ([A-Za-z0-9_.-]+)(?: secondary)?$/.exec(comment || '');
             return match && !names.has(match[1]);
         };
         for (const row of addresses) {
@@ -8442,7 +8505,7 @@
     }
 
     function provisionConsoleDns(interfaces, router) {
-        const signature = interfaces
+        const signature = 'dns2|' + interfaces
             .filter(iface => iface.name && !/^mv-wg-/i.test(iface.name))
             .map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1'))
             .sort()
@@ -8470,29 +8533,51 @@
         const box = card.querySelector('.uplink-dns');
         if (!box) return;
         box.replaceChildren();
+        box.classList.toggle('is-live', consoleDnsRecentlyUsed(card.dataset.uplinkInterface));
+        const head = document.createElement('div');
+        head.className = 'uplink-dns-head';
         const title = document.createElement('span');
         title.textContent = 'DNS کنسول';
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'ghost compact';
-        button.dir = 'ltr';
+        const live = document.createElement('span');
+        live.className = 'uplink-dns-live';
+        live.title = 'کلاینت در حال استفاده از این DNS';
+        head.append(title, live);
+        const addresses = document.createElement('div');
+        addresses.className = 'uplink-dns-addresses';
         const note = document.createElement('small');
-        if (info?.ip) {
-            button.textContent = info.ip;
-            button.dataset.dnsCopy = info.ip;
-            button.title = 'کپی آدرس DNS';
-            button.setAttribute('aria-label', 'کپی DNS ' + info.ip);
+        const ips = info?.ips?.length ? info.ips : (info?.ip ? [info.ip] : []);
+        if (ips.length) {
+            ips.forEach((ip, index) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'ghost compact';
+                button.dir = 'ltr';
+                button.textContent = ip;
+                button.dataset.dnsCopy = ip;
+                const label = index === 0 ? 'اول' : 'دوم';
+                button.title = 'کپی DNS ' + label;
+                button.setAttribute('aria-label', 'کپی DNS ' + label + ' ' + ip);
+                addresses.append(button);
+            });
             note.textContent = info.detail || 'فقط اینترنت عادی · بقیه ترافیک مستقیم می‌ماند';
         } else if (info?.state === 'error') {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'ghost compact';
             button.textContent = 'ناموفق';
             button.disabled = true;
+            addresses.append(button);
             note.textContent = info.detail || 'ساختن DNS ناموفق بود';
         } else {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'ghost compact';
             button.textContent = 'در حال ساخت…';
             button.disabled = true;
+            addresses.append(button);
             note.textContent = 'فقط برای کلاینت با اینترنت عادی';
         }
-        box.append(title, button, note);
+        box.append(head, addresses, note);
     }
 
     interfaceCards.addEventListener('click', async event => {

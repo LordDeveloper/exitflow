@@ -1443,6 +1443,7 @@
     let wgInterfaces = [];
     let addressLists = [];
     let gameSplitRoutes = new Map();
+    let gameTestHostReady = false;
     let dhcpLeases = [];
     let visibleClientCount = 0;
     const peerTests = new Map();
@@ -1661,7 +1662,8 @@
         '192.159.188.0/22',
         '192.195.204.0/24',
         '205.166.76.0/24',
-        '207.108.201.0/24'
+        '207.108.201.0/24',
+        'ifconfig.me'
     ];
     const GAME_LAN_PREFIXES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
 
@@ -1808,6 +1810,7 @@
         wgInterfaces = [];
         addressLists = [];
         gameSplitRoutes = new Map();
+        gameTestHostReady = false;
         dhcpLeases = [];
         wgCatalog = [];
         latestClientRows = [];
@@ -2973,7 +2976,7 @@
     }
 
     function clientRouteKey(row) {
-        return listsForIp(row.ip)[0] || '';
+        return gameSplitRoutes.get(row.ip) || listsForIp(row.ip)[0] || '';
     }
 
     function clientRoutePrefix(key) {
@@ -5176,6 +5179,13 @@
             const ip = ipOnly(row.address);
             if (peer && isIpv4(ip)) gameSplitRoutes.set(ip, peer);
         });
+        if (gameSplitRoutes.size && !gameTestHostReady) {
+            try {
+                const added = await ensureAddressPrefixes(GAME_SERVER_LIST, ['ifconfig.me'], 'Exitflow game server');
+                gameTestHostReady = true;
+                if (added) await flushClientConnections(new Set(gameSplitRoutes.keys()));
+            } catch (err) { /* retry on the next refresh */ }
+        }
         addressLists = addrLists.filter((row) => row.list && isClientAddressList(row.list) && !isTrue(row.disabled));
 
         const ifaceByName = new Map();

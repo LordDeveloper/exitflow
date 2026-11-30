@@ -803,10 +803,42 @@
             .relay-settings, .relay-toolbar { grid-template-columns: minmax(0, 1fr); }
         }
 
+        .client-view-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
         .client-filters { margin: 12px 0 16px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
         .client-filters summary { cursor: pointer; font-weight: 700; }
         .client-filter-fields { display: grid; grid-template-columns: minmax(0, 2fr) 1fr auto auto; gap: 10px; align-items: end; margin-top: 10px; }
         .client-filter-fields > label:not(.switch) { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+        #clientCards.client-cards.is-grouped {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .client-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            min-width: 0;
+            padding: 12px;
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            background: #101826;
+        }
+        .client-group-head {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .client-group-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+        .client-group-title span { font-size: 12px; }
+        .client-group-head h3 {
+            margin: 0;
+            font-size: 14px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            overflow-wrap: anywhere;
+        }
+        .client-group-head .muted { font-size: 12px; white-space: nowrap; }
         #interfaceCards { margin-top: 12px; }
         #interfaceCards .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         #interfaceEditor { width: min(650px, 94vw); max-height: 90vh; overflow: auto; }
@@ -930,7 +962,7 @@
 
     <div class="tab-bar" id="mainTabs">
         <div class="tab-list" role="tablist">
-            <button type="button" class="tab active" data-tab="clients" role="tab" aria-selected="true" aria-controls="tabClients">کلاینت‌ها</button>
+            <button type="button" class="tab active" data-tab="clients" role="tab" aria-selected="true" aria-controls="tabClients">کلاینت‌ها <span class="tab-count" id="clientsTabCount">0</span></button>
             <button type="button" class="tab" data-tab="chr" role="tab" aria-selected="false" aria-controls="tabChr">تنظیمات DHCP</button>
             <button type="button" class="tab" data-tab="wireguard" role="tab" aria-selected="false" aria-controls="tabWireguard">اینترفیس‌های WireGuard <span class="tab-count" id="wgTabCount">0</span></button>
             <button type="button" class="tab" data-tab="interfaces" role="tab" aria-selected="false" aria-controls="tabInterfaces">مدیریت اینترفیس‌ها</button>
@@ -947,7 +979,14 @@
         <section class="card">
             <div class="header-flex">
                 <h2>دستگاه‌های شبکه</h2>
-                <span id="clientResultsCount" class="muted" role="status"></span>
+                <div class="client-view-tools">
+                    <label class="switch" for="groupByInterface" title="دستگاه‌ها را بر اساس اینترفیس گروه‌بندی کن">
+                        <input type="checkbox" id="groupByInterface">
+                        <span class="switch-ui" aria-hidden="true"></span>
+                        <span>نمایش گروهی</span>
+                    </label>
+                    <span id="clientResultsCount" class="muted" role="status"></span>
+                </div>
             </div>
             <details class="client-filters" open>
                 <summary>جست‌وجوی پیشرفته</summary>
@@ -1349,6 +1388,7 @@
     const LS_PASS = 'mullvadDash.password';
     const LS_LOGGED_IN = 'mullvadDash.loggedIn';
     const LS_WIRED = 'mullvadDash.showWired';
+    const LS_GROUP = 'mullvadDash.groupByInterface';
     const DEFAULT_ROUTER_IP = '192.168.0.150';
     const POLL_MS = 2000;
     const SPEED_GAP_MAX = 15;
@@ -1699,6 +1739,7 @@
         selectedRelayNodes.clear();
         peerTrafficTests.clear();
         peerTests.clear();
+        document.getElementById('clientsTabCount').textContent = '0';
         document.getElementById('wgTabCount').textContent = '0';
         renderRelayManagement();
         setHeal('');
@@ -2731,6 +2772,67 @@
         return Boolean(box && box.checked);
     }
 
+    function groupByInterfaceEnabled() {
+        const box = document.getElementById('groupByInterface');
+        return Boolean(box && box.checked);
+    }
+
+    function clientIfaceKey(row) {
+        return String(row && row.iface || '').trim();
+    }
+
+    function clientIfaceLabel(key) {
+        return key || 'بدون اینترفیس';
+    }
+
+    function groupedClientIps(rows) {
+        const byIface = new Map();
+        for (const row of rows) {
+            const key = clientIfaceKey(row);
+            if (!byIface.has(key)) byIface.set(key, []);
+            byIface.get(key).push(row.ip);
+        }
+        const order = [...byIface.keys()].sort((a, b) => {
+            if (!a !== !b) return a ? -1 : 1;
+            return a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' });
+        });
+        return { order, byIface };
+    }
+
+    function buildClientGroup(key) {
+        const group = document.createElement('section');
+        group.className = 'client-group';
+        group.dataset.groupKey = key;
+        group.innerHTML = `
+            <header class="client-group-head">
+                <div class="client-group-title">
+                    <span class="muted">اینترفیس</span>
+                    <h3 dir="ltr"></h3>
+                </div>
+                <span class="muted" data-field="count"></span>
+            </header>
+            <div class="client-group-cards client-cards"></div>
+        `;
+        return group;
+    }
+
+    function paintClientGroup(group, key, count) {
+        const prefix = group.querySelector('.client-group-title span');
+        prefix.hidden = !key;
+        setText(group.querySelector('h3'), clientIfaceLabel(key));
+        setText(group.querySelector('[data-field="count"]'), `${count} دستگاه`);
+    }
+
+    function flattenClientGroups(container) {
+        for (const group of [...container.querySelectorAll(':scope > .client-group')]) {
+            const nest = group.querySelector('.client-group-cards');
+            if (nest) {
+                for (const child of [...nest.children]) container.append(child);
+            }
+            group.remove();
+        }
+    }
+
     function clientIdentity(client) {
         const mac = String(client.mac || '').replace(/[:-]/g, '').toLowerCase();
         return /^[0-9a-f]{12}$/.test(mac) && mac !== '000000000000' ? 'mac:' + mac : 'ip:' + client.ip;
@@ -2771,7 +2873,7 @@
             if (!showWiredEnabled() && row.source === 'arp' && !lists.length) return false;
             if (route && (lists.length ? 'vpn' : 'direct') !== route) return false;
             if (!showOffline && row.offline) return false;
-            return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, ...lists].join(' '), query);
+            return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, row.iface, ...lists].join(' '), query);
         });
     }
 
@@ -2779,7 +2881,15 @@
         const rows = visibleClientRows();
         visibleClientCount = rows.length;
         setText(document.getElementById('clientResultsCount'), monitoring ? `${rows.length} دستگاه` : '');
-        const sortedIps = rows.map((row) => row.ip);
+        setText(
+            document.getElementById('clientsTabCount'),
+            String(monitoring ? latestClientRows.filter((row) => !row.offline).length : 0)
+        );
+        const grouped = groupByInterfaceEnabled();
+        const groups = grouped ? groupedClientIps(rows) : null;
+        const sortedIps = groups
+            ? groups.order.flatMap((key) => groups.byIface.get(key) || [])
+            : rows.map((row) => row.ip);
         clientKeyOrder = stableKeys(clientKeyOrder, sortedIps);
         clientView.clear();
         rows.forEach((row) => {
@@ -2794,6 +2904,7 @@
                 here: row.here,
                 offline: Boolean(row.offline),
                 source: row.source,
+                iface: clientIfaceKey(row),
                 kind: row.kind,
                 assigned: lists[0] || '',
                 badge: badgeHtml(lists),
@@ -2806,6 +2917,12 @@
         });
         const cards = document.getElementById('clientCards');
         cards.dataset.empty = monitoring ? 'دستگاهی با این فیلترها پیدا نشد.' : 'ابتدا به روتر متصل شوید.';
+        cards.classList.toggle('is-grouped', grouped);
+        if (grouped) {
+            renderGroupedClientCards(cards, groups);
+            return;
+        }
+        flattenClientGroups(cards);
         const empty = cards.querySelector('[data-placeholder]');
         if (empty) setText(empty, cards.dataset.empty);
         syncKeyed(
@@ -2814,6 +2931,69 @@
             () => buildClientRow(),
             (row, key) => renderClientRow(row, clientView.get(key))
         );
+    }
+
+    function renderGroupedClientCards(container, groups) {
+        const placeholder = container.querySelector('[data-placeholder]');
+        if (!clientKeyOrder.length) {
+            flattenClientGroups(container);
+            Array.from(container.querySelectorAll('[data-key]')).forEach((el) => el.remove());
+            if (!placeholder) {
+                const note = document.createElement('div');
+                note.dataset.placeholder = '1';
+                note.className = 'empty';
+                note.textContent = container.dataset.empty || '';
+                container.appendChild(note);
+            } else {
+                setText(placeholder, container.dataset.empty);
+            }
+            return;
+        }
+        if (placeholder) placeholder.remove();
+
+        const wantedIps = new Set(clientKeyOrder);
+        const wantedGroups = new Set(groups.order);
+        for (const group of [...container.querySelectorAll(':scope > .client-group')]) {
+            if (!wantedGroups.has(group.dataset.groupKey)) {
+                const nest = group.querySelector('.client-group-cards');
+                if (nest) {
+                    for (const child of [...nest.children]) container.append(child);
+                }
+                group.remove();
+            }
+        }
+
+        groups.order.forEach((groupKey, index) => {
+            const ips = (groups.byIface.get(groupKey) || []).filter((ip) => wantedIps.has(ip));
+            const stableIps = stableKeys(
+                clientKeyOrder.filter((ip) => ips.includes(ip)),
+                ips
+            );
+            let group = container.querySelector(`:scope > [data-group-key="${CSS.escape(groupKey)}"]`);
+            if (!group) {
+                group = buildClientGroup(groupKey);
+                container.append(group);
+            }
+            paintClientGroup(group, groupKey, stableIps.length);
+            const nest = group.querySelector('.client-group-cards');
+            stableIps.forEach((ip, cardIndex) => {
+                let card = container.querySelector(`[data-key="${CSS.escape(ip)}"]`);
+                if (!card) {
+                    card = buildClientRow();
+                    card.dataset.key = ip;
+                }
+                renderClientRow(card, clientView.get(ip));
+                const at = nest.children[cardIndex];
+                if (at !== card) nest.insertBefore(card, at || null);
+            });
+            const at = container.children[index];
+            if (at !== group) container.insertBefore(group, at || null);
+        });
+
+        Array.from(container.querySelectorAll('[data-key]')).forEach((el) => {
+            if (!wantedIps.has(el.dataset.key)) el.remove();
+        });
+        Array.from(container.querySelectorAll(':scope > .client-card')).forEach((el) => el.remove());
     }
 
     function setText(el, value) {
@@ -5120,14 +5300,19 @@
         }
     }
 
-    function loadWiredPref() {
-        const box = document.getElementById('showWired');
+    function loadTogglePref(id, key) {
+        const box = document.getElementById(id);
         if (!box) return;
         try {
-            box.checked = localStorage.getItem(LS_WIRED) === '1';
+            box.checked = localStorage.getItem(key) === '1';
         } catch (err) {
             box.checked = false;
         }
+    }
+
+    function loadWiredPref() {
+        loadTogglePref('showWired', LS_WIRED);
+        loadTogglePref('groupByInterface', LS_GROUP);
     }
 
     function loadSavedLogin() {
@@ -5783,6 +5968,11 @@
 
     document.getElementById('showWired').addEventListener('change', (event) => {
         try { localStorage.setItem(LS_WIRED, event.target.checked ? '1' : '0'); } catch (err) { /* private mode */ }
+        if (latestClientRows.length || monitoring) renderClientCards();
+    });
+    document.getElementById('groupByInterface').addEventListener('change', (event) => {
+        try { localStorage.setItem(LS_GROUP, event.target.checked ? '1' : '0'); } catch (err) { /* private mode */ }
+        if (!event.target.checked) clientKeyOrder = [];
         if (latestClientRows.length || monitoring) renderClientCards();
     });
     document.getElementById('clientSearch').addEventListener('input', renderClientCards);

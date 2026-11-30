@@ -1642,8 +1642,8 @@
     const GAME_SERVER_LIST = 'game-servers';
     const GAME_LAN_LIST = 'game-lan';
     const GAME_LABEL = /xbox|playstation|\bps[45]\b|nintendo|steam\s*deck|بازی|گیم|\bgame\b|\bgaming\b|\bswitch\b/i;
-    const GAME_UDP_PORTS = '!53,123,443';
-    const GAME_TCP_PORTS = '3074,3478-3480,5223,6667,12400,15115,28910,29900-29901,29920';
+    const GAME_UDP_PORTS = '!53,123';
+    const GAME_TCP_PORTS = '!53';
     const GAME_SERVER_PREFIXES = [
         '134.170.28.0/23',
         '191.232.80.128/25',
@@ -1716,7 +1716,7 @@
         'gfx.ms',
         'mp.microsoft.com'
     ];
-    const GAME_LAN_PREFIXES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
+    const GAME_LAN_PREFIXES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '255.255.255.255/32'];
 
     function isGameLabeled(row) {
         const named = clientDisplayName(row);

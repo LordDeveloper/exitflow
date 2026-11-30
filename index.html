@@ -745,7 +745,7 @@
         .relay-icon[data-icon="traffic"] { background: #1c3338; color: #c2e7f2; border-color: #2d5d68; }
         .relay-icon[data-icon="trace"] { background: #2e2642; color: #e0d4ff; border-color: #53407a; }
         .relay-icon[data-icon="restart"] { background: #3a2e22; color: #ffd7a8; border-color: #6a4e30; }
-        .relay-icon[data-icon="edit"], .relay-icon[data-icon="swap"] { background: #243044; color: #d5e2f7; border-color: #3d5270; }
+        .relay-icon[data-icon="edit"], .relay-icon[data-icon="swap"], .relay-icon[data-icon="game"] { background: #243044; color: #d5e2f7; border-color: #3d5270; }
         .relay-change-card { width: min(460px, 96vw); }
         #relayChangeModal .modal-head h3 { color: #d5eee4; }
         .relay-change-list { display: grid; gap: 8px; max-height: min(50vh, 420px); overflow: auto; }
@@ -883,13 +883,13 @@
         .client-metrics .client-session { grid-column: 1 / -1; }
         .client-card .peer-picker, .client-card .peer-picker-btn { width: 100%; min-width: 0; }
         .switch[hidden] { display: none; }
-        .client-game-split { width: 100%; white-space: normal; line-height: 1.45; }
         .client-card .peer-option-name { display: flex; align-items: center; gap: 6px; }
         .client-change-status { margin: 0; font-size: 12px; color: var(--muted); }
         .client-change-status:empty { display: none; }
         .client-card .relay-actions { margin-top: auto; border-color: var(--border); }
         .client-card .relay-icon[hidden] { display: none; }
-        body.is-busy .client-card .relay-actions button, body.is-busy .client-card .peer-picker-btn, body.is-busy .client-game-split,
+        .client-card .relay-icon[data-action="game-split"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
+        body.is-busy .client-card .relay-actions button, body.is-busy .client-card .peer-picker-btn,
         body.is-busy .client-group [data-action="add-client"] { pointer-events: none; }
         @media (max-width: 750px) { .client-filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
@@ -1000,7 +1000,7 @@
             <div class="header-flex">
                 <div>
                     <h2>دستگاه‌های شبکه</h2>
-                    <p class="muted" style="margin: 4px 0 0; font-size: 12px;">سوئیچ سرور بازی فقط برای دستگاهی است که نام، نام نمایشی یا توضیح DHCP آن کنسول، Xbox، PlayStation، Nintendo یا بازی باشد.</p>
+                    <p class="muted" style="margin: 4px 0 0; font-size: 12px;">آیکن ترافیک بازی کنار دکمه‌های کارت است و فقط برای کنسول یا دستگاهی با نام یا توضیح «بازی» دیده می‌شود. با فعال بودنش، فقط سرورهای بازی از اینترفیس انتخاب‌شده می‌روند.</p>
                 </div>
                 <div class="client-view-tools">
                     <label class="switch" for="groupByInterface" title="دستگاه‌ها را بر اساس تونل خروجی گروه‌بندی کن">
@@ -1442,7 +1442,7 @@
 
     let wgInterfaces = [];
     let addressLists = [];
-    let gameSplitIps = new Set();
+    let gameSplitRoutes = new Map();
     let dhcpLeases = [];
     let visibleClientCount = 0;
     const peerTests = new Map();
@@ -1638,10 +1638,8 @@
         return isClientRouteTarget(list);
     }
 
-    const GAME_SPLIT_LIST = 'game-exit';
     const GAME_SERVER_LIST = 'game-servers';
     const GAME_LAN_LIST = 'game-lan';
-    const GAME_MARK = 'game-exit';
     const GAME_LABEL = /xbox|playstation|\bps[45]\b|nintendo|steam\s*deck|بازی|گیم|\bgame\b|\bgaming\b|\bswitch\b/i;
     const GAME_UDP_PORTS = '88,500,3074,3478-3480,3544,3658-3659,4500,6672,27015-27030';
     const GAME_TCP_PORTS = '3074,3478-3480,5223,6667,12400,28910,29900-29901,29920';
@@ -1809,7 +1807,7 @@
         if (clock) clock.textContent = 'بعد از اتصال، هر ۲ ثانیه';
         wgInterfaces = [];
         addressLists = [];
-        gameSplitIps = new Set();
+        gameSplitRoutes = new Map();
         dhcpLeases = [];
         wgCatalog = [];
         latestClientRows = [];
@@ -2463,70 +2461,51 @@
         return missing.length;
     }
 
+    function gameListName(peerName) {
+        return 'game-' + peerName;
+    }
+
+    function peerFromGameList(list) {
+        const name = String(list || '');
+        if (!name.startsWith('game-')) return '';
+        const peer = name.slice(5);
+        return isClientRouteTarget(peer) ? peer : '';
+    }
+
     function gameMangleSpecs(mark) {
         return [
-            { protocol: 'udp', 'dst-port': GAME_UDP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'game udp via exit', 'new-routing-mark': mark },
-            { protocol: 'tcp', 'dst-port': GAME_TCP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'game tcp via exit', 'new-routing-mark': mark },
-            { 'dst-address-list': GAME_SERVER_LIST, comment: 'game servers via exit', 'new-routing-mark': mark }
+            { protocol: 'udp', 'dst-port': GAME_UDP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'game udp via ' + mark, 'new-routing-mark': mark },
+            { protocol: 'tcp', 'dst-port': GAME_TCP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'game tcp via ' + mark, 'new-routing-mark': mark },
+            { 'dst-address-list': GAME_SERVER_LIST, comment: 'game servers via ' + mark, 'new-routing-mark': mark }
         ];
     }
 
-    async function ensureGamePath() {
+    async function ensureGamePath(peerName) {
         const notes = [];
         const warnings = [];
-        const exitName = mullvadUpstream || 'exit';
-        const prepared = await ensurePeerDataPath(exitName);
+        const prepared = await ensurePeerDataPath(peerName);
         notes.push(...prepared.notes);
         warnings.push(...prepared.warnings);
         const lanAdded = await ensureAddressPrefixes(GAME_LAN_LIST, GAME_LAN_PREFIXES, 'Exitflow game lan');
         const serverAdded = await ensureAddressPrefixes(GAME_SERVER_LIST, GAME_SERVER_PREFIXES, 'Exitflow game server');
         if (lanAdded || serverAdded) notes.push('فهرست آدرس سرورهای بازی به‌روز شد');
 
-        await ensureFibTable(GAME_MARK);
-        const routes = await apiList('/ip/route?.proplist=.id,dst-address,gateway,routing-table,disabled');
-        const defaults = routes.filter((route) => (route['routing-table'] || '') === GAME_MARK && normPrefix(route['dst-address']) === '0.0.0.0/0' && !isTrue(route.disabled));
-        if (!defaults.length) {
-            await apiFetch('/ip/route', 'PUT', {
-                'dst-address': '0.0.0.0/0',
-                gateway: exitName,
-                'routing-table': GAME_MARK,
-                comment: 'game via exit'
-            });
-            notes.push('مسیر پیش‌فرض جدول بازی ساخته شد');
-        } else {
-            for (const route of defaults) {
-                if (route.gateway === exitName || !route['.id']) continue;
-                await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { gateway: exitName });
-                notes.push('خروجی جدول بازی روی ' + exitName + ' تنظیم شد');
+        const sourceList = gameListName(peerName);
+        const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,src-address-list,dst-address-list,protocol,dst-port,new-routing-mark,routing-mark,comment,disabled');
+        for (const spec of gameMangleSpecs(peerName)) {
+            const existing = mangles.find((item) => item.chain === 'prerouting' && item['src-address-list'] === sourceList && item.comment === spec.comment && !isTrue(item.disabled));
+            if (!existing) {
+                await apiFetch('/ip/firewall/mangle', 'PUT', Object.assign({
+                    chain: 'prerouting',
+                    action: 'mark-routing',
+                    'src-address-list': sourceList,
+                    'dst-address-type': '!local',
+                    passthrough: 'no'
+                }, spec));
+                notes.push('قانون mangle بازی برای ' + peerName + ' ساخته شد');
+            } else if (markOf(existing) !== peerName && existing['.id']) {
+                await apiFetch('/ip/firewall/mangle/' + assertId(existing['.id']), 'PATCH', { 'new-routing-mark': peerName });
             }
-        }
-
-        const rules = await apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,disabled');
-        const rule = rules.find((item) => (item['routing-mark'] || '') === GAME_MARK && (item.table || item['routing-table'] || '') === GAME_MARK && !isTrue(item.disabled));
-        if (!rule) {
-            await apiFetch('/routing/rule', 'PUT', {
-                action: 'lookup',
-                table: GAME_MARK,
-                'routing-mark': GAME_MARK,
-                comment: 'game via exit'
-            });
-            notes.push('قانون routing بازی ساخته شد');
-        } else if (rule.action !== 'lookup' && rule['.id']) {
-            await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', { action: 'lookup' });
-        }
-
-        const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,src-address-list,dst-address-list,protocol,dst-port,comment,disabled');
-        for (const spec of gameMangleSpecs(GAME_MARK)) {
-            const hit = mangles.some((item) => item.chain === 'prerouting' && item['src-address-list'] === GAME_SPLIT_LIST && item.comment === spec.comment && !isTrue(item.disabled));
-            if (hit) continue;
-            await apiFetch('/ip/firewall/mangle', 'PUT', Object.assign({
-                chain: 'prerouting',
-                action: 'mark-routing',
-                'src-address-list': GAME_SPLIT_LIST,
-                'dst-address-type': '!local',
-                passthrough: 'no'
-            }, spec));
-            notes.push('قانون mangle برای ' + spec.comment + ' ساخته شد');
         }
 
         const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,dst-address-list,protocol,comment,disabled');
@@ -2536,12 +2515,12 @@
             { 'dst-address-list': GAME_SERVER_LIST, comment: 'Bypass FastTrack game servers' }
         ];
         for (const spec of bypasses) {
-            const hit = filters.some((item) => item.chain === 'forward' && item.action === 'accept' && item['src-address-list'] === GAME_SPLIT_LIST && item.comment === spec.comment && !isTrue(item.disabled));
+            const hit = filters.some((item) => item.chain === 'forward' && item.action === 'accept' && item['src-address-list'] === sourceList && item.comment === spec.comment && !isTrue(item.disabled));
             if (hit) continue;
             const created = await apiFetch('/ip/firewall/filter', 'PUT', Object.assign({
                 chain: 'forward',
                 action: 'accept',
-                'src-address-list': GAME_SPLIT_LIST
+                'src-address-list': sourceList
             }, spec));
             const createdId = asId(created);
             if (createdId && /^\*[0-9A-Fa-f]+$/.test(String(createdId))) {
@@ -2554,9 +2533,9 @@
     }
 
     async function removeGameSplitIp(ip) {
-        const rows = await apiList('/ip/firewall/address-list?list=' + encodeURIComponent(GAME_SPLIT_LIST) + '&.proplist=.id,list,address');
+        const rows = await apiList('/ip/firewall/address-list?.proplist=.id,list,address');
         for (const row of rows) {
-            if (row['.id'] && row.list === GAME_SPLIT_LIST && sameIp(row.address, ip)) {
+            if (row['.id'] && peerFromGameList(row.list) && sameIp(row.address, ip)) {
                 await deleteById('/ip/firewall/address-list', row['.id']);
             }
         }
@@ -2621,24 +2600,20 @@
         return removed;
     }
 
-    async function assignClient(ip, targetList, host, leaseId, isDynamic) {
+    async function assignClient(ip, targetList, host, leaseId, isDynamic, gameOnly = false) {
         if (targetList && !isClientRouteTarget(targetList)) {
             throw new Error('نام Peer نامعتبر است');
         }
+        if (gameOnly && !targetList) throw new Error('اول اینترفیس خروجی را انتخاب کن');
         const notes = [];
         const warnings = [];
-        try {
-            await removeGameSplitIp(ip);
-        } catch (error) {
-            throw new Error('برداشتن مسیر بازی: ' + error.message);
-        }
         if (targetList) {
             try {
-                const path = await ensurePeerDataPath(targetList);
-                notes.push(...path.notes);
-                warnings.push(...path.warnings);
+                const prepared = gameOnly ? await ensureGamePath(targetList) : await ensurePeerDataPath(targetList);
+                notes.push(...prepared.notes);
+                warnings.push(...prepared.warnings);
             } catch (error) {
-                throw new Error('آماده‌سازی مسیر Peer: ' + error.message);
+                throw new Error((gameOnly ? 'آماده‌سازی مسیر بازی: ' : 'آماده‌سازی مسیر Peer: ') + error.message);
             }
             if (isDynamic) {
                 try {
@@ -2654,9 +2629,11 @@
         const readAssignments = async () => (await apiList(path + '?.proplist=.id,list,address,disabled'))
             .filter(row => row['.id'] && isClientAddressList(row.list) && sameIp(row.address, ip));
         try {
+            await removeGameSplitIp(ip);
             let mine = await readAssignments();
-            let keep = targetList && mine.find(row => row.list === targetList && !isTrue(row.disabled));
-            if (targetList && !keep) {
+            const gameList = gameOnly ? gameListName(targetList) : '';
+            let keep = !gameOnly && targetList && mine.find(row => row.list === targetList && !isTrue(row.disabled));
+            if (!gameOnly && targetList && !keep) {
                 const disabled = mine.find(row => row.list === targetList);
                 if (disabled) {
                     await apiFetch(path + '/' + assertId(disabled['.id']), 'PATCH', { disabled: 'no' });
@@ -2669,6 +2646,9 @@
             }
             for (const row of mine) {
                 if (row['.id'] !== keep?.['.id']) await deleteById(path, row['.id']);
+            }
+            if (gameOnly) {
+                await apiFetch(path, 'PUT', { list: gameList, address: ip, comment: safeComment(host) });
             }
         } catch (error) {
             throw new Error('ثبت تخصیص در Address List: ' + error.message);
@@ -2720,11 +2700,10 @@
     }
 
     function gameSplitClients(peerName, existing) {
-        if (!isExitIfaceName(peerName)) return [];
         const seen = new Set((existing || []).map((item) => item.ip));
         const clients = [];
-        gameSplitIps.forEach((ip) => {
-            if (seen.has(ip)) return;
+        gameSplitRoutes.forEach((peer, ip) => {
+            if (peer !== peerName || seen.has(ip)) return;
             const lease = dhcpLeases.find((item) => item.address && ipOnly(item.address) === ip);
             clients.push({ ip, host: lease ? leaseHost(lease, ip) : ip });
         });
@@ -3215,7 +3194,7 @@
         const showOffline = document.getElementById('showOffline').checked;
         return latestClientRows.filter(row => {
             const lists = listsForIp(row.ip);
-            const gameSplit = gameSplitIps.has(row.ip);
+            const gameSplit = gameSplitRoutes.has(row.ip);
             if (!showWiredEnabled() && row.source === 'arp' && !lists.length && !gameSplit) return false;
             if (route && ((lists.length || gameSplit) ? 'vpn' : 'direct') !== route) return false;
             if (!showOffline && row.offline) return false;
@@ -3240,6 +3219,7 @@
         clientView.clear();
         rows.forEach((row) => {
             const lists = listsForIp(row.ip);
+            const gamePeer = gameSplitRoutes.get(row.ip) || '';
             const speed = latestClientSpeeds.get(row.ip) || { dl: 0, ul: 0, count: 0, dlSpeed: 0, ulSpeed: 0 };
             clientView.set(row.ip, {
                 ip: row.ip,
@@ -3254,10 +3234,10 @@
                 kind: row.kind,
                 leaseComment: row.leaseComment || '',
                 arpComment: row.arpComment || '',
-                assigned: lists[0] || '',
-                gameSplit: gameSplitIps.has(row.ip),
+                assigned: gamePeer || lists[0] || '',
+                gameSplit: Boolean(gamePeer),
                 gameLabeled: isGameLabeled(row),
-                badge: badgeHtml(lists, gameSplitIps.has(row.ip)),
+                badge: badgeHtml(gamePeer ? [gamePeer] : lists),
                 dl: speed.dl,
                 ul: speed.ul,
                 dlSpeed: speed.dlSpeed,
@@ -3545,8 +3525,7 @@
         paintPeerTest(name);
     }
 
-    function badgeHtml(lists, gameSplit) {
-        if (gameSplit) return '<span class="badge badge-vpn">فقط سرور بازی از خروجی</span>';
+    function badgeHtml(lists) {
         if (!lists.length) return '<span class="badge badge-direct">اینترنت عادی</span>';
         const labels = lists.map((name) => isExitIfaceName(name) ? ('تونل خروجی · ' + name) : name);
         if (labels.length === 1) return `<span class="badge badge-vpn">${esc(labels[0])}</span>`;
@@ -3568,11 +3547,6 @@
                 <div><span>آپلود</span><strong dir="ltr" class="speed-up" data-field="ul"></strong></div>
                 <div class="client-session"><span data-field="conns"></span><strong dir="ltr" data-field="sess"></strong></div>
             </div>
-            <label class="switch client-game-split" data-field="game-split" hidden title="دانلود، فروشگاه و بقیهٔ ترافیک از اینترنت عادی می‌ماند. فقط پورت‌ها و آدرس‌های سرور بازی از اینترفیس خروجی می‌رود.">
-                <input type="checkbox" data-field="game-split-input">
-                <span class="switch-ui" aria-hidden="true"></span>
-                <span>فقط سرور بازی از خروجی</span>
-            </label>
             <div class="peer-picker">
                 <button type="button" class="peer-picker-btn" aria-expanded="false" aria-haspopup="listbox">
                     <span class="peer-picker-name">اینترنت عادی</span>
@@ -3589,6 +3563,7 @@
         `;
         const footer = row.querySelector('footer');
         for (const [action, title, icon, style] of [
+            ['game-split', 'ترافیک بازی از خروجی انتخاب‌شده', 'game', 'info'],
             ['ping-client', 'پینگ دستگاه', 'ping', 'info'],
             ['flush', 'ریست اتصال‌ها', 'restart', 'warning'],
             ['disconnect', 'قطع Mullvad', 'power', 'danger']
@@ -3642,9 +3617,15 @@
         setText(row.querySelector('[data-field="ul"]'), '⬆ ' + formatSpeed(model.ulSpeed));
         setText(row.querySelector('[data-field="sess"]'), '⬇ ' + formatBytes(model.dl) + ' / ⬆ ' + formatBytes(model.ul));
         setText(row.querySelector('[data-field="conns"]'), model.count + ' کانکشن فعال');
-        const gameSwitch = row.querySelector('[data-field="game-split"]');
-        gameSwitch.hidden = !(model.gameLabeled || model.gameSplit);
-        gameSwitch.querySelector('input').checked = Boolean(model.gameSplit);
+        const gameButton = row.querySelector('[data-action="game-split"]');
+        if (gameButton) {
+            const showGame = Boolean(model.gameLabeled || model.gameSplit);
+            gameButton.hidden = !showGame;
+            gameButton.setAttribute('aria-pressed', model.gameSplit ? 'true' : 'false');
+            gameButton.title = model.gameSplit
+                ? 'ترافیک بازی از ' + (model.assigned || 'خروجی انتخاب‌شده') + ' روشن است'
+                : 'ترافیک بازی از خروجی انتخاب‌شده';
+        }
         const picker = row.querySelector('.peer-picker');
         picker.dataset.assigned = model.assigned;
         if (pickerValue(picker) === model.assigned) delete picker.dataset.draft;
@@ -5188,9 +5169,13 @@
         if (!monitoring || getBaseUrl() !== router) return false;
         upstreamInterfaces = new Set(wgList.filter(item => item.comment === upstreamInterfaceTag
             || item.name === mullvadUpstream).map(item => item.name));
-        gameSplitIps = new Set(addrLists
-            .filter((row) => row.list === GAME_SPLIT_LIST && !isTrue(row.disabled) && isIpv4(ipOnly(row.address)))
-            .map((row) => ipOnly(row.address)));
+        gameSplitRoutes = new Map();
+        addrLists.forEach((row) => {
+            if (isTrue(row.disabled)) return;
+            const peer = peerFromGameList(row.list);
+            const ip = ipOnly(row.address);
+            if (peer && isIpv4(ip)) gameSplitRoutes.set(ip, peer);
+        });
         addressLists = addrLists.filter((row) => row.list && isClientAddressList(row.list) && !isTrue(row.disabled));
 
         const ifaceByName = new Map();
@@ -5600,49 +5585,37 @@
 
     async function applyGameSplit(ip, enabled) {
         const row = rowOf(ip);
-        if (!row) return;
-        const box = row.querySelector('[data-field="game-split-input"]');
-        if (busy || !monitoring) {
-            if (box) box.checked = gameSplitIps.has(ip);
-            return;
-        }
+        if (!row || busy || !monitoring) return;
         const feedback = row.querySelector('.client-change-status');
         const host = row.dataset.host || ip;
-        const previous = gameSplitIps.has(ip);
+        const picker = row.querySelector('.peer-picker');
+        const selected = selectedPeer(row) || picker?.dataset.assigned || gameSplitRoutes.get(ip) || '';
+        if (enabled && !selected) {
+            setText(feedback, 'اول اینترفیس خروجی را انتخاب کن');
+            setStatus('برای ترافیک بازی، اول خروجی این کنسول را از فهرست کارت انتخاب کن.', true);
+            return;
+        }
         setBusy(true);
-        setText(feedback, enabled ? 'در حال جدا کردن ترافیک بازی…' : 'در حال خاموش کردن مسیر بازی…');
+        setText(feedback, enabled ? 'در حال محدود کردن ترافیک بازی…' : 'در حال بازگرداندن همهٔ ترافیک به خروجی…');
         try {
-            const notes = [];
-            const warnings = [];
-            let removed = 0;
-            if (enabled) {
-                const prepared = await ensureGamePath();
-                notes.push(...prepared.notes);
-                warnings.push(...prepared.warnings);
-                const cleared = await assignClient(ip, '', host, row.dataset.leaseId, row.dataset.dynamic === 'true');
-                notes.push(...cleared.notes);
-                warnings.push(...cleared.warnings);
-                removed += cleared.removed;
-                await apiFetch('/ip/firewall/address-list', 'PUT', {
-                    list: GAME_SPLIT_LIST,
-                    address: ip,
-                    comment: safeComment(host)
-                });
-                removed += await flushClientConnections(ip);
-            } else {
-                await removeGameSplitIp(ip);
-                removed = await flushClientConnections(ip);
-            }
+            const result = await assignClient(
+                ip,
+                enabled ? selected : (gameSplitRoutes.get(ip) || selected),
+                host,
+                row.dataset.leaseId,
+                row.dataset.dynamic === 'true',
+                enabled
+            );
             resetSpeedWindow();
             await refreshAll();
-            setHeal(notes.concat(warnings).join(' · '), warnings.length > 0);
-            const exitName = mullvadUpstream || 'exit';
+            syncSelectValue(ip, enabled ? selected : (gameSplitRoutes.get(ip) || selected));
+            setHeal(result.notes.concat(result.warnings).join(' · '), result.warnings.length > 0);
+            const via = enabled ? selected : (gameSplitRoutes.get(ip) || selected || 'اینترنت عادی');
             setStatus(enabled
-                ? `${host} فقط برای سرورهای بازی از ${exitName} خارج می‌شود و ${removed} کانکشن بسته شد.`
-                : `مسیر سرور بازی ${ip} خاموش شد و ${removed} کانکشن بسته شد.`);
-            setText(feedback, enabled ? 'فقط سرور بازی از خروجی می‌رود' : 'مسیر بازی خاموش شد');
+                ? `ترافیک بازی ${host} از ${via} می‌رود و بقیه عادی ماند. ${result.removed} کانکشن بسته شد.`
+                : `همهٔ ترافیک ${host} از ${via} می‌رود. ${result.removed} کانکشن بسته شد.`);
+            setText(feedback, enabled ? 'فقط ترافیک بازی از خروجی انتخاب‌شده' : 'همهٔ ترافیک از خروجی انتخاب‌شده');
         } catch (err) {
-            if (box) box.checked = previous;
             setText(feedback, err.message);
             await refreshAll().catch(() => {});
             setStatus('خطا هنگام تغییر مسیر بازی: ' + err.message, true);
@@ -5665,18 +5638,23 @@
         const host = row.dataset.host || ip;
         const leaseId = row.dataset.leaseId;
         const isDynamic = row.dataset.dynamic === 'true';
+        const gameOnly = gameSplitRoutes.has(ip) && Boolean(target);
         setBusy(true);
         setText(feedback, 'در حال تغییر مسیر…');
         try {
-            setStatus(target ? `در حال اتصال ${ip} به ${target}...` : `در حال بازگرداندن ${ip} به اینترنت عادی...`);
-            const result = await assignClient(ip, target, host, leaseId, isDynamic);
+            setStatus(gameOnly
+                ? `در حال بردن ترافیک بازی ${ip} به ${target}...`
+                : (target ? `در حال اتصال ${ip} به ${target}...` : `در حال بازگرداندن ${ip} به اینترنت عادی...`));
+            const result = await assignClient(ip, target, host, leaseId, isDynamic, gameOnly);
             resetSpeedWindow();
             await refreshAll();
             syncSelectValue(ip, target);
-            setText(feedback, 'مسیر تغییر کرد');
+            setText(feedback, gameOnly ? 'ترافیک بازی از خروجی جدید می‌رود' : 'مسیر تغییر کرد');
             const where = target || 'اینترنت عادی';
             setHeal(result.notes.concat(result.warnings).join(' · '), result.warnings.length > 0);
-            setStatus(`${ip} روی ${where} قرار گرفت و ${result.removed} کانکشن فعال بسته شد.`);
+            setStatus(gameOnly
+                ? `ترافیک بازی ${ip} از ${where} می‌رود و بقیه عادی ماند. ${result.removed} کانکشن بسته شد.`
+                : `${ip} روی ${where} قرار گرفت و ${result.removed} کانکشن فعال بسته شد.`);
         } catch (err) {
             syncSelectValue(ip, previous);
             setText(feedback, err.message);
@@ -6406,11 +6384,6 @@
         if (name) void editClientName(name.closest('.client-card'));
     });
     document.getElementById('clientCards').addEventListener('change', event => {
-        if (event.target.matches('[data-field="game-split-input"]')) {
-            const card = event.target.closest('.client-card');
-            if (card) void applyGameSplit(card.dataset.ip, event.target.checked);
-            return;
-        }
         if (!event.target.matches('[data-field="peer-value"]')) return;
         const card = event.target.closest('.client-card');
         if (card) void applyClient(card.dataset.ip);
@@ -6444,6 +6417,7 @@
         const ip = row && row.dataset.ip;
         if (!ip) return;
         const actions = {
+            'game-split': () => applyGameSplit(ip, button.getAttribute('aria-pressed') !== 'true'),
             'ping-client': () => openClientPingModal(ip, row.dataset.host || ip),
             flush: () => flushOnly(ip),
             disconnect: () => disconnectClient(ip)
@@ -6777,6 +6751,7 @@
             route: 'M4 19h5a6 6 0 0 0 6-6V5 M10 10l5-5 5 5 M4 15v8',
             swap: 'M7 7h12l-3.5-3.5 M17 17H5l3.5 3.5',
             traffic: 'M4 8h16 M15 3l5 5-5 5 M20 16H4 M9 11l-5 5 5 5',
+            game: 'M7 8h10l4 5-2 5-4-3H9l-4 3-2-5z M8 10v4 M6 12h4 M15 12h.01 M18 12h.01',
             install: 'M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5',
             extract: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z'
         };

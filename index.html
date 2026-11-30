@@ -266,6 +266,7 @@
             white-space: nowrap;
         }
         .badge-direct { background: #334155; color: #cbd5e1; }
+        .badge-dns { background: #1e4432; color: #87ecb8; }
         .badge-vpn { background: #065f46; color: #6ee7b7; direction: ltr; }
         .badge-warn { background: #78350f; color: #fde68a; direction: ltr; }
         .badge-ok { background: #065f46; color: #6ee7b7; }
@@ -1460,6 +1461,7 @@
 
     let wgInterfaces = [];
     let addressLists = [];
+    let dnsClientExits = new Map();
     let gameSplitRoutes = new Map();
     let gameTestHostReady = false;
     let dhcpLeases = [];
@@ -1882,6 +1884,7 @@
         if (clock) clock.textContent = 'بعد از اتصال، هر ۲ ثانیه';
         wgInterfaces = [];
         addressLists = [];
+        dnsClientExits = new Map();
         gameSplitRoutes = new Map();
         gameTestHostReady = false;
         dhcpLeases = [];
@@ -3390,7 +3393,8 @@
             if (!showWiredEnabled() && row.source === 'arp' && !lists.length && !gameSplit) return false;
             if (route && ((lists.length || gameSplit) ? 'vpn' : 'direct') !== route) return false;
             if (!showOffline && row.offline) return false;
-            return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, row.iface, gameSplit ? 'بازی' : '', ...lists].join(' '), query);
+            const dnsExit = dnsClientExits.get(row.ip);
+            return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, row.iface, gameSplit ? 'بازی' : '', dnsExit ? 'متصل به DNS ' + dnsExit : '', ...lists].join(' '), query);
         });
     }
 
@@ -3429,7 +3433,7 @@
                 assigned: gamePeer || lists[0] || '',
                 gameSplit: Boolean(gamePeer),
                 gameLabeled: isGameLabeled(row),
-                badge: badgeHtml(gamePeer ? [gamePeer] : lists),
+                badge: badgeHtml(gamePeer ? [gamePeer] : lists, dnsClientExits.get(row.ip)),
                 dl: speed.dl,
                 ul: speed.ul,
                 dlSpeed: speed.dlSpeed,
@@ -3717,8 +3721,11 @@
         paintPeerTest(name);
     }
 
-    function badgeHtml(lists) {
-        if (!lists.length) return '<span class="badge badge-direct">اینترنت عادی</span>';
+    function badgeHtml(lists, dnsExit) {
+        if (!lists.length) {
+            if (dnsExit) return '<span class="badge badge-dns">متصل به DNS</span>';
+            return '<span class="badge badge-direct">اینترنت عادی</span>';
+        }
         const labels = lists.map((name) => isExitIfaceName(name) ? ('تونل خروجی · ' + name) : name);
         if (labels.length === 1) return `<span class="badge badge-vpn">${esc(labels[0])}</span>`;
         return `<span class="badge badge-warn">${esc(labels.join(' + '))}</span>`;
@@ -5376,6 +5383,12 @@
             } catch (err) { /* retry on the next refresh */ }
         }
         addressLists = addrLists.filter((row) => row.list && isClientAddressList(row.list) && !isTrue(row.disabled));
+        dnsClientExits = new Map();
+        addrLists.forEach((row) => {
+            if (isTrue(row.disabled) || !String(row.list || '').startsWith('gdns-')) return;
+            const ip = ipOnly(row.address);
+            if (isIpv4(ip)) dnsClientExits.set(ip, row.list.slice(5));
+        });
 
         const ifaceByName = new Map();
         allIfaces.forEach((iface) => { if (iface.name) ifaceByName.set(iface.name, iface); });

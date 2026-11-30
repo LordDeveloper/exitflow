@@ -825,9 +825,10 @@
         }
         .client-group-head {
             display: flex;
-            align-items: baseline;
+            align-items: center;
             justify-content: space-between;
             gap: 10px;
+            flex-wrap: wrap;
         }
         .client-group-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
         .client-group-title span { font-size: 12px; }
@@ -838,7 +839,23 @@
             font-variant-numeric: tabular-nums;
             overflow-wrap: anywhere;
         }
+        .client-group-tools { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
         .client-group-head .muted { font-size: 12px; white-space: nowrap; }
+        #addClientModal .modal-card { width: min(520px, 95vw); }
+        #addClientModal .modal-body { flex: 1; min-height: 0; }
+        #addClientModal .field { display: grid; gap: 6px; }
+        #addClientModal input, #addClientModal select { width: 100%; min-width: 0; }
+        #addClientModal .relay-change-actions {
+            flex-shrink: 0;
+            background: var(--card);
+        }
+        #addClientSelect {
+            display: block;
+            min-height: 0;
+            height: 200px;
+            padding: 6px;
+        }
+        #addClientSelect option { padding: 6px 8px; }
         #interfaceCards { margin-top: 12px; }
         #interfaceCards .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         #interfaceEditor { width: min(650px, 94vw); max-height: 90vh; overflow: auto; }
@@ -865,12 +882,15 @@
         .client-metrics span { color: var(--muted); font-size: 11px; }
         .client-metrics .client-session { grid-column: 1 / -1; }
         .client-card .peer-picker, .client-card .peer-picker-btn { width: 100%; min-width: 0; }
+        .switch[hidden] { display: none; }
+        .client-game-split { width: 100%; white-space: normal; line-height: 1.45; }
         .client-card .peer-option-name { display: flex; align-items: center; gap: 6px; }
         .client-change-status { margin: 0; font-size: 12px; color: var(--muted); }
         .client-change-status:empty { display: none; }
         .client-card .relay-actions { margin-top: auto; border-color: var(--border); }
         .client-card .relay-icon[hidden] { display: none; }
-        body.is-busy .client-card .relay-actions button, body.is-busy .client-card .peer-picker-btn { pointer-events: none; }
+        body.is-busy .client-card .relay-actions button, body.is-busy .client-card .peer-picker-btn, body.is-busy .client-game-split,
+        body.is-busy .client-group [data-action="add-client"] { pointer-events: none; }
         @media (max-width: 750px) { .client-filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
         select, .relay-country-picker > summary, .peer-picker-btn {
@@ -978,7 +998,10 @@
     <div id="tabClients" class="tab-panel" role="tabpanel">
         <section class="card">
             <div class="header-flex">
-                <h2>دستگاه‌های شبکه</h2>
+                <div>
+                    <h2>دستگاه‌های شبکه</h2>
+                    <p class="muted" style="margin: 4px 0 0; font-size: 12px;">سوئیچ سرور بازی فقط برای دستگاهی است که نام، نام نمایشی یا توضیح DHCP آن کنسول، Xbox، PlayStation، Nintendo یا بازی باشد.</p>
+                </div>
                 <div class="client-view-tools">
                     <label class="switch" for="groupByInterface" title="دستگاه‌ها را بر اساس تونل خروجی گروه‌بندی کن">
                         <input type="checkbox" id="groupByInterface">
@@ -1299,6 +1322,29 @@
     </div>
 </div>
 
+<div class="modal-backdrop" id="addClientModal" hidden role="dialog" aria-modal="true" aria-labelledby="addClientTitle">
+    <div class="modal-card">
+        <div class="modal-head">
+            <h3 id="addClientTitle">افزودن کلاینت</h3>
+            <button type="button" class="ghost compact" id="addClientCloseBtn">بستن ✕</button>
+        </div>
+        <div class="modal-body">
+            <p id="addClientHint" class="muted"></p>
+            <label class="field" for="addClientSearch">جست‌وجو
+                <input id="addClientSearch" type="search" placeholder="نام، IP یا مسیر فعلی">
+            </label>
+            <label class="field" for="addClientSelect">دستگاه
+                <select id="addClientSelect" size="6"></select>
+            </label>
+            <p id="addClientStatus" role="status"></p>
+        </div>
+        <div class="relay-change-actions">
+            <button type="button" id="addClientApply" class="info">افزودن</button>
+            <button type="button" id="addClientCancel" class="ghost">انصراف</button>
+        </div>
+    </div>
+</div>
+
 <div class="modal-backdrop" id="relayChangeModal" hidden role="dialog" aria-modal="true" aria-labelledby="relayChangeTitle">
     <div class="modal-card relay-change-card">
         <div class="modal-head">
@@ -1396,6 +1442,7 @@
 
     let wgInterfaces = [];
     let addressLists = [];
+    let gameSplitIps = new Set();
     let dhcpLeases = [];
     let visibleClientCount = 0;
     const peerTests = new Map();
@@ -1591,6 +1638,40 @@
         return isClientRouteTarget(list);
     }
 
+    const GAME_SPLIT_LIST = 'game-exit';
+    const GAME_SERVER_LIST = 'game-servers';
+    const GAME_LAN_LIST = 'game-lan';
+    const GAME_MARK = 'game-exit';
+    const GAME_LABEL = /xbox|playstation|\bps[45]\b|nintendo|steam\s*deck|بازی|گیم|\bgame\b|\bgaming\b|\bswitch\b/i;
+    const GAME_UDP_PORTS = '88,500,3074,3478-3480,3544,3658-3659,4500,6672,27015-27030';
+    const GAME_TCP_PORTS = '3074,3478-3480,5223,6667,12400,28910,29900-29901,29920';
+    const GAME_SERVER_PREFIXES = [
+        '134.170.28.0/23',
+        '191.232.80.128/25',
+        '191.232.82.128/25',
+        '191.234.78.0/23',
+        '131.253.28.0/23',
+        '134.170.176.0/22',
+        '157.56.70.0/23',
+        '65.55.42.0/23',
+        '131.253.22.0/23',
+        '191.234.240.0/21',
+        '8.14.212.0/24',
+        '8.45.177.0/24',
+        '173.226.198.0/24',
+        '192.159.184.0/22',
+        '192.159.188.0/22',
+        '192.195.204.0/24',
+        '205.166.76.0/24',
+        '207.108.201.0/24'
+    ];
+    const GAME_LAN_PREFIXES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
+
+    function isGameLabeled(row) {
+        const named = clientDisplayName(row);
+        return GAME_LABEL.test([row?.host, row?.leaseComment, row?.arpComment, named].filter(Boolean).join(' '));
+    }
+
     function isMainTable(rule) {
         return (rule.table || rule['routing-table'] || '') === 'main';
     }
@@ -1728,6 +1809,7 @@
         if (clock) clock.textContent = 'بعد از اتصال، هر ۲ ثانیه';
         wgInterfaces = [];
         addressLists = [];
+        gameSplitIps = new Set();
         dhcpLeases = [];
         wgCatalog = [];
         latestClientRows = [];
@@ -2367,6 +2449,119 @@
         return { notes, warnings };
     }
 
+    async function ensureAddressPrefixes(listName, prefixes, comment) {
+        const existing = await apiList('/ip/firewall/address-list?list=' + encodeURIComponent(listName) + '&.proplist=address,disabled,comment');
+        const have = new Set(existing.filter((row) => !isTrue(row.disabled)).map((row) => normPrefix(row.address)));
+        const missing = prefixes.filter((prefix) => !have.has(normPrefix(prefix)));
+        await mapPool(missing, 4, async (prefix) => {
+            try {
+                await apiFetch('/ip/firewall/address-list', 'PUT', { list: listName, address: prefix, comment });
+            } catch (err) {
+                if (!/already/i.test(err.message)) throw err;
+            }
+        });
+        return missing.length;
+    }
+
+    function gameMangleSpecs(mark) {
+        return [
+            { protocol: 'udp', 'dst-port': GAME_UDP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'game udp via exit', 'new-routing-mark': mark },
+            { protocol: 'tcp', 'dst-port': GAME_TCP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'game tcp via exit', 'new-routing-mark': mark },
+            { 'dst-address-list': GAME_SERVER_LIST, comment: 'game servers via exit', 'new-routing-mark': mark }
+        ];
+    }
+
+    async function ensureGamePath() {
+        const notes = [];
+        const warnings = [];
+        const exitName = mullvadUpstream || 'exit';
+        const prepared = await ensurePeerDataPath(exitName);
+        notes.push(...prepared.notes);
+        warnings.push(...prepared.warnings);
+        const lanAdded = await ensureAddressPrefixes(GAME_LAN_LIST, GAME_LAN_PREFIXES, 'Exitflow game lan');
+        const serverAdded = await ensureAddressPrefixes(GAME_SERVER_LIST, GAME_SERVER_PREFIXES, 'Exitflow game server');
+        if (lanAdded || serverAdded) notes.push('فهرست آدرس سرورهای بازی به‌روز شد');
+
+        await ensureFibTable(GAME_MARK);
+        const routes = await apiList('/ip/route?.proplist=.id,dst-address,gateway,routing-table,disabled');
+        const defaults = routes.filter((route) => (route['routing-table'] || '') === GAME_MARK && normPrefix(route['dst-address']) === '0.0.0.0/0' && !isTrue(route.disabled));
+        if (!defaults.length) {
+            await apiFetch('/ip/route', 'PUT', {
+                'dst-address': '0.0.0.0/0',
+                gateway: exitName,
+                'routing-table': GAME_MARK,
+                comment: 'game via exit'
+            });
+            notes.push('مسیر پیش‌فرض جدول بازی ساخته شد');
+        } else {
+            for (const route of defaults) {
+                if (route.gateway === exitName || !route['.id']) continue;
+                await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { gateway: exitName });
+                notes.push('خروجی جدول بازی روی ' + exitName + ' تنظیم شد');
+            }
+        }
+
+        const rules = await apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,disabled');
+        const rule = rules.find((item) => (item['routing-mark'] || '') === GAME_MARK && (item.table || item['routing-table'] || '') === GAME_MARK && !isTrue(item.disabled));
+        if (!rule) {
+            await apiFetch('/routing/rule', 'PUT', {
+                action: 'lookup',
+                table: GAME_MARK,
+                'routing-mark': GAME_MARK,
+                comment: 'game via exit'
+            });
+            notes.push('قانون routing بازی ساخته شد');
+        } else if (rule.action !== 'lookup' && rule['.id']) {
+            await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', { action: 'lookup' });
+        }
+
+        const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,src-address-list,dst-address-list,protocol,dst-port,comment,disabled');
+        for (const spec of gameMangleSpecs(GAME_MARK)) {
+            const hit = mangles.some((item) => item.chain === 'prerouting' && item['src-address-list'] === GAME_SPLIT_LIST && item.comment === spec.comment && !isTrue(item.disabled));
+            if (hit) continue;
+            await apiFetch('/ip/firewall/mangle', 'PUT', Object.assign({
+                chain: 'prerouting',
+                action: 'mark-routing',
+                'src-address-list': GAME_SPLIT_LIST,
+                'dst-address-type': '!local',
+                passthrough: 'no'
+            }, spec));
+            notes.push('قانون mangle برای ' + spec.comment + ' ساخته شد');
+        }
+
+        const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,dst-address-list,protocol,comment,disabled');
+        const bypasses = [
+            { protocol: 'udp', 'dst-port': GAME_UDP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'Bypass FastTrack game udp' },
+            { protocol: 'tcp', 'dst-port': GAME_TCP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'Bypass FastTrack game tcp' },
+            { 'dst-address-list': GAME_SERVER_LIST, comment: 'Bypass FastTrack game servers' }
+        ];
+        for (const spec of bypasses) {
+            const hit = filters.some((item) => item.chain === 'forward' && item.action === 'accept' && item['src-address-list'] === GAME_SPLIT_LIST && item.comment === spec.comment && !isTrue(item.disabled));
+            if (hit) continue;
+            const created = await apiFetch('/ip/firewall/filter', 'PUT', Object.assign({
+                chain: 'forward',
+                action: 'accept',
+                'src-address-list': GAME_SPLIT_LIST
+            }, spec));
+            const createdId = asId(created);
+            if (createdId && /^\*[0-9A-Fa-f]+$/.test(String(createdId))) {
+                try { await moveItem('/ip/firewall/filter', createdId); } catch (err) { /* health check retries */ }
+            }
+            notes.push('FastTrack برای ترافیک بازی دور زده شد');
+        }
+
+        return { notes, warnings };
+    }
+
+    async function removeGameSplitIp(ip) {
+        const rows = await apiList('/ip/firewall/address-list?list=' + encodeURIComponent(GAME_SPLIT_LIST) + '&.proplist=.id,list,address');
+        for (const row of rows) {
+            if (row['.id'] && row.list === GAME_SPLIT_LIST && sameIp(row.address, ip)) {
+                await deleteById('/ip/firewall/address-list', row['.id']);
+            }
+        }
+    }
+
     async function mapPool(items, limit, fn) {
         const results = new Array(items.length);
         let cursor = 0;
@@ -2432,6 +2627,11 @@
         }
         const notes = [];
         const warnings = [];
+        try {
+            await removeGameSplitIp(ip);
+        } catch (error) {
+            throw new Error('برداشتن مسیر بازی: ' + error.message);
+        }
         if (targetList) {
             try {
                 const path = await ensurePeerDataPath(targetList);
@@ -2515,6 +2715,18 @@
                 ip,
                 host: lease ? leaseHost(lease, ip) : (cleanHost(row.comment) || ip)
             });
+        });
+        return clients;
+    }
+
+    function gameSplitClients(peerName, existing) {
+        if (!isExitIfaceName(peerName)) return [];
+        const seen = new Set((existing || []).map((item) => item.ip));
+        const clients = [];
+        gameSplitIps.forEach((ip) => {
+            if (seen.has(ip)) return;
+            const lease = dhcpLeases.find((item) => item.address && ipOnly(item.address) === ip);
+            clients.push({ ip, host: lease ? leaseHost(lease, ip) : ip });
         });
         return clients;
     }
@@ -2806,10 +3018,11 @@
             if (!byGroup.has(key)) byGroup.set(key, []);
             byGroup.get(key).push(row.ip);
         }
+        if (!byGroup.has('')) byGroup.set('', []);
         const rank = (key) => {
-            if (!key) return 2;
-            if (isExitIfaceName(key)) return 0;
-            return 1;
+            if (!key) return 0;
+            if (isExitIfaceName(key)) return 1;
+            return 2;
         };
         const order = [...byGroup.keys()].sort((a, b) => rank(a) - rank(b)
             || a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
@@ -2826,7 +3039,10 @@
                     <span class="muted"></span>
                     <h3></h3>
                 </div>
-                <span class="muted" data-field="count"></span>
+                <div class="client-group-tools">
+                    <button type="button" class="compact info" data-action="add-client">افزودن کلاینت</button>
+                    <span class="muted" data-field="count"></span>
+                </div>
             </header>
             <div class="client-group-cards client-cards"></div>
         `;
@@ -2844,11 +3060,119 @@
         setText(group.querySelector('[data-field="count"]'), `${count} دستگاه`);
     }
 
+    let addClientTarget = '';
+
+    function addClientOptionText(row) {
+        const route = clientRouteLabel(clientRouteKey(row));
+        return `${clientDisplayName(row)} · ${row.ip} · ${route}`;
+    }
+
+    function addClientCandidates() {
+        const query = document.getElementById('addClientSearch').value;
+        const target = addClientTarget;
+        return latestClientRows.filter((row) => {
+            if (clientRouteKey(row) === target) return false;
+            const route = clientRouteLabel(clientRouteKey(row));
+            return matchesFilter(
+                [clientDisplayName(row), row.host, row.ip, row.mac, route, clientRouteKey(row)].join(' '),
+                query
+            );
+        });
+    }
+
+    function fillAddClientSelect() {
+        const select = document.getElementById('addClientSelect');
+        const apply = document.getElementById('addClientApply');
+        if (!select || !apply) return;
+        const previous = select.value;
+        const rows = addClientCandidates();
+        select.replaceChildren();
+        if (!rows.length) {
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.disabled = true;
+            opt.selected = true;
+            opt.textContent = latestClientRows.length ? 'دستگاهی با این جست‌وجو پیدا نشد' : 'دستگاهی برای افزودن نیست';
+            select.append(opt);
+            apply.disabled = true;
+            return;
+        }
+        for (const row of rows) {
+            const opt = document.createElement('option');
+            opt.value = row.ip;
+            opt.textContent = addClientOptionText(row);
+            select.append(opt);
+        }
+        select.value = rows.some((row) => row.ip === previous) ? previous : rows[0].ip;
+        apply.disabled = !select.value || busy;
+    }
+
+    function openAddClientModal(target) {
+        if (!monitoring) {
+            setStatus('اول به روتر متصل شو.', true);
+            return;
+        }
+        addClientTarget = target || '';
+        const label = clientRouteLabel(addClientTarget);
+        setText(document.getElementById('addClientTitle'), 'افزودن کلاینت به ' + label);
+        setText(document.getElementById('addClientHint'), 'دستگاهی را انتخاب کنید تا مسیر اینترنتش به «' + label + '» تغییر کند.');
+        setText(document.getElementById('addClientStatus'), '');
+        document.getElementById('addClientSearch').value = '';
+        fillAddClientSelect();
+        document.getElementById('addClientModal').hidden = false;
+        document.getElementById('addClientSearch').focus();
+    }
+
+    function closeAddClientModal() {
+        document.getElementById('addClientModal').hidden = true;
+        addClientTarget = '';
+        setText(document.getElementById('addClientStatus'), '');
+    }
+
+    async function applyAddClient() {
+        const ip = document.getElementById('addClientSelect').value;
+        if (!ip || busy || !monitoring) return;
+        const row = latestClientRows.find((item) => item.ip === ip);
+        if (!row) {
+            setText(document.getElementById('addClientStatus'), 'این دستگاه دیگر در فهرست نیست.');
+            fillAddClientSelect();
+            return;
+        }
+        const apply = document.getElementById('addClientApply');
+        apply.disabled = true;
+        setText(document.getElementById('addClientStatus'), 'در حال افزودن…');
+        setBusy(true);
+        try {
+            const result = await assignClient(
+                ip,
+                addClientTarget,
+                clientDisplayName(row) || row.host,
+                row.leaseId,
+                Boolean(row.dynamic)
+            );
+            resetSpeedWindow();
+            await refreshAll();
+            const where = clientRouteLabel(addClientTarget);
+            setStatus(`${ip} روی ${where} قرار گرفت و ${result.removed} کانکشن فعال بسته شد.`);
+            closeAddClientModal();
+        } catch (error) {
+            setText(document.getElementById('addClientStatus'), error.message);
+            setStatus('خطا هنگام افزودن کلاینت: ' + error.message, true);
+            await refreshAll().catch(() => {});
+        } finally {
+            apply.disabled = false;
+            setBusy(false);
+            if (!document.getElementById('addClientModal').hidden) fillAddClientSelect();
+        }
+    }
+
     function flattenClientGroups(container) {
         for (const group of [...container.querySelectorAll(':scope > .client-group')]) {
             const nest = group.querySelector('.client-group-cards');
             if (nest) {
-                for (const child of [...nest.children]) container.append(child);
+                for (const child of [...nest.children]) {
+                    if (child.classList.contains('client-card')) container.append(child);
+                }
             }
             group.remove();
         }
@@ -2891,10 +3215,11 @@
         const showOffline = document.getElementById('showOffline').checked;
         return latestClientRows.filter(row => {
             const lists = listsForIp(row.ip);
-            if (!showWiredEnabled() && row.source === 'arp' && !lists.length) return false;
-            if (route && (lists.length ? 'vpn' : 'direct') !== route) return false;
+            const gameSplit = gameSplitIps.has(row.ip);
+            if (!showWiredEnabled() && row.source === 'arp' && !lists.length && !gameSplit) return false;
+            if (route && ((lists.length || gameSplit) ? 'vpn' : 'direct') !== route) return false;
             if (!showOffline && row.offline) return false;
-            return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, row.iface, ...lists].join(' '), query);
+            return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, row.iface, gameSplit ? 'بازی' : '', ...lists].join(' '), query);
         });
     }
 
@@ -2927,8 +3252,12 @@
                 source: row.source,
                 iface: clientIfaceKey(row),
                 kind: row.kind,
+                leaseComment: row.leaseComment || '',
+                arpComment: row.arpComment || '',
                 assigned: lists[0] || '',
-                badge: badgeHtml(lists),
+                gameSplit: gameSplitIps.has(row.ip),
+                gameLabeled: isGameLabeled(row),
+                badge: badgeHtml(lists, gameSplitIps.has(row.ip)),
                 dl: speed.dl,
                 ul: speed.ul,
                 dlSpeed: speed.dlSpeed,
@@ -2941,17 +3270,18 @@
         cards.classList.toggle('is-grouped', grouped);
         if (grouped) {
             renderGroupedClientCards(cards, groups);
-            return;
+        } else {
+            flattenClientGroups(cards);
+            const empty = cards.querySelector('[data-placeholder]');
+            if (empty) setText(empty, cards.dataset.empty);
+            syncKeyed(
+                cards,
+                clientKeyOrder,
+                () => buildClientRow(),
+                (row, key) => renderClientRow(row, clientView.get(key))
+            );
         }
-        flattenClientGroups(cards);
-        const empty = cards.querySelector('[data-placeholder]');
-        if (empty) setText(empty, cards.dataset.empty);
-        syncKeyed(
-            cards,
-            clientKeyOrder,
-            () => buildClientRow(),
-            (row, key) => renderClientRow(row, clientView.get(key))
-        );
+        if (!document.getElementById('addClientModal').hidden) fillAddClientSelect();
     }
 
     function renderGroupedClientCards(container, groups) {
@@ -2978,7 +3308,9 @@
             if (!wantedGroups.has(group.dataset.groupKey)) {
                 const nest = group.querySelector('.client-group-cards');
                 if (nest) {
-                    for (const child of [...nest.children]) container.append(child);
+                    for (const child of [...nest.children]) {
+                        if (child.classList.contains('client-card')) container.append(child);
+                    }
                 }
                 group.remove();
             }
@@ -3213,7 +3545,8 @@
         paintPeerTest(name);
     }
 
-    function badgeHtml(lists) {
+    function badgeHtml(lists, gameSplit) {
+        if (gameSplit) return '<span class="badge badge-vpn">فقط سرور بازی از خروجی</span>';
         if (!lists.length) return '<span class="badge badge-direct">اینترنت عادی</span>';
         const labels = lists.map((name) => isExitIfaceName(name) ? ('تونل خروجی · ' + name) : name);
         if (labels.length === 1) return `<span class="badge badge-vpn">${esc(labels[0])}</span>`;
@@ -3235,6 +3568,11 @@
                 <div><span>آپلود</span><strong dir="ltr" class="speed-up" data-field="ul"></strong></div>
                 <div class="client-session"><span data-field="conns"></span><strong dir="ltr" data-field="sess"></strong></div>
             </div>
+            <label class="switch client-game-split" data-field="game-split" hidden title="دانلود، فروشگاه و بقیهٔ ترافیک از اینترنت عادی می‌ماند. فقط پورت‌ها و آدرس‌های سرور بازی از اینترفیس خروجی می‌رود.">
+                <input type="checkbox" data-field="game-split-input">
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span>فقط سرور بازی از خروجی</span>
+            </label>
             <div class="peer-picker">
                 <button type="button" class="peer-picker-btn" aria-expanded="false" aria-haspopup="listbox">
                     <span class="peer-picker-name">اینترنت عادی</span>
@@ -3304,6 +3642,9 @@
         setText(row.querySelector('[data-field="ul"]'), '⬆ ' + formatSpeed(model.ulSpeed));
         setText(row.querySelector('[data-field="sess"]'), '⬇ ' + formatBytes(model.dl) + ' / ⬆ ' + formatBytes(model.ul));
         setText(row.querySelector('[data-field="conns"]'), model.count + ' کانکشن فعال');
+        const gameSwitch = row.querySelector('[data-field="game-split"]');
+        gameSwitch.hidden = !(model.gameLabeled || model.gameSplit);
+        gameSwitch.querySelector('input').checked = Boolean(model.gameSplit);
         const picker = row.querySelector('.peer-picker');
         picker.dataset.assigned = model.assigned;
         if (pickerValue(picker) === model.assigned) delete picker.dataset.draft;
@@ -4847,6 +5188,9 @@
         if (!monitoring || getBaseUrl() !== router) return false;
         upstreamInterfaces = new Set(wgList.filter(item => item.comment === upstreamInterfaceTag
             || item.name === mullvadUpstream).map(item => item.name));
+        gameSplitIps = new Set(addrLists
+            .filter((row) => row.list === GAME_SPLIT_LIST && !isTrue(row.disabled) && isIpv4(ipOnly(row.address)))
+            .map((row) => ipOnly(row.address)));
         addressLists = addrLists.filter((row) => row.list && isClientAddressList(row.list) && !isTrue(row.disabled));
 
         const ifaceByName = new Map();
@@ -4945,7 +5289,7 @@
                     mangleBytes: isExitIfaceName(item.name)
                         ? (mangleByPeer.get(item.name) || 0) + upstreamMangleBytes
                         : (mangleByPeer.get(item.name) || 0),
-                    clients: clientsForPeer(item.name)
+                    clients: clientsForPeer(item.name).concat(gameSplitClients(item.name, clientsForPeer(item.name)))
                 };
             });
         wgCatalog.sort((a, b) => {
@@ -5038,6 +5382,8 @@
             lanClients.set(ip, {
                 ip,
                 host: cleanHost(lease?.['host-name'] || lease?.comment || arp?.comment || ''),
+                leaseComment: String(lease?.comment || ''),
+                arpComment: String(arp?.comment || ''),
                 mac,
                 leaseId: lease?.['.id'] || '',
                 dynamic: lease ? isTrue(lease.dynamic) : false,
@@ -5058,6 +5404,8 @@
             lanClients.set(ip, {
                 ip,
                 host: cleanHost(lease?.['host-name'] || lease?.comment || row.comment || arp?.comment || ''),
+                leaseComment: String(lease?.comment || row.comment || ''),
+                arpComment: String(arp?.comment || ''),
                 mac: lease?.['mac-address'] || arp?.['mac-address'] || '',
                 leaseId: lease?.['.id'] || '',
                 dynamic: lease ? isTrue(lease.dynamic) : false,
@@ -5248,6 +5596,59 @@
 
     function rowOf(ip) {
         return document.querySelector(`#clientCards [data-key="${CSS.escape(ip)}"]`);
+    }
+
+    async function applyGameSplit(ip, enabled) {
+        const row = rowOf(ip);
+        if (!row) return;
+        const box = row.querySelector('[data-field="game-split-input"]');
+        if (busy || !monitoring) {
+            if (box) box.checked = gameSplitIps.has(ip);
+            return;
+        }
+        const feedback = row.querySelector('.client-change-status');
+        const host = row.dataset.host || ip;
+        const previous = gameSplitIps.has(ip);
+        setBusy(true);
+        setText(feedback, enabled ? 'در حال جدا کردن ترافیک بازی…' : 'در حال خاموش کردن مسیر بازی…');
+        try {
+            const notes = [];
+            const warnings = [];
+            let removed = 0;
+            if (enabled) {
+                const prepared = await ensureGamePath();
+                notes.push(...prepared.notes);
+                warnings.push(...prepared.warnings);
+                const cleared = await assignClient(ip, '', host, row.dataset.leaseId, row.dataset.dynamic === 'true');
+                notes.push(...cleared.notes);
+                warnings.push(...cleared.warnings);
+                removed += cleared.removed;
+                await apiFetch('/ip/firewall/address-list', 'PUT', {
+                    list: GAME_SPLIT_LIST,
+                    address: ip,
+                    comment: safeComment(host)
+                });
+                removed += await flushClientConnections(ip);
+            } else {
+                await removeGameSplitIp(ip);
+                removed = await flushClientConnections(ip);
+            }
+            resetSpeedWindow();
+            await refreshAll();
+            setHeal(notes.concat(warnings).join(' · '), warnings.length > 0);
+            const exitName = mullvadUpstream || 'exit';
+            setStatus(enabled
+                ? `${host} فقط برای سرورهای بازی از ${exitName} خارج می‌شود و ${removed} کانکشن بسته شد.`
+                : `مسیر سرور بازی ${ip} خاموش شد و ${removed} کانکشن بسته شد.`);
+            setText(feedback, enabled ? 'فقط سرور بازی از خروجی می‌رود' : 'مسیر بازی خاموش شد');
+        } catch (err) {
+            if (box) box.checked = previous;
+            setText(feedback, err.message);
+            await refreshAll().catch(() => {});
+            setStatus('خطا هنگام تغییر مسیر بازی: ' + err.message, true);
+        } finally {
+            setBusy(false);
+        }
     }
 
     async function applyClient(ip) {
@@ -6005,6 +6406,11 @@
         if (name) void editClientName(name.closest('.client-card'));
     });
     document.getElementById('clientCards').addEventListener('change', event => {
+        if (event.target.matches('[data-field="game-split-input"]')) {
+            const card = event.target.closest('.client-card');
+            if (card) void applyGameSplit(card.dataset.ip, event.target.checked);
+            return;
+        }
         if (!event.target.matches('[data-field="peer-value"]')) return;
         const card = event.target.closest('.client-card');
         if (card) void applyClient(card.dataset.ip);
@@ -6013,6 +6419,12 @@
         const name = event.target.closest('.client-name');
         if (name && event.detail === 0) {
             void editClientName(name.closest('.client-card'));
+            return;
+        }
+        const addClient = event.target.closest('[data-action="add-client"]');
+        if (addClient) {
+            if (busy) return;
+            openAddClientModal(addClient.closest('.client-group')?.dataset.groupKey || '');
             return;
         }
         if (busy) return;
@@ -6061,10 +6473,11 @@
     document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
         const pickerOpen = Boolean(document.querySelector('.peer-picker[data-open], #relayCountryPicker[open]'));
-        const modalOpen = Boolean(document.querySelector('dialog[open], #diagModal:not([hidden]), #clientPingModal:not([hidden]), #relayChangeModal:not([hidden])'));
+        const modalOpen = Boolean(document.querySelector('dialog[open], #diagModal:not([hidden]), #clientPingModal:not([hidden]), #addClientModal:not([hidden]), #relayChangeModal:not([hidden])'));
         closeAllPickers();
         closeDiagnoseModal();
         closeClientPingModal();
+        closeAddClientModal();
         closeRelayChangeModal();
         if (!pickerOpen && !modalOpen && relaySelectionMode) cancelRelaySelection();
     });
@@ -6096,6 +6509,20 @@
         if (e.target.id === 'clientPingModal') closeClientPingModal();
     });
     document.getElementById('clientPingRunBtn').addEventListener('click', runClientPing);
+    document.getElementById('addClientCloseBtn').addEventListener('click', closeAddClientModal);
+    document.getElementById('addClientCancel').addEventListener('click', closeAddClientModal);
+    document.getElementById('addClientModal').addEventListener('click', (event) => {
+        if (event.target.id === 'addClientModal') closeAddClientModal();
+    });
+    document.getElementById('addClientSearch').addEventListener('input', fillAddClientSelect);
+    document.getElementById('addClientApply').addEventListener('click', () => void applyAddClient());
+    document.getElementById('addClientSelect').addEventListener('dblclick', () => void applyAddClient());
+    document.getElementById('addClientSelect').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            void applyAddClient();
+        }
+    });
     window.addEventListener('resize', () => {
         document.querySelectorAll('.peer-picker[data-open="1"]').forEach(placePickerMenu);
     });

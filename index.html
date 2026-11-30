@@ -1678,7 +1678,25 @@
         'rta.xboxlive.com',
         'licensing.xboxlive.com',
         'gls.xboxlive.com',
-        'xccs.xboxlive.com'
+        'xccs.xboxlive.com',
+        'sisu.xboxlive.com',
+        'device.auth.xboxlive.com',
+        'login.live.com',
+        'account.live.com',
+        'login.microsoftonline.com'
+    ];
+    const XBOX_DNS_ZONES = [
+        'xboxlive.com',
+        'xbox.com',
+        'xboxservices.com',
+        'live.com',
+        'microsoftonline.com',
+        'msidentity.com',
+        'msauth.net',
+        'msftauth.net',
+        'msauthimages.net',
+        'gfx.ms',
+        'mp.microsoft.com'
     ];
     const GAME_LAN_PREFIXES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
 
@@ -2498,6 +2516,98 @@
         ];
     }
 
+    async function ensureGameDns(sourceList) {
+        const notes = [];
+        const warnings = [];
+        try {
+            const dns = await apiFetch('/ip/dns');
+            const row = Array.isArray(dns) ? (dns[0] || {}) : (dns || {});
+            const patch = {};
+            if (!isTrue(row['allow-remote-requests'])) patch['allow-remote-requests'] = 'yes';
+            if (!String(row.servers || '').trim()) patch.servers = '1.1.1.1,8.8.8.8';
+            if (Object.keys(patch).length) {
+                try {
+                    await apiFetch('/ip/dns', 'PATCH', patch);
+                } catch (err) {
+                    await apiFetch('/ip/dns/set', 'POST', patch);
+                }
+                notes.push('DNS روتر برای یادگیری آدرس Xbox آماده شد');
+            }
+        } catch (err) {
+            warnings.push('تنظیم DNS روتر: ' + err.message);
+        }
+
+        let statics = [];
+        try {
+            statics = await apiList('/ip/dns/static?.proplist=.id,name,regexp,type,address-list,match-subdomain,comment,disabled');
+        } catch (err) {
+            statics = await apiList('/ip/dns/static').catch(() => []);
+        }
+        for (const zone of XBOX_DNS_ZONES) {
+            const comment = 'Exitflow xbox dns ' + zone;
+            const hit = statics.some((item) => !isTrue(item.disabled) && (item.comment === comment || (item.name === zone && item['address-list'] === GAME_SERVER_LIST)));
+            if (hit) continue;
+            const body = {
+                name: zone,
+                type: 'FWD',
+                'match-subdomain': 'yes',
+                'address-list': GAME_SERVER_LIST,
+                comment
+            };
+            try {
+                await apiFetch('/ip/dns/static', 'PUT', body);
+                notes.push('زیردامنه‌های ' + zone + ' به مسیر Xbox اضافه شد');
+            } catch (err) {
+                if (!/unknown|argument|match-subdomain|no such|not found/i.test(err.message)) {
+                    warnings.push(zone + ': ' + err.message);
+                    continue;
+                }
+                try {
+                    await apiFetch('/ip/dns/static', 'PUT', {
+                        regexp: '.*' + zone.replace(/\./g, '\\.') + '$',
+                        type: 'FWD',
+                        'address-list': GAME_SERVER_LIST,
+                        comment
+                    });
+                    notes.push('زیردامنه‌های ' + zone + ' به مسیر Xbox اضافه شد');
+                } catch (err2) {
+                    warnings.push(zone + ': ' + err2.message);
+                }
+            }
+        }
+
+        const nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,protocol,dst-port,src-address-list,comment,disabled');
+        for (const protocol of ['udp', 'tcp']) {
+            const hit = nats.some((item) => item.chain === 'dstnat' && item.action === 'redirect' && item.protocol === protocol && item['src-address-list'] === sourceList && item.comment === 'Exitflow game dns' && !isTrue(item.disabled));
+            if (hit) continue;
+            await apiFetch('/ip/firewall/nat', 'PUT', {
+                chain: 'dstnat',
+                action: 'redirect',
+                protocol,
+                'dst-port': '53',
+                'src-address-list': sourceList,
+                'to-ports': '53',
+                comment: 'Exitflow game dns'
+            });
+            notes.push('درخواست DNS این کنسول از روتر رد می‌شود تا آدرس Xbox یاد گرفته شود');
+        }
+
+        const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,protocol,dst-port,src-address-list,comment,disabled');
+        for (const protocol of ['udp', 'tcp']) {
+            const hit = filters.some((item) => item.chain === 'input' && item.action === 'accept' && item.protocol === protocol && item['src-address-list'] === sourceList && item.comment === 'Exitflow game dns' && !isTrue(item.disabled));
+            if (hit) continue;
+            await apiFetch('/ip/firewall/filter', 'PUT', {
+                chain: 'input',
+                action: 'accept',
+                protocol,
+                'dst-port': '53',
+                'src-address-list': sourceList,
+                comment: 'Exitflow game dns'
+            });
+        }
+        return { notes, warnings };
+    }
+
     async function ensureGamePath(peerName) {
         const notes = [];
         const warnings = [];
@@ -2509,6 +2619,9 @@
         if (lanAdded || serverAdded) notes.push('فهرست آدرس سرورهای بازی به‌روز شد');
 
         const sourceList = gameListName(peerName);
+        const learned = await ensureGameDns(sourceList);
+        notes.push(...learned.notes);
+        warnings.push(...learned.warnings);
         const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,src-address-list,dst-address-list,protocol,dst-port,new-routing-mark,routing-mark,comment,disabled');
         for (const spec of gameMangleSpecs(peerName)) {
             const existing = mangles.find((item) => item.chain === 'prerouting' && item['src-address-list'] === sourceList && item.comment === spec.comment && !isTrue(item.disabled));

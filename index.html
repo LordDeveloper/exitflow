@@ -980,7 +980,7 @@
             <div class="header-flex">
                 <h2>دستگاه‌های شبکه</h2>
                 <div class="client-view-tools">
-                    <label class="switch" for="groupByInterface" title="دستگاه‌ها را بر اساس اینترفیس گروه‌بندی کن">
+                    <label class="switch" for="groupByInterface" title="دستگاه‌ها را بر اساس تونل خروجی گروه‌بندی کن">
                         <input type="checkbox" id="groupByInterface">
                         <span class="switch-ui" aria-hidden="true"></span>
                         <span>نمایش گروهی</span>
@@ -2781,22 +2781,39 @@
         return String(row && row.iface || '').trim();
     }
 
-    function clientIfaceLabel(key) {
-        return key || 'بدون اینترفیس';
+    function clientRouteKey(row) {
+        return listsForIp(row.ip)[0] || '';
+    }
+
+    function clientRoutePrefix(key) {
+        if (!key) return '';
+        return isExitIfaceName(key) ? 'تونل خروجی' : 'رله';
+    }
+
+    function clientRouteLabel(key) {
+        if (!key) return 'اینترنت عادی';
+        const wg = wgInterfaces.find((item) => item.name === key)
+            || wgCatalog.find((item) => item.name === key);
+        const comment = String(wg?.comment || '').trim();
+        if (isExitIfaceName(key)) return key;
+        return describePeer(key, comment) || key;
     }
 
     function groupedClientIps(rows) {
-        const byIface = new Map();
+        const byGroup = new Map();
         for (const row of rows) {
-            const key = clientIfaceKey(row);
-            if (!byIface.has(key)) byIface.set(key, []);
-            byIface.get(key).push(row.ip);
+            const key = clientRouteKey(row);
+            if (!byGroup.has(key)) byGroup.set(key, []);
+            byGroup.get(key).push(row.ip);
         }
-        const order = [...byIface.keys()].sort((a, b) => {
-            if (!a !== !b) return a ? -1 : 1;
-            return a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' });
-        });
-        return { order, byIface };
+        const rank = (key) => {
+            if (!key) return 2;
+            if (isExitIfaceName(key)) return 0;
+            return 1;
+        };
+        const order = [...byGroup.keys()].sort((a, b) => rank(a) - rank(b)
+            || a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
+        return { order, byGroup };
     }
 
     function buildClientGroup(key) {
@@ -2806,8 +2823,8 @@
         group.innerHTML = `
             <header class="client-group-head">
                 <div class="client-group-title">
-                    <span class="muted">اینترفیس</span>
-                    <h3 dir="ltr"></h3>
+                    <span class="muted"></span>
+                    <h3></h3>
                 </div>
                 <span class="muted" data-field="count"></span>
             </header>
@@ -2818,8 +2835,12 @@
 
     function paintClientGroup(group, key, count) {
         const prefix = group.querySelector('.client-group-title span');
-        prefix.hidden = !key;
-        setText(group.querySelector('h3'), clientIfaceLabel(key));
+        const title = group.querySelector('h3');
+        const label = clientRoutePrefix(key);
+        prefix.hidden = !label;
+        setText(prefix, label);
+        title.dir = key ? 'ltr' : 'rtl';
+        setText(title, clientRouteLabel(key));
         setText(group.querySelector('[data-field="count"]'), `${count} دستگاه`);
     }
 
@@ -2888,7 +2909,7 @@
         const grouped = groupByInterfaceEnabled();
         const groups = grouped ? groupedClientIps(rows) : null;
         const sortedIps = groups
-            ? groups.order.flatMap((key) => groups.byIface.get(key) || [])
+            ? groups.order.flatMap((key) => groups.byGroup.get(key) || [])
             : rows.map((row) => row.ip);
         clientKeyOrder = stableKeys(clientKeyOrder, sortedIps);
         clientView.clear();
@@ -2964,7 +2985,7 @@
         }
 
         groups.order.forEach((groupKey, index) => {
-            const ips = (groups.byIface.get(groupKey) || []).filter((ip) => wantedIps.has(ip));
+            const ips = (groups.byGroup.get(groupKey) || []).filter((ip) => wantedIps.has(ip));
             const stableIps = stableKeys(
                 clientKeyOrder.filter((ip) => ips.includes(ip)),
                 ips

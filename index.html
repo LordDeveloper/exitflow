@@ -1124,7 +1124,7 @@
                     <h2>مدیریت اینترفیس‌ها</h2>
                     <button type="button" id="interfacePingAllBtn" class="info compact" disabled>پینگ همگانی</button>
                 </div>
-                <p class="muted">هر اینترفیس دو آدرس DNS دارد. هر دو را در تنظیمات کنسول وارد کنید. این DNS ترافیک را تونل نمی‌کند؛ فقط پرس‌وجوی DNS از همان اینترفیس خارج می‌شود و فقط دستگاهی که اینترنتش عادی است از آن جواب می‌گیرد. نقطهٔ سبز وقتی چشمک می‌زند که کلاینتی در حال استفاده از آن است.</p>
+                <p class="muted">هر اینترفیس دو آدرس DNS دارد. هر دو را در تنظیمات کنسول وارد کنید و مسیر کنسول را روی اینترنت عادی بگذارید. پرس‌وجوی DNS و ترافیک بازی همان کنسول از این خروجی می‌رود؛ مثل GearUP بقیهٔ تونل کامل روشن نمی‌شود. نقطهٔ سبز وقتی چشمک می‌زند که کلاینتی در حال استفاده از این DNS است.</p>
                 <form id="exitConfigForm" class="exit-config">
                     <label class="exit-drop" for="exitConfigFile">
                         <span class="exit-drop-title">فایل کانفیگ WireGuard</span>
@@ -8402,7 +8402,106 @@
         }
         interfaceDnsByName.delete(name);
         consoleDnsSignature = '';
+        try { await deleteDnsGameRules(name); } catch (error) { /* removal of the game path is retried with the next provisioning pass */ }
         try { await syncConsoleDnsClients(); } catch (error) { /* the next provisioning pass rebuilds the client list */ }
+    }
+
+    function dnsGameList(name) {
+        return 'gdns-' + name;
+    }
+
+    function isDnsGameComment(comment, name, kind = 'all') {
+        const text = String(comment || '');
+        if (!text.startsWith('Exitflow dns game ') || !text.endsWith(' ' + name)) return false;
+        const join = text.includes(' join ');
+        if (kind === 'join') return join;
+        if (kind === 'route') return !join;
+        return true;
+    }
+
+    async function deleteDnsGameRules(name, kind = 'all') {
+        const [mangles, filters, lists] = await Promise.all([
+            apiList('/ip/firewall/mangle?.proplist=.id,comment'),
+            apiList('/ip/firewall/filter?.proplist=.id,comment'),
+            kind === 'route' ? Promise.resolve([]) : apiList('/ip/firewall/address-list?.proplist=.id,list')
+        ]);
+        for (const row of mangles) {
+            if (row['.id'] && isDnsGameComment(row.comment, name, kind)) await deleteById('/ip/firewall/mangle', row['.id']);
+        }
+        for (const row of filters) {
+            if (row['.id'] && isDnsGameComment(row.comment, name, kind)) await deleteById('/ip/firewall/filter', row['.id']);
+        }
+        if (kind === 'route') return;
+        for (const row of lists) {
+            if (row.list === dnsGameList(name) && row['.id']) await deleteById('/ip/firewall/address-list', row['.id']);
+        }
+    }
+
+    async function ensureDnsGameJoin(name, slots) {
+        const comment = 'Exitflow dns game join ' + name;
+        const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,action,protocol,dst-address,comment,disabled');
+        for (const slot of slots) {
+            for (const protocol of ['udp', 'tcp']) {
+                const existing = mangles.find(row => row.comment === comment && row.action === 'add-src-to-address-list'
+                    && row.protocol === protocol && ipOnly(row['dst-address']) === slot.ip && !isTrue(row.disabled));
+                if (existing) continue;
+                await addRouterRow('/ip/firewall/mangle', {
+                    chain: 'prerouting',
+                    action: 'add-src-to-address-list',
+                    'address-list': dnsGameList(name),
+                    'address-list-timeout': '04:00:00',
+                    protocol,
+                    'dst-address': slot.ip,
+                    'dst-port': '53',
+                    'src-address-list': '!' + CONSOLE_DNS_VPN_LIST,
+                    passthrough: 'yes',
+                    comment
+                });
+            }
+        }
+    }
+
+    async function ensureDnsGameRoute(name) {
+        await ensureAddressPrefixes(GAME_LAN_LIST, GAME_LAN_PREFIXES, 'Exitflow game lan');
+        await ensureAddressPrefixes(GAME_SERVER_LIST, GAME_SERVER_PREFIXES, 'Exitflow game server');
+        const sourceList = dnsGameList(name);
+        const specs = [
+            { protocol: 'udp', 'dst-port': GAME_UDP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, 'new-routing-mark': name, comment: 'Exitflow dns game udp ' + name },
+            { protocol: 'tcp', 'dst-port': GAME_TCP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, 'new-routing-mark': name, comment: 'Exitflow dns game tcp ' + name },
+            { 'dst-address-list': GAME_SERVER_LIST, 'new-routing-mark': name, comment: 'Exitflow dns game servers ' + name }
+        ];
+        const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,src-address-list,comment,disabled');
+        for (const spec of specs) {
+            const existing = mangles.find(row => row.chain === 'prerouting' && row['src-address-list'] === sourceList && row.comment === spec.comment && !isTrue(row.disabled));
+            if (existing) continue;
+            await addRouterRow('/ip/firewall/mangle', Object.assign({
+                chain: 'prerouting',
+                action: 'mark-routing',
+                'src-address-list': sourceList,
+                'dst-address-type': '!local',
+                passthrough: 'no'
+            }, spec));
+        }
+        const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,comment,disabled');
+        for (const spec of specs) {
+            const comment = spec.comment.replace('Exitflow dns game ', 'Exitflow dns game bypass ');
+            const existing = filters.find(row => row.chain === 'forward' && row.action === 'accept' && row['src-address-list'] === sourceList && row.comment === comment && !isTrue(row.disabled));
+            if (existing) continue;
+            const match = {};
+            if (spec.protocol) match.protocol = spec.protocol;
+            if (spec['dst-port']) match['dst-port'] = spec['dst-port'];
+            if (spec['dst-address-list']) match['dst-address-list'] = spec['dst-address-list'];
+            const created = await addRouterRow('/ip/firewall/filter', Object.assign({
+                chain: 'forward',
+                action: 'accept',
+                'src-address-list': sourceList,
+                comment
+            }, match));
+            const createdId = asId(created);
+            if (createdId) {
+                try { await moveItem('/ip/firewall/filter', createdId); } catch (error) { /* the bypass rule remains in the forward chain */ }
+            }
+        }
     }
 
     async function retargetConsoleDns(oldName, newName) {
@@ -8426,6 +8525,7 @@
             }
         }
         await deleteConsoleDnsRules(oldName);
+        await deleteDnsGameRules(oldName);
         consoleDnsSignature = '';
     }
 
@@ -8460,6 +8560,7 @@
                 if (disabled) {
                     for (const slot of slots) await ensureDnsDown(slot.comment, slot.ip, raws);
                     await deleteConsoleDnsRules(iface.name, null, ['/ip/firewall/mangle', '/ip/firewall/nat', '/ip/firewall/filter']);
+                    await deleteDnsGameRules(iface.name, 'route');
                     result.set(iface.name, { ips, ip: ips[0], state: 'off', detail: 'اینترفیس خاموش است و این DNS جواب نمی‌دهد' });
                     continue;
                 }
@@ -8471,6 +8572,8 @@
                 }
                 await ensureConsoleDnsExit(iface.name, snapshot);
                 await ensureMarkedDnsRules(iface.name, slots, snapshot);
+                await ensureDnsGameJoin(iface.name, slots);
+                await ensureDnsGameRoute(iface.name);
                 const detail = tunnelDnsWarning(peers, iface.name);
                 result.set(iface.name, { ips, ip: ips[0], state: detail ? 'warn' : 'ready', detail });
             } catch (error) {
@@ -8505,7 +8608,7 @@
     }
 
     function provisionConsoleDns(interfaces, router) {
-        const signature = 'dns2|' + interfaces
+        const signature = 'dns3|' + interfaces
             .filter(iface => iface.name && !/^mv-wg-/i.test(iface.name))
             .map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1'))
             .sort()
@@ -8559,7 +8662,7 @@
                 button.setAttribute('aria-label', 'کپی DNS ' + label + ' ' + ip);
                 addresses.append(button);
             });
-            note.textContent = info.detail || 'فقط اینترنت عادی · بقیه ترافیک مستقیم می‌ماند';
+            note.textContent = info.detail || 'اینترنت عادی می‌ماند · ترافیک بازی از همین خروجی می‌رود';
         } else if (info?.state === 'error') {
             const button = document.createElement('button');
             button.type = 'button';

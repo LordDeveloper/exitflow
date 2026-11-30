@@ -1642,7 +1642,7 @@
     const GAME_SERVER_LIST = 'game-servers';
     const GAME_LAN_LIST = 'game-lan';
     const GAME_LABEL = /xbox|playstation|\bps[45]\b|nintendo|steam\s*deck|بازی|گیم|\bgame\b|\bgaming\b|\bswitch\b/i;
-    const GAME_UDP_PORTS = '88,500,3074,3478-3480,3544,3658-3659,4500,6672,27015-27030';
+    const GAME_UDP_PORTS = '!53,123,443';
     const GAME_TCP_PORTS = '3074,3478-3480,5223,6667,12400,28910,29900-29901,29920';
     const GAME_SERVER_PREFIXES = [
         '134.170.28.0/23',
@@ -1663,7 +1663,22 @@
         '192.195.204.0/24',
         '205.166.76.0/24',
         '207.108.201.0/24',
-        'ifconfig.me'
+        'ifconfig.me',
+        'xboxlive.com',
+        'user.auth.xboxlive.com',
+        'xsts.auth.xboxlive.com',
+        'title.auth.xboxlive.com',
+        'title.mgt.xboxlive.com',
+        'presence-heartbeat.xboxlive.com',
+        'notify.xboxlive.com',
+        'activity.xboxlive.com',
+        'peoplehub.xboxlive.com',
+        'chat.xboxlive.com',
+        'sessiondirectory.xboxlive.com',
+        'rta.xboxlive.com',
+        'licensing.xboxlive.com',
+        'gls.xboxlive.com',
+        'xccs.xboxlive.com'
     ];
     const GAME_LAN_PREFIXES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
 
@@ -2506,30 +2521,46 @@
                     passthrough: 'no'
                 }, spec));
                 notes.push('قانون mangle بازی برای ' + peerName + ' ساخته شد');
-            } else if (markOf(existing) !== peerName && existing['.id']) {
-                await apiFetch('/ip/firewall/mangle/' + assertId(existing['.id']), 'PATCH', { 'new-routing-mark': peerName });
+                continue;
+            }
+            const patch = {};
+            if (markOf(existing) !== peerName) patch['new-routing-mark'] = peerName;
+            if ('dst-port' in spec && String(existing['dst-port'] || '') !== spec['dst-port']) patch['dst-port'] = spec['dst-port'];
+            if ('dst-address-list' in spec && String(existing['dst-address-list'] || '') !== spec['dst-address-list']) patch['dst-address-list'] = spec['dst-address-list'];
+            if (Object.keys(patch).length && existing['.id']) {
+                await apiFetch('/ip/firewall/mangle/' + assertId(existing['.id']), 'PATCH', patch);
+                notes.push('قانون mangle بازی برای ' + peerName + ' به‌روز شد');
             }
         }
 
-        const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,dst-address-list,protocol,comment,disabled');
+        const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,dst-address-list,protocol,dst-port,comment,disabled');
         const bypasses = [
             { protocol: 'udp', 'dst-port': GAME_UDP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'Bypass FastTrack game udp' },
             { protocol: 'tcp', 'dst-port': GAME_TCP_PORTS, 'dst-address-list': '!' + GAME_LAN_LIST, comment: 'Bypass FastTrack game tcp' },
             { 'dst-address-list': GAME_SERVER_LIST, comment: 'Bypass FastTrack game servers' }
         ];
         for (const spec of bypasses) {
-            const hit = filters.some((item) => item.chain === 'forward' && item.action === 'accept' && item['src-address-list'] === sourceList && item.comment === spec.comment && !isTrue(item.disabled));
-            if (hit) continue;
-            const created = await apiFetch('/ip/firewall/filter', 'PUT', Object.assign({
-                chain: 'forward',
-                action: 'accept',
-                'src-address-list': sourceList
-            }, spec));
-            const createdId = asId(created);
-            if (createdId && /^\*[0-9A-Fa-f]+$/.test(String(createdId))) {
-                try { await moveItem('/ip/firewall/filter', createdId); } catch (err) { /* health check retries */ }
+            const existing = filters.find((item) => item.chain === 'forward' && item.action === 'accept' && item['src-address-list'] === sourceList && item.comment === spec.comment && !isTrue(item.disabled));
+            if (!existing) {
+                const created = await apiFetch('/ip/firewall/filter', 'PUT', Object.assign({
+                    chain: 'forward',
+                    action: 'accept',
+                    'src-address-list': sourceList
+                }, spec));
+                const createdId = asId(created);
+                if (createdId && /^\*[0-9A-Fa-f]+$/.test(String(createdId))) {
+                    try { await moveItem('/ip/firewall/filter', createdId); } catch (err) { /* health check retries */ }
+                }
+                notes.push('FastTrack برای ترافیک بازی دور زده شد');
+                continue;
             }
-            notes.push('FastTrack برای ترافیک بازی دور زده شد');
+            const patch = {};
+            if ('dst-port' in spec && String(existing['dst-port'] || '') !== spec['dst-port']) patch['dst-port'] = spec['dst-port'];
+            if ('dst-address-list' in spec && String(existing['dst-address-list'] || '') !== spec['dst-address-list']) patch['dst-address-list'] = spec['dst-address-list'];
+            if (Object.keys(patch).length && existing['.id']) {
+                await apiFetch('/ip/firewall/filter/' + assertId(existing['.id']), 'PATCH', patch);
+                notes.push('FastTrack برای ترافیک بازی دور زده شد');
+            }
         }
 
         return { notes, warnings };
@@ -5181,9 +5212,9 @@
         });
         if (gameSplitRoutes.size && !gameTestHostReady) {
             try {
-                const added = await ensureAddressPrefixes(GAME_SERVER_LIST, ['ifconfig.me'], 'Exitflow game server');
+                for (const peer of new Set(gameSplitRoutes.values())) await ensureGamePath(peer);
                 gameTestHostReady = true;
-                if (added) await flushClientConnections(new Set(gameSplitRoutes.keys()));
+                await flushClientConnections(new Set(gameSplitRoutes.keys()));
             } catch (err) { /* retry on the next refresh */ }
         }
         addressLists = addrLists.filter((row) => row.list && isClientAddressList(row.list) && !isTrue(row.disabled));

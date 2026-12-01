@@ -5319,38 +5319,31 @@
         for (const route of state.routes) {
             if (!route['.id'] || isTrue(route.dynamic)) continue;
             const comment = String(route.comment || '');
-            const gateway = routeGatewayIp(route);
-            const parsed = parseRouteGateway(route);
-            const sameGateway = gateway === current.gateway && (!parsed?.iface || parsed.iface === current.iface);
-            const managed = comment === 'Exitflow DHCP Internet: ' + current.gateway
-                || comment === 'Exitflow iface modem: ' + current.gateway
-                || comment === 'Internet via modem';
-            if (sameGateway && (managed || isMainDefault(route))) await deleteById('/ip/route', route['.id']);
+            if (routeGatewayIp(route) !== current.gateway) continue;
+            const managed = comment.startsWith('Exitflow') || comment === 'Internet via modem' || isMainDefault(route);
+            if (managed) await deleteById('/ip/route', route['.id']);
         }
-        const management = new URL(getBaseUrl()).hostname;
+        let management = '';
+        try { management = new URL(getBaseUrl()).hostname; } catch { /* no saved router address */ }
+        const gatewayMark = 'Exitflow modem ' + current.gateway;
+        const belongsToModem = row => {
+            if (!row['.id'] || row.comment === 'CHR management access') return false;
+            if (management && ipOnly(row.address) === management) return false;
+            if (String(row.comment || '').startsWith(gatewayMark)) return true;
+            try { return chrCidr(row.address).subnet === current.subnet; } catch { return false; }
+        };
         for (const row of state.allAddresses) {
-            if (!row['.id'] || row.comment === 'CHR management access') continue;
-            if (row.interface !== current.iface && row.interface !== current.port) continue;
-            if (ipOnly(row.address) === management) continue;
-            try {
-                if (chrCidr(row.address).subnet === current.subnet) await deleteById('/ip/address', row['.id']);
-            } catch { /* address is not a prefixed IPv4 */ }
+            if (belongsToModem(row)) await deleteById('/ip/address', row['.id']);
         }
-        const savedName = modemNameRows.get(modemNameKey(current));
+        const savedName = modemNameRows.get(modemNameKey(current)) || modemNameRows.get(modemNameKey(modem));
         if (savedName?.id) {
             await deleteById('/ip/firewall/address-list', savedName.id);
             modemNameRows.delete(modemNameKey(current));
+            modemNameRows.delete(modemNameKey(modem));
         }
-        const port = current.port && current.port !== CLIENT_BRIDGE ? current.port : 'ether1';
-        const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge');
-        const member = ports.find(row => row.interface === port && row.bridge === CLIENT_BRIDGE);
-        if (member?.['.id']) await deleteById('/interface/bridge/port', member['.id']);
-        const parked = await apiList('/ip/address?.proplist=.id,address,interface');
-        for (const row of parked) {
-            if (row.interface !== CLIENT_BRIDGE || !row['.id']) continue;
-            const duplicate = parked.some(other => other.interface === port && other.address === row.address);
-            if (duplicate) await deleteById('/ip/address', row['.id']);
-            else await apiFetch('/ip/address/' + assertId(row['.id']), 'PATCH', { interface: port });
+        const stillThere = await apiList('/ip/address?.proplist=.id,address,interface,comment');
+        for (const row of stillThere) {
+            if (belongsToModem(row)) await deleteById('/ip/address', row['.id']);
         }
         return 'مودم «' + label + '» حذف شد. DHCP مشترک برای مودم‌های دیگر روشن می‌ماند.';
     }

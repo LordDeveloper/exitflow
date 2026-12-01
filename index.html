@@ -5642,8 +5642,9 @@
             '        :do { /ip dhcp-server lease remove $extra } on-error={}',
             '      }',
             '    }',
-            '    :do { /ip dhcp-server lease make-static $keep } on-error={}',
-            '    :do { /ip dhcp-server lease unset $keep client-id } on-error={}',
+            '    :do { /ip dhcp-server lease make-static numbers=$keep } on-error={}',
+            '      :do { /ip dhcp-server lease make-static $keep } on-error={}',
+            '    :do { /ip dhcp-server lease unset numbers=$keep client-id } on-error={}',
             '  }',
             '}'
         ].join('\n');
@@ -5663,11 +5664,40 @@
             '        /ip dhcp-server lease remove $extra',
             '      }',
             '    }',
-            '    :do { /ip dhcp-server lease make-static $keep } on-error={}',
-            '    :do { /ip dhcp-server lease unset $keep client-id } on-error={}',
+            '    :do { /ip dhcp-server lease make-static numbers=$keep } on-error={}',
+            '      :do { /ip dhcp-server lease make-static $keep } on-error={}',
+            '    :do { /ip dhcp-server lease unset numbers=$keep client-id } on-error={}',
             '  } on-error={}',
             '}'
         ].join('\n');
+    }
+
+    function leaseIdOrder(id) {
+        const value = parseInt(String(id || '').replace('*', ''), 16);
+        return Number.isFinite(value) ? value : 0;
+    }
+
+    async function clearLeaseClientId(id) {
+        const safeId = assertId(id);
+        const attempts = [
+            () => apiFetch('/ip/dhcp-server/lease/unset', 'POST', { numbers: safeId, 'value-name': 'client-id' }),
+            () => apiFetch('/ip/dhcp-server/lease/unset', 'POST', { '.id': safeId, 'value-name': 'client-id' }),
+            () => apiFetch('/ip/dhcp-server/lease/' + safeId, 'PATCH', { 'client-id': '' })
+        ];
+        for (const run of attempts) {
+            try {
+                await run();
+                return;
+            } catch { /* the lease script clears it on the next bind */ }
+        }
+    }
+
+    let stickyLanPinStarted = false;
+
+    function scheduleStickyLanPin() {
+        if (stickyLanPinStarted || !monitoring) return;
+        stickyLanPinStarted = true;
+        void pinLanLeasesByMac().catch(() => { stickyLanPinStarted = false; });
     }
 
     async function pinLanLeasesByMac() {
@@ -5680,7 +5710,24 @@
                 authoritative: 'yes', 'lease-time': '1d', 'lease-script': source
             });
         }
-        await runRouterScript('exitflow-dhcp-sticky', pinLanLeasesSource());
+        const leases = await apiList('/ip/dhcp-server/lease?.proplist=.id,address,mac-address,server,active-server,dynamic,client-id');
+        const byMac = new Map();
+        for (const row of leases) {
+            const owner = row['active-server'] || row.server;
+            const mac = String(row['mac-address'] || '').toUpperCase();
+            if (owner !== LAN_DHCP_NAME || !mac || !row['.id']) continue;
+            if (!byMac.has(mac)) byMac.set(mac, []);
+            byMac.get(mac).push(row);
+        }
+        for (const rows of byMac.values()) {
+            rows.sort((a, b) => leaseIdOrder(a['.id']) - leaseIdOrder(b['.id']));
+            const keep = rows.find(row => !isTrue(row.dynamic)) || rows[0];
+            for (const extra of rows) {
+                if (extra !== keep) await deleteById('/ip/dhcp-server/lease', extra['.id']);
+            }
+            if (isTrue(keep.dynamic)) await makeLeaseStatic(keep['.id'], true);
+            if (keep['client-id']) await clearLeaseClientId(keep['.id']);
+        }
     }
 
     async function ensureDhcpResetScript() {
@@ -6541,18 +6588,27 @@
 
     async function loadClientsSection(now = Date.now(), routeData) {
         const router = getBaseUrl();
-        const [leases, connections, arpRows, routerAddrs, routesReady] = await Promise.all([
+        const [leases, connections, arpRows, routerAddrs, routesReady, lanRules] = await Promise.all([
             readClientDhcpLeases(),
             apiList('/ip/firewall/connection?.proplist=.id,src-address,dst-address,orig-bytes,repl-bytes'),
             apiList('/ip/arp?.proplist=address,mac-address,interface,status,comment').catch(() => []),
             apiList('/ip/address?.proplist=address,interface,disabled,comment').catch(() => []),
             routeData,
+            apiList('/routing/rule?.proplist=src-address,table,comment,disabled').catch(() => []),
             readIfaceModems().then(modems => { ifaceModems = modems; }).catch(() => undefined),
             readModemNames().catch(() => undefined)
         ]);
 
         if (!monitoring || getBaseUrl() !== router || routesReady === false) return false;
         dhcpLeases = leases;
+        scheduleStickyLanPin();
+        let sharedLan = null;
+        for (const row of routerAddrs) {
+            if (isTrue(row.disabled) || row.comment !== LAN_DHCP_COMMENT) continue;
+            try { sharedLan = chrCidr(row.address); break; }
+            catch { sharedLan = null; }
+        }
+        const sharedEgress = sharedLan ? egressModemFor({ routingRules: lanRules }, ifaceModems, sharedLan.subnet) : null;
 
         const clientTotals = accumulateClients(connections);
         latestClientSpeeds = speedsFromDelta(clientTotals, now);
@@ -6649,7 +6705,9 @@
                 ? (' · ' + (clientTotals.get(row.ip)?.count || 0) + ' کانکشن')
                 : ' · بدون کانکشن';
             const modem = modemForClient(row.ip, row.dhcpServer);
-            row.modem = modem ? modemDisplayName(modem) : '';
+            if (modem) row.modem = modemDisplayName(modem);
+            else if (sharedLan?.contains(row.ip)) row.modem = sharedEgress ? ('مشترک · ' + modemDisplayName(sharedEgress)) : 'DHCP مشترک';
+            else row.modem = '';
             if (row.here) row.kind = ' · همین دستگاه' + place + connTag;
             else if (row.source === 'arp') row.kind = ' · سیمی' + place + connTag;
             else if (row.source === 'dhcp') row.kind = ' · DHCP' + place + connTag;

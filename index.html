@@ -4646,6 +4646,10 @@
             let scriptError = '';
             try { await ensureDhcpResetScript(); }
             catch (error) { scriptError = ' اسکریپت بازنشانی روی روتر ذخیره نشد: ' + error.message; }
+            if (!scriptError && lanServer(state)) {
+                try { await pinLanLeasesByMac(); }
+                catch (error) { scriptError = ' ثابت کردن آیپی دستگاه‌ها انجام نشد: ' + error.message; }
+            }
             const text = ((message || '') + scriptError).trim();
             if (text) showDhcpToast(text, Boolean(scriptError));
             status.textContent = text ? '' : 'وضعیت DHCP دریافت شد.';
@@ -5267,15 +5271,17 @@
         else await apiFetch('/ip/dhcp-server/network/' + assertId(network['.id']), 'PATCH', networkBody);
         const server = lanServer(state);
         const serverBody = {
-            name: LAN_DHCP_NAME, interface: iface, 'address-pool': LAN_DHCP_NAME, disabled: 'no', comment: LAN_DHCP_COMMENT
+            name: LAN_DHCP_NAME, interface: iface, 'address-pool': LAN_DHCP_NAME, disabled: 'no', comment: LAN_DHCP_COMMENT,
+            authoritative: 'yes', 'lease-time': '1d', 'lease-script': stickyLeaseSource()
         };
         if (!server) await apiFetch('/ip/dhcp-server', 'PUT', serverBody);
         else await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', serverBody);
+        await pinLanLeasesByMac();
         if (egress) await ensureModemInternet(cidr.subnet, egress);
         const where = egress
             ? ' اینترنت از مودم ' + egress.gateway + ' خارج می‌شود.'
             : ' هنوز مودمی برای اینترنت انتخاب نشده است.';
-        return 'DHCP مشترک روی ' + iface + ' و رنج ' + cidr.subnet + ' روشن است. کلاینت هر مودم از همین پورت آدرس می‌گیرد و Gateway آن‌ها ' + cidr.host + ' است.' + where;
+        return 'DHCP مشترک روی ' + iface + ' و رنج ' + cidr.subnet + ' روشن است. هر دستگاه با همان MAC روی هر مودم همان آیپی را می‌گیرد و Gateway آن‌ها ' + cidr.host + ' است.' + where;
     }
 
     async function useModemForLan(state, modem) {
@@ -5620,6 +5626,61 @@
 }
 :log info "exitflow-reset cleared only the DHCP section"
 `;
+    }
+
+    function stickyLeaseSource() {
+        return [
+            ':if ($leaseBound = 1) do={',
+            '  :if ($leaseServerName = "' + LAN_DHCP_NAME + '") do={',
+            '    :local mac $leaseActMAC',
+            '    :local sticky [/ip dhcp-server lease find where server="' + LAN_DHCP_NAME + '" and mac-address=$mac and dynamic=no]',
+            '    :local rows [/ip dhcp-server lease find where server="' + LAN_DHCP_NAME + '" and mac-address=$mac]',
+            '    :local keep [:pick $rows 0]',
+            '    :if ([:len $sticky] > 0) do={ :set keep [:pick $sticky 0] }',
+            '    :foreach extra in=$rows do={',
+            '      :if ($extra != $keep) do={',
+            '        :do { /ip dhcp-server lease remove $extra } on-error={}',
+            '      }',
+            '    }',
+            '    :do { /ip dhcp-server lease make-static $keep } on-error={}',
+            '    :do { /ip dhcp-server lease unset $keep client-id } on-error={}',
+            '  }',
+            '}'
+        ].join('\n');
+    }
+
+    function pinLanLeasesSource() {
+        return [
+            ':foreach id in=[/ip dhcp-server lease find where server="' + LAN_DHCP_NAME + '"] do={',
+            '  :do {',
+            '    :local mac [/ip dhcp-server lease get $id mac-address]',
+            '    :local sticky [/ip dhcp-server lease find where server="' + LAN_DHCP_NAME + '" and mac-address=$mac and dynamic=no]',
+            '    :local rows [/ip dhcp-server lease find where server="' + LAN_DHCP_NAME + '" and mac-address=$mac]',
+            '    :local keep [:pick $rows 0]',
+            '    :if ([:len $sticky] > 0) do={ :set keep [:pick $sticky 0] }',
+            '    :foreach extra in=$rows do={',
+            '      :if ($extra != $keep) do={',
+            '        /ip dhcp-server lease remove $extra',
+            '      }',
+            '    }',
+            '    :do { /ip dhcp-server lease make-static $keep } on-error={}',
+            '    :do { /ip dhcp-server lease unset $keep client-id } on-error={}',
+            '  } on-error={}',
+            '}'
+        ].join('\n');
+    }
+
+    async function pinLanLeasesByMac() {
+        const servers = await apiList('/ip/dhcp-server?.proplist=.id,name,comment,authoritative,lease-script');
+        const server = servers.find(row => row.name === LAN_DHCP_NAME || row.comment === LAN_DHCP_COMMENT);
+        if (!server?.['.id']) return;
+        const source = stickyLeaseSource();
+        if (server.authoritative !== 'yes' || server['lease-script'] !== source) {
+            await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', {
+                authoritative: 'yes', 'lease-time': '1d', 'lease-script': source
+            });
+        }
+        await runRouterScript('exitflow-dhcp-sticky', pinLanLeasesSource());
     }
 
     async function ensureDhcpResetScript() {

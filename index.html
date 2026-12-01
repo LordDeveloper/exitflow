@@ -5266,7 +5266,10 @@
     }
 
     async function deleteModemSetup(state, modem) {
-        const current = discoverModems(state).find(item => item.gateway === modem.gateway && item.iface === modem.iface) || modem;
+        const listed = discoverModems(state);
+        const current = listed.find(item => item.gateway === modem.gateway && (
+            item.iface === modem.iface || item.port === modem.port || item.iface === modem.port || item.port === modem.iface
+        )) || listed.find(item => item.gateway === modem.gateway) || modem;
         const label = modemDisplayName(current);
         if (!await confirmPanel(
             'مودم «' + label + '» حذف شود؟ DHCP، اجاره‌ها، آدرس CHR و مسیر پیش‌فرض همین مودم برداشته می‌شود.',

@@ -914,6 +914,8 @@
         .client-device-icon { width: 35px; height: 35px; display: grid; place-items: center; background: #263650; color: #91c9ff; border-radius: 9px; }
         .client-device-icon svg { width: 20px; height: 20px; }
         .client-addresses { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; color: var(--muted); font-size: 12px; }
+        .client-modem { margin: 0; color: #d7e3f4; font-size: 12px; }
+        .client-modem[data-empty="true"] { color: var(--muted); }
         .client-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
         .client-metrics > div { display: grid; gap: 3px; padding: 6px; border-radius: 7px; background: #0e1826; text-align: center; }
         .client-metrics span { color: var(--muted); font-size: 11px; }
@@ -3452,6 +3454,17 @@
         return clientNames.get(clientIdentity(client)) || client.host;
     }
 
+    function modemForClient(ip, serverName) {
+        const server = String(serverName || '');
+        if (server) {
+            const named = ifaceModems.find(modem => modemServerName(modem.gateway) === server);
+            if (named) return named;
+        }
+        const matches = ifaceModems.filter(modem => modem.cidr?.contains(ip) && modem.chrAddress !== ip);
+        matches.sort((a, b) => a.cidr.size - b.cidr.size);
+        return matches[0] || null;
+    }
+
     async function editClientName(card) {
         const client = clientView.get(card.dataset.ip);
         if (!client) return;
@@ -3485,7 +3498,7 @@
             if (route && ((lists.length || gameSplit) ? 'vpn' : 'direct') !== route) return false;
             if (!showOffline && row.offline) return false;
             const dnsExit = dnsClientExits.get(row.ip);
-            return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, row.iface, gameSplit ? 'بازی' : '', dnsExit ? 'متصل به DNS ' + dnsExit : '', ...lists].join(' '), query);
+            return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, row.iface, row.modem, gameSplit ? 'بازی' : '', dnsExit ? 'متصل به DNS ' + dnsExit : '', ...lists].join(' '), query);
         });
     }
 
@@ -3519,6 +3532,7 @@
                 source: row.source,
                 iface: clientIfaceKey(row),
                 kind: row.kind,
+                modem: row.modem || '',
                 leaseComment: row.leaseComment || '',
                 arpComment: row.arpComment || '',
                 assigned: gamePeer || lists[0] || '',
@@ -3900,6 +3914,7 @@
                 <span data-field="badge"></span>
             </header>
             <div class="client-addresses" dir="ltr"><strong data-field="ip"></strong><span data-field="mac"></span></div>
+            <p class="client-modem" data-field="modem" dir="auto"></p>
             <div class="client-metrics">
                 <div><span>دانلود</span><strong dir="ltr" class="speed-down" data-field="dl"></strong></div>
                 <div><span>آپلود</span><strong dir="ltr" class="speed-up" data-field="ul"></strong></div>
@@ -3966,6 +3981,9 @@
         setText(row.querySelector('[data-field="mac"]'), model.mac);
         setText(row.querySelector('[data-field="static"]'), model.kind);
         setText(row.querySelector('[data-field="ip"]'), model.ip);
+        const modem = row.querySelector('[data-field="modem"]');
+        modem.dataset.empty = model.modem ? 'false' : 'true';
+        setText(modem, model.modem ? 'مودم · ' + model.modem : 'بدون مودم');
         const badge = row.querySelector('[data-field="badge"]');
         if (badge.dataset.sig !== model.badge) {
             badge.dataset.sig = model.badge;
@@ -5983,7 +6001,7 @@
     }
 
     async function readClientDhcpLeases() {
-        const leases = await apiList('/ip/dhcp-server/lease?.proplist=.id,address,active-address,mac-address,active-mac-address,host-name,comment,dynamic,status');
+        const leases = await apiList('/ip/dhcp-server/lease?.proplist=.id,address,active-address,mac-address,active-mac-address,host-name,comment,dynamic,status,server,active-server');
         const missingFlag = leases.some(row => row.dynamic == null && row['.id']);
         const flagged = missingFlag ? asList(await apiFetch('/ip/dhcp-server/lease/print', 'POST', {
             '.proplist': ['.id'],
@@ -6007,7 +6025,9 @@
             apiList('/ip/firewall/connection?.proplist=.id,src-address,dst-address,orig-bytes,repl-bytes'),
             apiList('/ip/arp?.proplist=address,mac-address,interface,status,comment').catch(() => []),
             apiList('/ip/address?.proplist=address,interface,disabled,comment').catch(() => []),
-            routeData
+            routeData,
+            readIfaceModems().then(modems => { ifaceModems = modems; }).catch(() => undefined),
+            readModemNames().catch(() => undefined)
         ]);
 
         if (!monitoring || getBaseUrl() !== router || routesReady === false) return false;
@@ -6060,6 +6080,7 @@
                 leaseId: lease?.['.id'] || '',
                 dynamic: lease ? isTrue(lease.dynamic) : false,
                 source: lease ? 'dhcp' : (arp ? 'arp' : 'conn'),
+                dhcpServer: lease?.['active-server'] || lease?.server || '',
                 leaseBound: lease?.status === 'bound',
                 arpReachable: Boolean(arp && arp.status === 'reachable' && arp['mac-address']),
                 iface,
@@ -6082,6 +6103,7 @@
                 leaseId: lease?.['.id'] || '',
                 dynamic: lease ? isTrue(lease.dynamic) : false,
                 source: lease ? 'dhcp' : (arp ? 'arp' : 'list'),
+                dhcpServer: lease?.['active-server'] || lease?.server || '',
                 leaseBound: lease?.status === 'bound',
                 arpReachable: Boolean(arp && arp.status === 'reachable' && arp['mac-address']),
                 iface: String(arp?.interface || ''),
@@ -6105,6 +6127,8 @@
             const connTag = hasConnections
                 ? (' · ' + (clientTotals.get(row.ip)?.count || 0) + ' کانکشن')
                 : ' · بدون کانکشن';
+            const modem = modemForClient(row.ip, row.dhcpServer);
+            row.modem = modem ? modemDisplayName(modem) : '';
             if (row.here) row.kind = ' · همین دستگاه' + place + connTag;
             else if (row.source === 'arp') row.kind = ' · سیمی' + place + connTag;
             else if (row.source === 'dhcp') row.kind = ' · DHCP' + place + connTag;
@@ -6525,33 +6549,37 @@
         Object.assign(target, changes);
     }
 
+    async function bounceWireGuardInterface(ifaceName) {
+        await setPeerDisabledState(ifaceName, true);
+        await new Promise((r) => setTimeout(r, 900));
+        await setPeerDisabledState(ifaceName, false);
+        if (ifaceName.startsWith('mv-wg-')) {
+            await ensurePeerDataPath(ifaceName).catch(() => {});
+        }
+        // Drop stale handshake connections so the peer negotiates again immediately.
+        try {
+            const peers = await apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address');
+            const epIps = peers
+                .filter((p) => p.interface === ifaceName)
+                .map((p) => ipOnly(p['current-endpoint-address'] || p['endpoint-address'] || ''))
+                .filter(isIpv4);
+            if (epIps.length) {
+                const conns = await apiList('/ip/firewall/connection?.proplist=.id,dst-address');
+                const stale = conns.filter((c) => c['.id'] && epIps.includes(ipOnly(c['dst-address'])));
+                for (const c of stale) {
+                    await deleteById('/ip/firewall/connection', c['.id']).catch(() => {});
+                }
+            }
+        } catch (e) { /* optional handshake flush */ }
+        resetSpeedWindow();
+    }
+
     async function restartPeerInterface(ifaceName) {
         if (!monitoring || busy) return;
         setBusy(true);
         try {
             setStatus(`در حال ریستارت کردن ${ifaceName} (قطع و وصل مجدد)...`);
-            await setPeerDisabledState(ifaceName, true);
-            await new Promise((r) => setTimeout(r, 900));
-            await setPeerDisabledState(ifaceName, false);
-            if (ifaceName.startsWith('mv-wg-')) {
-                await ensurePeerDataPath(ifaceName).catch(() => {});
-            }
-            // بستن کانکشن‌های قدیمی هندشیک این Peer تا هندشیک تازه فوراً شکل بگیرد
-            try {
-                const peers = await apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address');
-                const epIps = peers
-                    .filter((p) => p.interface === ifaceName)
-                    .map((p) => ipOnly(p['current-endpoint-address'] || p['endpoint-address'] || ''))
-                    .filter(isIpv4);
-                if (epIps.length) {
-                    const conns = await apiList('/ip/firewall/connection?.proplist=.id,dst-address');
-                    const stale = conns.filter((c) => c['.id'] && epIps.includes(ipOnly(c['dst-address'])));
-                    for (const c of stale) {
-                        await deleteById('/ip/firewall/connection', c['.id']).catch(() => {});
-                    }
-                }
-            } catch (e) { /* optional handshake flush */ }
-            resetSpeedWindow();
+            await bounceWireGuardInterface(ifaceName);
             await loadWireguardSection(Date.now());
             setStatus(`اینترفیس ${ifaceName} ریستارت شد.`);
         } catch (err) {
@@ -9751,6 +9779,16 @@
             const route = relayIcon(selected ? 'مسیر پیش‌فرض مولواد' : 'تنظیم به عنوان مسیر پیش‌فرض مولواد', 'route', '',
                 () => void runInterfaceAction(() => saveMullvadUpstream(iface.name), 'مسیر پیش‌فرض مولواد ذخیره شد.'), disabled);
             route.setAttribute('aria-pressed', String(selected));
+            const power = relayIcon(disabled ? 'فعال' : 'غیرفعال', 'power', 'info',
+                () => void runInterfaceAction(async () => {
+                    await setPeerDisabledState(iface.name, !disabled);
+                }, disabled ? `اینترفیس ${iface.name} فعال شد.` : `اینترفیس ${iface.name} غیرفعال شد.`));
+            power.setAttribute('aria-pressed', String(!disabled));
+            const restart = relayIcon('راه‌اندازی مجدد', 'restart', 'info',
+                () => void runInterfaceAction(async () => {
+                    await bounceWireGuardInterface(iface.name);
+                    await loadWireguardSection(Date.now());
+                }, `اینترفیس ${iface.name} راه‌اندازی مجدد شد.`), disabled);
             const edit = relayIcon('ویرایش ' + iface.name, 'edit', '',
                 () => void runInterfaceAction(() => openInterfaceEditor(iface)));
             const remove = relayIcon('حذف ' + iface.name, 'remove', '',
@@ -9761,7 +9799,7 @@
                 () => testPeerPath(iface.name, null, interfacePingTarget), disabled, iface.name);
             const traffic = relayIcon('تست ترافیک', 'traffic', 'info',
                 () => testPeerTraffic(iface.name), disabled, iface.name);
-            card.querySelector('footer').append(route, ping, traffic, edit, remove);
+            card.querySelector('footer').append(route, power, restart, ping, traffic, edit, remove);
             paintUplinkDns(card, interfaceDnsByName.get(iface.name));
             return card;
         });

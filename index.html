@@ -3740,6 +3740,14 @@
         return { sent: sent || received, received, avg };
     }
 
+    function formatPingTime(value) {
+        const ms = pingMilliseconds(value);
+        if (ms == null) return value || '*';
+        if (ms >= 100) return Math.round(ms) + ' ms';
+        if (ms >= 10) return ms.toFixed(1) + ' ms';
+        return ms.toFixed(2) + ' ms';
+    }
+
     function paintPeerTest(name) {
         const info = peerTests.get(name);
         if (info && info.state !== 'running' && info.avg !== info.previousAvg) relayPingOrderDirty = true;
@@ -7386,6 +7394,7 @@
         }
         activeClientPing = { ip, host: host || ip };
         document.getElementById('clientPingTitle').textContent = `پینگ کلاینت: ${activeClientPing.host} (${ip})`;
+        syncClientPingTarget();
         document.getElementById('clientPingBody').innerHTML = '';
         document.getElementById('clientPingSummary').textContent = 'حالت تست را انتخاب کرده و روی «شروع پینگ» کلیک کنید.';
         document.getElementById('clientPingModal').hidden = false;
@@ -7413,7 +7422,18 @@
             let payload;
             let desc;
             if (mode === 'to-client') {
-                payload = { address: ip, count: String(count), interval: '300ms' };
+                payload = { address: ip, count: String(count), interval: '1s' };
+                try {
+                    const addresses = await apiList('/ip/address?.proplist=address,interface,disabled');
+                    const local = addresses.find(row => {
+                        if (isTrue(row.disabled) || !row.interface) return false;
+                        try {
+                            const cidr = chrCidr(row.address);
+                            return cidr.contains(ip) && cidr.host !== ip;
+                        } catch { return false; }
+                    });
+                    if (local) payload.interface = local.interface;
+                } catch { /* ping still runs on the connected route */ }
                 desc = `پینگ مستقیم از روتر به کلاینت ${host} (${ip})`;
             } else {
                 // پینگ از طرف کلاینت به مقصد اینترنتی با بررسی لیست VPN کلاینت
@@ -7448,13 +7468,15 @@
                     <td>${esc(r.host || payload.address)}</td>
                     <td>${esc(r.size || '-')}</td>
                     <td>${esc(r.ttl || '-')}</td>
-                    <td>${esc(r.time || '*')}</td>
+                    <td>${esc(r.time ? formatPingTime(r.time) : '*')}</td>
                     <td class="${String(st).toLowerCase() === 'timeout' ? 'mtr-loss-high' : 'mtr-loss-ok'}">${esc(st)}</td>
                 `;
                 tbody.appendChild(tr);
             });
 
-            if (sum.received > 0) {
+            if (sum.received > 0 && sum.received < sum.sent) {
+                summaryEl.innerHTML = `⚠️ <strong>${esc(desc)}</strong><br>دریافت شده: <b>${sum.received}</b> از <b>${sum.sent}</b> بسته · میانگین زمان پاسخ: <b>${esc(sum.avg || '-')}</b>`;
+            } else if (sum.received > 0) {
                 summaryEl.innerHTML = `✅ <strong>${esc(desc)}</strong><br>دریافت شده: <b>${sum.received}</b> از <b>${sum.sent}</b> بسته · میانگین زمان پاسخ: <b>${esc(sum.avg || '-')}</b>`;
             } else {
                 summaryEl.innerHTML = `❌ <strong>${esc(desc)}</strong><br>هیچ پاسخی دریافت نشد (0 از ${sum.sent} بسته · Timeout).`;
@@ -7582,6 +7604,20 @@
     document.getElementById('clientPingModal').addEventListener('click', (e) => {
         if (e.target.id === 'clientPingModal') closeClientPingModal();
     });
+    function syncClientPingTarget() {
+        const mode = document.getElementById('clientPingMode').value;
+        const input = document.getElementById('clientPingTarget');
+        if (mode === 'to-client') {
+            if (!input.disabled) input.dataset.internetTarget = input.value;
+            input.disabled = true;
+            input.value = activeClientPing.ip || '';
+        } else if (input.disabled) {
+            input.disabled = false;
+            input.value = input.dataset.internetTarget || '1.1.1.1';
+        }
+    }
+
+    document.getElementById('clientPingMode').addEventListener('change', syncClientPingTarget);
     document.getElementById('clientPingRunBtn').addEventListener('click', runClientPing);
     document.getElementById('addClientCloseBtn').addEventListener('click', closeAddClientModal);
     document.getElementById('addClientCancel').addEventListener('click', closeAddClientModal);

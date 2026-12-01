@@ -654,6 +654,16 @@
         .dhcp-leases td[dir="ltr"] { text-align: left; font-variant-numeric: tabular-nums; }
         .dhcp-scroll { overflow-x: auto; }
         .dhcp-empty { margin: 0; padding: 22px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 14px; }
+        .client-cards > .dhcp-empty { grid-column: 1 / -1; }
+        #modemAddModal .modal-card { width: min(460px, 96vw); }
+        #modemDhcpModal .modal-card { width: min(640px, 96vw); }
+        #modemAddModal .field { display: grid; gap: 6px; }
+        #modemAddModal input { width: 100%; min-width: 0; }
+        #chrModemAddStatus { margin: 0; color: var(--muted); font-size: 12px; }
+        #chrModemAddStatus:empty { display: none; }
+        #modemDhcpModal .modal-body { overflow: visible; }
+        #modemDhcpBody .dhcp-form { padding: 0; border: 0; background: transparent; }
+        #modemDhcpBody .dhcp-scroll { max-height: 28vh; overflow: auto; }
         @media (max-width: 800px) {
             .dhcp-facts, .dhcp-form { grid-template-columns: minmax(0, 1fr); }
         }
@@ -857,6 +867,13 @@
             padding: 6px;
         }
         #addClientSelect option { padding: 6px 8px; }
+        .iface-modem-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 14px; }
+        .iface-modem-form label { display: grid; gap: 6px; flex: 1 1 240px; color: var(--muted); font-size: 12px; }
+        .iface-modem-form select, .uplink-modem select { width: 100%; min-width: 0; }
+        .uplink-modem { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+        .uplink-modem small { line-height: 1.5; }
+        #defaultModemStatus { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+        #defaultModemStatus:empty { display: none; }
         #interfaceCards { margin-top: 12px; }
         #interfaceCards .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         .uplink-dns { display: grid; gap: 4px; margin-top: 8px; }
@@ -1138,6 +1155,13 @@
                     <button type="submit">اعمال کانفیگ</button>
                 </form>
                 <p id="exitConfigStatus" role="status"></p>
+                <form id="defaultModemForm" class="iface-modem-form">
+                    <label>مودم پیش‌فرض
+                        <select id="defaultModemSelect"></select>
+                    </label>
+                    <button type="submit">ذخیرهٔ مودم پیش‌فرض</button>
+                </form>
+                <p id="defaultModemStatus" role="status"></p>
             </section>
             <p id="mullvadUpstreamStatus" role="status"></p>
             <div id="interfaceCards" class="client-cards"></div>
@@ -1198,24 +1222,17 @@
             <div class="dhcp-head">
                 <div>
                     <h2>تنظیمات DHCP</h2>
-                    <p>آدرس دسترسی مودم را وارد کنید. همان آدرس روی هر اینترفیس پینگ می‌شود و روی اینترفیسی که جواب بدهد DHCP ساخته و روشن می‌شود. کلاینت‌ها Gateway را برابر آدرس CHR می‌گیرند و DHCP خود مودم باید خاموش باشد.</p>
+                    <p>هر مودم یک کارت است. با افزودن مودم، آدرس دسترسی روی اینترفیس‌ها پینگ می‌شود و DHCP روی اینترفیسی که جواب بدهد ساخته می‌شود. کلاینت‌ها Gateway را برابر آدرس CHR می‌گیرند و DHCP خود مودم باید خاموش باشد.</p>
                 </div>
                 <div class="dhcp-tools">
+                    <button type="button" id="modemAddOpen">افزودن مودم</button>
                     <button type="button" id="chrDhcpRefresh">بروزرسانی</button>
                     <button type="button" id="chrDhcpReset" class="warning">بازنشانی دسترسی</button>
                 </div>
             </div>
             <p class="dhcp-reset-note">اگر ویندوز به آیپی CHR نرسید، در ترمینال Winbox که با MAC وصل است این را اجرا کنید و بعد وای‌فای را قطع و وصل کنید: <code>/system script run exitflow-dhcp-reset</code></p>
-            <form id="chrModemDetectForm" class="dhcp-form">
-                <label>آدرس دسترسی مودم
-                    <input id="chrModemGateway" dir="ltr" placeholder="192.168.70.1" autocomplete="off" required>
-                </label>
-                <div class="dhcp-actions">
-                    <button type="submit" id="chrModemDetect">تشخیص مودم جدید</button>
-                </div>
-            </form>
             <p id="chrDhcpStatus" role="status"></p>
-            <div id="chrDhcpServers" class="dhcp-servers"></div>
+            <div id="chrDhcpServers" class="client-cards"></div>
         </section>
     </div>
 </div>
@@ -1337,6 +1354,42 @@
                     <tbody id="clientPingBody"></tbody>
                 </table>
             </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal-backdrop" id="modemAddModal" hidden role="dialog" aria-modal="true" aria-labelledby="modemAddTitle">
+    <div class="modal-card">
+        <div class="modal-head">
+            <h3 id="modemAddTitle">افزودن مودم</h3>
+            <button type="button" class="ghost compact" id="modemAddClose">بستن ✕</button>
+        </div>
+        <form id="chrModemDetectForm">
+            <div class="modal-body">
+                <p class="muted">آدرس دسترسی مودم را وارد کنید. همان آدرس روی هر اینترفیس پینگ می‌شود و DHCP روی اینترفیسی که جواب بدهد روشن می‌شود.</p>
+                <label class="field" for="chrModemGateway">آدرس دسترسی مودم
+                    <input id="chrModemGateway" dir="ltr" placeholder="192.168.70.1" autocomplete="off" required>
+                </label>
+                <p id="chrModemAddStatus" role="status"></p>
+            </div>
+            <div class="relay-change-actions">
+                <button type="submit" id="chrModemDetect">افزودن مودم</button>
+                <button type="button" id="modemAddCancel" class="ghost">انصراف</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="modal-backdrop" id="modemDhcpModal" hidden role="dialog" aria-modal="true" aria-labelledby="modemDhcpTitle">
+    <div class="modal-card">
+        <div class="modal-head">
+            <h3 id="modemDhcpTitle">DHCP مودم</h3>
+            <button type="button" class="ghost compact" id="modemDhcpClose">بستن ✕</button>
+        </div>
+        <div class="modal-body" id="modemDhcpBody"></div>
+        <div class="relay-change-actions">
+            <button type="button" id="modemDhcpSave">ذخیره DHCP</button>
+            <button type="button" id="modemDhcpCancel" class="ghost">انصراف</button>
         </div>
     </div>
 </div>
@@ -1660,6 +1713,8 @@
     const upstreamRouteTag = 'Exitflow Mullvad upstream';
     let mullvadUpstream = 'exit';
     let upstreamInterfaces = new Set();
+    let ifaceModems = [];
+    let ifaceModemPolicy = { fallback: '', byIface: new Map() };
 
     function isExitIfaceName(name) {
         return upstreamInterfaces.has(name) || ['exit', 'toir', 'totr'].includes(String(name || '').toLowerCase());
@@ -1891,6 +1946,12 @@
         }
         mullvadUpstream = 'exit';
         upstreamInterfaces.clear();
+        ifaceModems = [];
+        ifaceModemPolicy = { fallback: '', byIface: new Map() };
+        const defaultModemSelect = document.getElementById('defaultModemSelect');
+        if (defaultModemSelect) defaultModemSelect.replaceChildren();
+        const defaultModemStatus = document.getElementById('defaultModemStatus');
+        if (defaultModemStatus) defaultModemStatus.textContent = '';
         isLive = false;
         paintLiveButton();
         document.getElementById('liveToggleBtn').style.display = 'none';
@@ -4171,9 +4232,11 @@
         const reset = document.getElementById('chrDhcpReset');
         const accessSave = document.getElementById('chrAccessSave');
         const detect = document.getElementById('chrModemDetect');
+        const addOpen = document.getElementById('modemAddOpen');
+        const modemSave = document.getElementById('modemDhcpSave');
         if (chrDhcpBusy) return;
         chrDhcpBusy = true;
-        refresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = true;
+        refresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = addOpen.disabled = modemSave.disabled = true;
         const status = document.getElementById('chrDhcpStatus');
         const list = document.getElementById('chrDhcpServers');
         for (const button of list.querySelectorAll('button')) button.disabled = true;
@@ -4191,10 +4254,13 @@
         } catch (error) {
             if (action) chrDhcpState = await readChrDhcp().catch(() => chrDhcpState);
             status.textContent = error.message;
+            const addStatus = document.getElementById('chrModemAddStatus');
+            const addModal = document.getElementById('modemAddModal');
+            if (addStatus && addModal && !addModal.hidden) addStatus.textContent = error.message;
         } finally {
             renderChrDhcp(chrDhcpState);
             renderChrAccess(chrDhcpState);
-            refresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = false;
+            refresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = addOpen.disabled = modemSave.disabled = false;
             chrDhcpBusy = false;
         }
     }
@@ -4215,42 +4281,70 @@
         for (const modem of modems) list.append(buildModemCard(modem, modems, state));
     }
 
-    function factCard(label, value) {
-        const card = document.createElement('div');
-        card.className = 'dhcp-fact';
-        const caption = document.createElement('span');
-        caption.textContent = label;
-        const strong = document.createElement('strong');
-        strong.textContent = value;
-        card.append(caption, strong);
-        return card;
+    function dhcpDnsLabel(value) {
+        return CHR_DNS_PRESETS.find(([, preset]) => preset === value)?.[0] || value || '—';
     }
 
     function buildModemCard(modem, modems, state) {
         const server = serverForModem(state, modem);
         const pool = serverPool(state, server);
         const network = state.networks.find(row => row.address === modem.subnet);
-        const card = document.createElement('article');
-        card.className = 'dhcp-server';
-        const header = document.createElement('header');
-        const title = document.createElement('strong');
-        title.textContent = 'مودم ' + modem.gateway;
-        const badge = document.createElement('span');
-        badge.className = 'relay-state';
         const disabled = !server || isTrue(server.disabled);
         const invalid = server && isTrue(server.invalid);
-        badge.dataset.state = !server || disabled || invalid ? 'off' : 'on';
+        const leases = server ? state.leases.filter(row => (row['active-server'] || row.server) === server.name) : [];
+        const dnsValue = (network?.['dns-server'] || '').split(',').map(item => item.trim()).filter(isIpv4)
+            .map(ip => ip.split('.').map(Number).join('.')).join(',');
+        const card = document.createElement('article');
+        card.className = 'client-card' + (!server || disabled || invalid ? ' is-offline' : '');
+        const header = document.createElement('header');
+        header.className = 'client-card-header';
+        const titleWrap = document.createElement('div');
+        const title = document.createElement('strong');
+        title.dir = 'ltr';
+        title.textContent = modem.gateway;
+        titleWrap.append(title);
+        const badge = document.createElement('span');
+        badge.className = 'badge';
         badge.textContent = !server ? 'ساخته نشده' : disabled ? 'غیرفعال' : invalid ? 'نامعتبر' : 'فعال';
-        header.append(title, badge);
+        header.append(titleWrap, badge);
+        const meta = document.createElement('div');
+        meta.className = 'relay-meta';
+        meta.textContent = (modem.seen ? 'همسایه دیده شد' : 'همسایه دیده نشد')
+            + ' · ' + modem.subnet
+            + (dnsValue ? ' · DNS ' + dhcpDnsLabel(dnsValue) : '');
+        const metrics = document.createElement('div');
+        metrics.className = 'relay-metrics';
+        for (const [value, label] of [
+            [modem.iface, 'اینترفیس'],
+            [modem.chrAddress, 'آدرس CHR'],
+            [pool && poolInsideCidr(pool, modem.cidr) ? String(chrPoolSize(pool)) : '—', 'تعداد IP'],
+            [String(leases.length), 'اجاره']
+        ]) {
+            const cell = document.createElement('div');
+            const strong = document.createElement('strong');
+            strong.dir = 'ltr';
+            strong.textContent = value;
+            const caption = document.createElement('span');
+            caption.textContent = label;
+            cell.append(strong, caption);
+            metrics.append(cell);
+        }
+        const footer = document.createElement('footer');
+        footer.className = 'relay-actions';
+        footer.append(relayIcon('تنظیم DHCP', 'edit', '', () => openModemDhcpModal(modem, modems, state)));
+        card.append(header, meta, metrics, footer);
+        return card;
+    }
 
-        const facts = document.createElement('div');
-        facts.className = 'dhcp-facts';
-        facts.append(
-            factCard('مودم', modem.gateway),
-            factCard('اینترفیس کشف‌شده', modem.iface),
-            factCard('آدرس CHR و Gateway', modem.chrAddress),
-            factCard('همسایه', modem.seen ? 'دیده شد' : 'دیده نشد')
-        );
+    function openModemDhcpModal(modem, modems, state) {
+        const server = serverForModem(state, modem);
+        const pool = serverPool(state, server);
+        const network = state.networks.find(row => row.address === modem.subnet);
+        const body = document.getElementById('modemDhcpBody');
+        const save = document.getElementById('modemDhcpSave');
+        document.getElementById('modemDhcpTitle').textContent = 'DHCP مودم ' + modem.gateway;
+        save.textContent = server ? 'به‌روزرسانی DHCP' : 'ذخیره DHCP';
+        body.replaceChildren();
 
         const form = document.createElement('form');
         form.className = 'dhcp-form';
@@ -4441,6 +4535,7 @@
                 return;
             }
             if (event.key === 'Escape') {
+                if (!dnsList.hidden) event.stopPropagation();
                 editing = false;
                 dnsInput.value = displayOf(committed);
                 dnsError.textContent = '';
@@ -4498,21 +4593,19 @@
         count.addEventListener('input', paintPreview);
         internet.addEventListener('change', paintPreview);
 
-        const actions = document.createElement('div');
-        actions.className = 'dhcp-actions';
-        const submit = document.createElement('button');
-        submit.type = 'submit';
-        submit.textContent = server ? 'به‌روزرسانی DHCP' : 'ذخیره DHCP';
-        actions.append(submit);
-        form.append(countLabel, internetLabel, dnsLabel, preview, hint, actions);
+        form.append(countLabel, internetLabel, dnsLabel, preview, hint);
         form.addEventListener('submit', event => {
             event.preventDefault();
             if (chrDhcpBusy || !acceptDnsQuery()) return;
             const egress = modems.find(item => item.gateway + '%' + item.iface === internet.value);
-            void runChrDhcpAction(current => saveModemDhcp(current, modem, egress, {
-                count: Number(count.value),
-                dns: committed.split(',')
-            }));
+            void runChrDhcpAction(async current => {
+                const message = await saveModemDhcp(current, modem, egress, {
+                    count: Number(count.value),
+                    dns: committed.split(',')
+                });
+                if (message && !/لغو/.test(message)) closeModemDhcpModal();
+                return message;
+            });
         });
         paintPreview();
 
@@ -4553,8 +4646,10 @@
             }
             tableWrap.append(table);
         }
-        card.append(header, facts, form, tableWrap);
-        return card;
+        body.append(form, tableWrap);
+        save.onclick = () => form.requestSubmit();
+        document.getElementById('modemDhcpModal').hidden = false;
+        count.focus();
     }
 
     async function retireServer(server, state, keepSubnets) {
@@ -5198,11 +5293,10 @@
         const gateway = cidr.host;
         const ifaces = [...state.eligible].sort();
         if (!ifaces.length) throw new Error('اینترفیسی برای تست پیدا نشد.');
-        const status = document.getElementById('chrDhcpStatus');
         const occupied = new Set(state.routerIps.filter(ip => cidr.contains(ip)));
         const hits = [];
         for (const iface of ifaces) {
-            status.textContent = 'پینگ ' + gateway + ' از ' + iface + '…';
+            setChrDhcpStatus('پینگ ' + gateway + ' از ' + iface + '…');
             let probeId = null;
             let source = '';
             const present = staticModemAddress(state.allAddresses, iface, cidr, gateway);
@@ -5227,7 +5321,7 @@
         if (!hits.length) throw new Error(gateway + ' از هیچ اینترفیسی جواب نداد: ' + ifaces.join('، ') + '.');
         if (hits.length > 1) throw new Error(gateway + ' از چند اینترفیس جواب داد: ' + hits.join('، ') + '.');
         await ensureDetectedModemRoute(gateway, hits[0]);
-        status.textContent = 'مودم روی ' + hits[0] + ' است. در حال ساخت DHCP…';
+        setChrDhcpStatus('مودم روی ' + hits[0] + ' است. در حال ساخت DHCP…');
         const dhcp = await createDetectedModemDhcp(gateway, hits[0], cidr.prefix);
         return 'مودم ' + gateway + ' روی ' + hits[0] + ' تشخیص داده شد. ' + dhcp;
     }
@@ -5265,11 +5359,60 @@
         return 'DHCP روشن شد. کلاینت‌ها از ' + current.subnet + ' آدرس می‌گیرند و Gateway آن‌ها ' + current.chrAddress + ' است.';
     }
 
+    function setChrDhcpStatus(text) {
+        const main = document.getElementById('chrDhcpStatus');
+        if (main) main.textContent = text;
+        const extra = document.getElementById('chrModemAddStatus');
+        const modal = document.getElementById('modemAddModal');
+        if (extra && modal && !modal.hidden) extra.textContent = text;
+    }
+
+    function closeModemAddModal() {
+        document.getElementById('modemAddModal').hidden = true;
+    }
+
+    function closeModemDhcpModal() {
+        document.getElementById('modemDhcpModal').hidden = true;
+        document.getElementById('modemDhcpBody').replaceChildren();
+        document.getElementById('modemDhcpSave').onclick = null;
+    }
+
+    function openModemAddModal() {
+        if (!monitoring) {
+            setChrDhcpStatus('ابتدا به CHR متصل شوید.');
+            return;
+        }
+        document.getElementById('chrModemAddStatus').textContent = '';
+        document.getElementById('modemAddModal').hidden = false;
+        document.getElementById('chrModemGateway').focus();
+    }
+
     document.getElementById('chrDhcpRefresh').addEventListener('click', () => void runChrDhcpAction());
     document.getElementById('chrDhcpReset').addEventListener('click', () => void runChrDhcpAction(resetChrDhcpAccess));
+    document.getElementById('modemAddOpen').addEventListener('click', openModemAddModal);
+    document.getElementById('modemAddClose').addEventListener('click', closeModemAddModal);
+    document.getElementById('modemAddCancel').addEventListener('click', closeModemAddModal);
+    document.getElementById('modemAddModal').addEventListener('click', event => {
+        if (event.target.id === 'modemAddModal' && !chrDhcpBusy) closeModemAddModal();
+    });
+    document.getElementById('modemDhcpClose').addEventListener('click', closeModemDhcpModal);
+    document.getElementById('modemDhcpCancel').addEventListener('click', closeModemDhcpModal);
+    document.getElementById('modemDhcpModal').addEventListener('click', event => {
+        if (event.target.id === 'modemDhcpModal' && !chrDhcpBusy) closeModemDhcpModal();
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || chrDhcpBusy) return;
+        if (!document.getElementById('modemDhcpModal').hidden) closeModemDhcpModal();
+        else if (!document.getElementById('modemAddModal').hidden) closeModemAddModal();
+    });
     document.getElementById('chrModemDetectForm').addEventListener('submit', event => {
         event.preventDefault();
-        void runChrDhcpAction(state => detectNewModem(state, document.getElementById('chrModemGateway').value.trim()));
+        void runChrDhcpAction(async state => {
+            const message = await detectNewModem(state, document.getElementById('chrModemGateway').value.trim());
+            closeModemAddModal();
+            document.getElementById('chrModemGateway').value = '';
+            return message;
+        });
     });
 
 
@@ -8737,6 +8880,46 @@
         box.append(head, addresses, note);
     }
 
+    document.getElementById('defaultModemForm').addEventListener('submit', event => {
+        event.preventDefault();
+        const select = document.getElementById('defaultModemSelect');
+        const key = select.value;
+        const previous = ifaceModemPolicy.fallback || '';
+        if (!monitoring || interfaceBusy || relayBusy || interfacePingAllBusy) {
+            select.value = previous;
+        }
+        void runInterfaceAction(async () => {
+            if (key && !modemByKey(ifaceModems, key)) {
+                select.value = previous;
+                throw new Error('این مودم الان در دسترس نیست.');
+            }
+            await writeIfaceModemEntry('default', '', key);
+            return true;
+        }, key ? 'مودم پیش‌فرض ذخیره شد.' : 'مودم پیش‌فرض برداشته شد.');
+    });
+
+    interfaceCards.addEventListener('change', event => {
+        const select = event.target.closest('[data-iface-modem]');
+        if (!select) return;
+        const card = select.closest('[data-uplink-interface]');
+        const name = card?.dataset.uplinkInterface;
+        if (!name) return;
+        const key = select.value;
+        const previous = ifaceModemPolicy.byIface.get(name) || '';
+        if (!monitoring || interfaceBusy || relayBusy || interfacePingAllBusy) {
+            select.value = previous;
+            return;
+        }
+        void runInterfaceAction(async () => {
+            if (key && !modemByKey(ifaceModems, key)) {
+                select.value = previous;
+                throw new Error('این مودم الان در دسترس نیست.');
+            }
+            await writeIfaceModemEntry('iface', name, key);
+            return true;
+        }, key ? 'مودم ' + name + ' ذخیره شد.' : 'ترافیک ' + name + ' از مودم پیش‌فرض خارج می‌شود.');
+    });
+
     interfaceCards.addEventListener('click', async event => {
         const button = event.target.closest('[data-dns-copy]');
         if (!button || button.disabled) return;
@@ -8816,6 +8999,16 @@
                 <footer class="relay-actions"></footer>`;
             card.querySelector('strong').textContent = iface.name;
             card.querySelector('.relay-meta').textContent = 'MTU ' + (iface.mtu || '—') + ' · UDP ' + (iface['listen-port'] || '—');
+            const modemLabel = document.createElement('label');
+            modemLabel.className = 'uplink-modem';
+            modemLabel.append('مودم خروجی');
+            const modemSelect = document.createElement('select');
+            modemSelect.dataset.ifaceModem = iface.name;
+            fillIfaceModemSelect(modemSelect, iface.name);
+            const modemNote = document.createElement('small');
+            modemNote.textContent = ifaceModemNote(iface.name);
+            modemLabel.append(modemSelect, modemNote);
+            card.querySelector('.uplink-dns').before(modemLabel);
             const route = relayIcon(selected ? 'مسیر پیش‌فرض مولواد' : 'تنظیم به عنوان مسیر پیش‌فرض مولواد', 'route', '',
                 () => void runInterfaceAction(() => saveMullvadUpstream(iface.name), 'مسیر پیش‌فرض مولواد ذخیره شد.'), disabled);
             route.setAttribute('aria-pressed', String(selected));
@@ -8911,6 +9104,332 @@
         }
     });
 
+    const IFACE_MODEM_LIST = 'ef-iface-modems';
+    const IFACE_MODEM_PREFIX = 'Exitflow iface modem ';
+    const DEFAULT_MODEM_PREFIX = 'Exitflow default modem ';
+    const IFACE_MODEM_RULE = 'Exitflow iface modem: ';
+
+    function ifacePolicyAddress(name) {
+        if (!name) return '192.0.2.1';
+        let hash = 0;
+        for (const char of name) hash = (Math.imul(hash, 33) + char.charCodeAt(0)) >>> 0;
+        return '192.0.2.' + (2 + (hash % 253));
+    }
+
+    function modemKey(modem) {
+        return modem.gateway + '%' + modem.iface;
+    }
+
+    function parseModemKey(value) {
+        const match = String(value || '').match(/^(\d{1,3}(?:\.\d{1,3}){3})%([A-Za-z0-9_.:-]+)$/);
+        if (!match || !isIpv4(match[1])) return null;
+        return { gateway: match[1].split('.').map(Number).join('.'), iface: match[2] };
+    }
+
+    function modemByKey(modems, key) {
+        const parsed = parseModemKey(key);
+        if (!parsed) return null;
+        return modems.find(modem => modem.gateway === parsed.gateway && modem.iface === parsed.iface) || null;
+    }
+
+    function resolvedIfaceModem(name) {
+        const chosen = ifaceModemPolicy.byIface.get(name) || '';
+        const explicit = modemByKey(ifaceModems, chosen);
+        const fallback = modemByKey(ifaceModems, ifaceModemPolicy.fallback);
+        if (chosen && !explicit) return { modem: fallback, missing: true };
+        return { modem: explicit || fallback, missing: false };
+    }
+
+    function ifaceModemNote(name) {
+        const chosen = ifaceModemPolicy.byIface.get(name) || '';
+        const { modem, missing } = resolvedIfaceModem(name);
+        if (missing) {
+            return modem
+                ? 'مودم ذخیره‌شده در دسترس نیست؛ ترافیک از مودم پیش‌فرض ' + modem.gateway + ' می‌رود'
+                : 'مودم ذخیره‌شده در دسترس نیست و مودم پیش‌فرض هم انتخاب نشده';
+        }
+        if (!modem) return 'مودم پیش‌فرض انتخاب نشده؛ ترافیک از مسیر اصلی روتر می‌رود';
+        return chosen
+            ? 'ترافیک این اینترفیس از مودم ' + modem.gateway + ' خارج می‌شود'
+            : 'از مودم پیش‌فرض ' + modem.gateway + ' خارج می‌شود';
+    }
+
+    function fillIfaceModemSelect(select, ifaceName) {
+        const saved = ifaceModemPolicy.byIface.get(ifaceName) || '';
+        const inherit = document.createElement('option');
+        inherit.value = '';
+        inherit.textContent = 'مودم پیش‌فرض';
+        select.append(inherit);
+        let known = !saved;
+        for (const modem of ifaceModems) {
+            const option = document.createElement('option');
+            option.value = modemKey(modem);
+            option.textContent = modem.gateway + ' · ' + modem.iface;
+            if (option.value === saved) known = true;
+            select.append(option);
+        }
+        if (saved && !known) {
+            const option = document.createElement('option');
+            option.value = saved;
+            option.textContent = saved.replace('%', ' · ') + ' (در دسترس نیست)';
+            select.append(option);
+        }
+        select.value = saved;
+    }
+
+    function paintDefaultModem() {
+        const select = document.getElementById('defaultModemSelect');
+        const status = document.getElementById('defaultModemStatus');
+        select.replaceChildren();
+        const empty = document.createElement('option');
+        empty.value = '';
+        empty.textContent = 'انتخاب نشده';
+        select.append(empty);
+        let known = !ifaceModemPolicy.fallback;
+        for (const modem of ifaceModems) {
+            const option = document.createElement('option');
+            option.value = modemKey(modem);
+            option.textContent = modem.gateway + ' · ' + modem.iface;
+            if (option.value === ifaceModemPolicy.fallback) known = true;
+            select.append(option);
+        }
+        if (ifaceModemPolicy.fallback && !known) {
+            const missing = document.createElement('option');
+            missing.value = ifaceModemPolicy.fallback;
+            missing.textContent = ifaceModemPolicy.fallback.replace('%', ' · ') + ' (در دسترس نیست)';
+            select.append(missing);
+        }
+        select.value = ifaceModemPolicy.fallback || '';
+        const active = modemByKey(ifaceModems, ifaceModemPolicy.fallback);
+        if (!ifaceModemPolicy.fallback) {
+            status.textContent = ifaceModems.length
+                ? 'اینترفیسی که مودم جدا نداشته باشد از این مودم خارج می‌شود.'
+                : 'مودمی روی مسیر پیش‌فرض روتر دیده نشد.';
+        } else if (active) {
+            status.textContent = 'ترافیک اینترفیس‌های بدون مودم از ' + active.gateway + ' روی ' + active.iface + ' خارج می‌شود.';
+        } else {
+            status.textContent = 'مودم پیش‌فرض ذخیره‌شده الان در دسترس نیست.';
+        }
+    }
+
+    async function readIfaceModems() {
+        const [addresses, interfaces, arp, routes] = await Promise.all([
+            apiList('/ip/address?.proplist=.id,address,interface,dynamic,disabled,invalid,comment'),
+            apiList('/interface?.proplist=name,type,disabled,running,slave'),
+            apiList('/ip/arp?.proplist=address,interface'),
+            apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment')
+        ]);
+        const eligible = new Set(interfaces.filter(row => ['ether', 'bridge', 'vlan'].includes(row.type)
+            && !isTrue(row.disabled) && !isTrue(row.slave)).map(row => row.name));
+        const running = new Map(interfaces.map(row => [row.name, row.running === undefined ? null : isTrue(row.running)]));
+        const staticAddresses = addresses.filter(row => !isTrue(row.dynamic) && !isTrue(row.disabled)
+            && !isTrue(row.invalid) && eligible.has(row.interface) && isIpv4(ipOnly(row.address)) && row.address.includes('/'));
+        const state = await probeModemGateways({
+            addresses: staticAddresses,
+            routes,
+            arp,
+            eligible,
+            running
+        });
+        return discoverModems(state);
+    }
+
+    async function readIfaceModemPolicy() {
+        const rows = await apiList('/ip/firewall/address-list?.proplist=.id,list,comment,disabled');
+        const mine = rows.filter(row => row.list === IFACE_MODEM_LIST);
+        let fallback = '';
+        const byIface = new Map();
+        for (const row of mine) {
+            const comment = String(row.comment || '');
+            if (comment.startsWith(DEFAULT_MODEM_PREFIX)) {
+                fallback = comment.slice(DEFAULT_MODEM_PREFIX.length).trim();
+            } else if (comment.startsWith(IFACE_MODEM_PREFIX)) {
+                const rest = comment.slice(IFACE_MODEM_PREFIX.length).trim();
+                const split = rest.lastIndexOf(' ');
+                if (split > 0) byIface.set(rest.slice(0, split), rest.slice(split + 1));
+            }
+        }
+        return { mine, fallback, byIface };
+    }
+
+    async function writeIfaceModemEntry(kind, name, key) {
+        const comment = kind === 'default' ? DEFAULT_MODEM_PREFIX + key : IFACE_MODEM_PREFIX + name + ' ' + key;
+        const policy = await readIfaceModemPolicy();
+        const row = kind === 'default'
+            ? policy.mine.find(item => String(item.comment || '').startsWith(DEFAULT_MODEM_PREFIX))
+            : policy.mine.find(item => String(item.comment || '').startsWith(IFACE_MODEM_PREFIX + name + ' '));
+        if (!key) {
+            if (row?.['.id']) await deleteById('/ip/firewall/address-list', row['.id']);
+            return;
+        }
+        const parsed = parseModemKey(key);
+        if (!parsed) throw new Error('مودم انتخاب‌شده معتبر نیست.');
+        const body = { list: IFACE_MODEM_LIST, address: ifacePolicyAddress(kind === 'default' ? '' : name), comment, disabled: 'yes' };
+        if (!row) await apiFetch('/ip/firewall/address-list', 'PUT', body);
+        else await apiFetch('/ip/firewall/address-list/' + assertId(row['.id']), 'PATCH', body);
+    }
+
+    let ifaceModemPrefSrc = true;
+
+    function isUdpProtocol(value) {
+        return String(value || '').toLowerCase() === 'udp' || String(value) === '17';
+    }
+
+    async function ensureModemEgress(modem, cache) {
+        const table = modemTableName(modem.gateway);
+        await ensureFibTable(table);
+        const gateway = modem.gateway + '%' + modem.iface;
+        if (!cache.routes) {
+            cache.routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,immediate-gw,pref-src,disabled,dynamic,comment');
+        }
+        const route = cache.routes.find(row => row['routing-table'] === table
+            && normPrefix(row['dst-address']) === '0.0.0.0/0' && !isTrue(row.dynamic));
+        const routeBody = {
+            'dst-address': '0.0.0.0/0', gateway, 'routing-table': table,
+            comment: 'Exitflow iface modem: ' + modem.gateway
+        };
+        if (ifaceModemPrefSrc && modem.chrAddress) routeBody['pref-src'] = modem.chrAddress;
+        if (!route) {
+            try {
+                await apiFetch('/ip/route', 'PUT', routeBody);
+            } catch (error) {
+                if (!routeBody['pref-src'] || !/unknown|argument|pref/i.test(error.message)) throw error;
+                ifaceModemPrefSrc = false;
+                delete routeBody['pref-src'];
+                await apiFetch('/ip/route', 'PUT', routeBody);
+            }
+            cache.routes.push({ 'routing-table': table, 'dst-address': '0.0.0.0/0', gateway, disabled: 'false', dynamic: 'false', 'pref-src': modem.chrAddress || '' });
+        } else {
+            const parsed = parseRouteGateway(route);
+            const pinned = parsed && parsed.gateway === modem.gateway && parsed.iface === modem.iface;
+            const source = ipOnly(route['pref-src'] || '');
+            const needsSource = ifaceModemPrefSrc && modem.chrAddress && source !== modem.chrAddress;
+            if (!pinned || isTrue(route.disabled) || needsSource) {
+                const patch = { gateway, disabled: 'no' };
+                if (needsSource) patch['pref-src'] = modem.chrAddress;
+                try {
+                    await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', patch);
+                } catch (error) {
+                    if (!patch['pref-src'] || !/unknown|argument|pref/i.test(error.message)) throw error;
+                    ifaceModemPrefSrc = false;
+                    if (!pinned || isTrue(route.disabled)) {
+                        await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { gateway, disabled: 'no' });
+                    }
+                }
+                route.gateway = gateway;
+                route.disabled = 'no';
+                if (needsSource && ifaceModemPrefSrc) route['pref-src'] = modem.chrAddress;
+            }
+        }
+        if (!cache.rules) {
+            cache.rules = await apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,src-address,comment,disabled');
+        }
+        const markComment = 'Exitflow iface modem mark: ' + table;
+        const rule = cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
+            && (row.table || row['routing-table'] || '') === table);
+        const ruleBody = {
+            action: 'lookup-only-in-table', table, 'routing-mark': table, comment: markComment, disabled: 'no'
+        };
+        if (!rule) {
+            await addRouterRow('/routing/rule', ruleBody);
+            cache.rules.push({ ...ruleBody, 'routing-mark': table, table });
+        } else if (rule.action !== 'lookup-only-in-table' || isTrue(rule.disabled) || rule.comment !== markComment) {
+            await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', ruleBody);
+        }
+        return table;
+    }
+
+    async function deleteIfaceModemRule(name, mangles) {
+        const rows = mangles || await apiList('/ip/firewall/mangle?.proplist=.id,comment');
+        for (const row of rows) {
+            if (row.comment === IFACE_MODEM_RULE + name && row['.id']) await deleteById('/ip/firewall/mangle', row['.id']);
+        }
+    }
+
+    // WireGuard sends each interface's underlay from that interface's listen port.
+    async function reconcileIfaceModems(interfaces) {
+        const uplinks = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name));
+        const names = new Set(uplinks.map(iface => iface.name));
+        for (const row of ifaceModemPolicy.mine || []) {
+            const comment = String(row.comment || '');
+            if (!comment.startsWith(IFACE_MODEM_PREFIX) || !row['.id']) continue;
+            const ifaceName = comment.slice(IFACE_MODEM_PREFIX.length).trim().split(' ')[0];
+            if (names.has(ifaceName)) continue;
+            await deleteById('/ip/firewall/address-list', row['.id']);
+            ifaceModemPolicy.byIface.delete(ifaceName);
+        }
+        const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,protocol,src-port,new-routing-mark,routing-mark,passthrough,comment,disabled');
+        const ours = mangles.filter(rule => String(rule.comment || '').startsWith(IFACE_MODEM_RULE));
+        const wanted = new Map();
+        let portsChanged = false;
+        for (const iface of uplinks) {
+            const { modem } = resolvedIfaceModem(iface.name);
+            if (!modem || !iface['.id']) continue;
+            let port = Number(iface['listen-port']);
+            const conflict = !port || interfaces.some(other => other !== iface && Number(other['listen-port']) === port);
+            if (conflict) {
+                port = Number(availableWireGuardPort(interfaces));
+                await apiFetch(wireguardPath + '/' + assertId(iface['.id']), 'PATCH', { 'listen-port': String(port) });
+                iface['listen-port'] = String(port);
+                portsChanged = true;
+            }
+            wanted.set(iface.name, { modem, port, table: modemTableName(modem.gateway) });
+        }
+        if (!wanted.size && !ours.length) return portsChanged;
+        const cache = {};
+        const prepared = new Set();
+        for (const item of wanted.values()) {
+            if (prepared.has(item.table)) continue;
+            prepared.add(item.table);
+            await ensureModemEgress(item.modem, cache);
+        }
+        for (const [name, item] of wanted) {
+            const comment = IFACE_MODEM_RULE + name;
+            const matches = ours.filter(rule => rule.comment === comment);
+            const body = {
+                chain: 'output',
+                action: 'mark-routing',
+                protocol: 'udp',
+                'src-port': String(item.port),
+                'new-routing-mark': item.table,
+                passthrough: 'no',
+                comment,
+                disabled: 'no'
+            };
+            const current = matches.find(rule => rule.chain === 'output' && rule.action === 'mark-routing'
+                && isUdpProtocol(rule.protocol) && String(rule['src-port']) === String(item.port)
+                && markOf(rule) === item.table && !isTrue(rule.passthrough) && !isTrue(rule.disabled));
+            const keeper = current || matches.find(rule => rule['.id']);
+            for (const extra of matches) {
+                if (extra !== keeper && extra['.id']) await deleteById('/ip/firewall/mangle', extra['.id']);
+            }
+            if (current) continue;
+            if (keeper?.['.id']) await apiFetch('/ip/firewall/mangle/' + assertId(keeper['.id']), 'PATCH', body);
+            else await apiFetch('/ip/firewall/mangle', 'PUT', body);
+            portsChanged = true;
+        }
+        for (const rule of ours) {
+            const name = String(rule.comment || '').slice(IFACE_MODEM_RULE.length);
+            if (!wanted.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
+        }
+        const placed = await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,comment');
+        let firstForeign = -1;
+        let lastOwn = -1;
+        const ownRules = [];
+        placed.forEach((rule, index) => {
+            if (String(rule.comment || '').startsWith(IFACE_MODEM_RULE)) {
+                lastOwn = index;
+                if (rule['.id']) ownRules.push(rule);
+            } else if (firstForeign < 0 && rule.chain === 'output' && rule.action === 'mark-routing') {
+                firstForeign = index;
+            }
+        });
+        if (firstForeign !== -1 && lastOwn > firstForeign) {
+            for (const rule of ownRules.reverse()) await moveItem('/ip/firewall/mangle', rule['.id']);
+        }
+        return portsChanged;
+    }
+
     async function loadInterfacePanel() {
         if (!monitoring) {
             interfaceCards.replaceChildren();
@@ -8921,12 +9440,34 @@
         try {
             const [interfaces, routes] = await readUplinks();
             if (!monitoring || getBaseUrl() !== router) return false;
+            let modemCatalogReady = false;
+            try {
+                const [modems, policy] = await Promise.all([readIfaceModems(), readIfaceModemPolicy()]);
+                if (!monitoring || getBaseUrl() !== router) return false;
+                ifaceModems = modems;
+                ifaceModemPolicy = policy;
+                modemCatalogReady = true;
+            } catch (error) {
+                ifaceModems = [];
+                ifaceModemPolicy = { mine: [], fallback: '', byIface: new Map() };
+                document.getElementById('defaultModemStatus').textContent = error.message;
+            }
             mullvadUpstream = getMullvadUpstream(interfaces, routes);
             upstreamInterfaces = new Set(interfaces.filter(iface => iface.comment === upstreamInterfaceTag
                 || iface.name === mullvadUpstream).map(iface => iface.name));
             renderInterfaceCards(interfaces);
+            if (modemCatalogReady) paintDefaultModem();
             const current = interfaces.find(iface => iface.name === mullvadUpstream && !isTrue(iface.disabled));
             uplinkStatus.textContent = current ? 'مسیر پیش‌فرض مولواد · ' + current.name : 'مسیر پیش‌فرض مولواد را از روی کارت اینترفیس انتخاب کنید.';
+            if (modemCatalogReady) {
+                try {
+                    const changed = await reconcileIfaceModems(interfaces);
+                    if (!monitoring || getBaseUrl() !== router) return false;
+                    if (changed) renderInterfaceCards(interfaces);
+                } catch (error) {
+                    document.getElementById('defaultModemStatus').textContent = error.message;
+                }
+            }
             provisionConsoleDns(interfaces, router);
         } catch (error) {
             uplinkStatus.textContent = error.message;
@@ -9340,6 +9881,8 @@
                 await flushClientConnections(clientIps);
             }
             uplinkStatus.textContent = 'در حال حذف اینترفیس ' + iface.name + '…';
+            await deleteIfaceModemRule(iface.name);
+            await writeIfaceModemEntry('iface', iface.name, '');
             await deleteById(wireguardPath, iface['.id']);
             for (const route of dependentRoutes) await deleteById(uplinkRoutePath, route['.id']);
             forgetPeerPing(iface.name);

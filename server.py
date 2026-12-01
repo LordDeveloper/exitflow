@@ -64,6 +64,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             with open(html_file, "rb") as f:
                 content = f.read().decode("utf-8")

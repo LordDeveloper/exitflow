@@ -1211,7 +1211,9 @@
                     <p>این آدرس روی اینترفیسی است که به مودم وصل نیست. داشبورد و تنظیمات از همین آدرس انجام می‌شود و DHCP مودم آن را عوض نمی‌کند.</p>
                 </div>
             </div>
-            <p class="dhcp-reset-note">اگر الان به CHR نمی‌رسید، در کنسول همان ماشین VMware فقط این آدرس را اضافه کنید. <code>ether2</code> باید روشن بماند؛ خاموش شدنش دسترسی با MAC را قطع می‌کند:</p>
+            <p class="dhcp-reset-note">اگر بعد از ساخت بریج به CHR نمی‌رسید، در Winbox با MAC وصل شوید و پورت را از بریج خارج کنید تا آدرس قبلی دوباره روی همان پورت معتبر شود:</p>
+            <p class="dhcp-reset-note"><code>/interface bridge port remove [find where bridge=ef-lan]</code></p>
+            <p class="dhcp-reset-note">اگر آدرس در <code>/ip address print</code> نبود، همان آیپی قبلی را روی پورتی که به کامپیوتر وصل است برگردانید. <code>ether2</code> باید روشن بماند:</p>
             <p class="dhcp-reset-note"><code>/ip address add address=192.168.48.2/24 interface=ether2 comment="CHR management access"</code></p>
             <form id="chrAccessForm" class="dhcp-form">
                 <label>اینترفیس خارج از مودم
@@ -4916,6 +4918,15 @@
 
     async function attachModemPort(port) {
         if (!port || port === CLIENT_BRIDGE || port === 'ef-dns') return CLIENT_BRIDGE;
+        const rows = await apiList('/ip/address?.proplist=.id,address,interface,comment,dynamic');
+        let host = '';
+        try { host = new URL(getBaseUrl()).hostname; } catch { /* the dashboard has no router address yet */ }
+        const blocked = rows.some(row => row.interface === port && !isTrue(row.dynamic) && (
+            row.comment === 'CHR management access' || (host && ipOnly(row.address) === host)
+        ));
+        if (blocked) {
+            throw new Error('پورت ' + port + ' آدرس دسترسی داشبورد را دارد و به بریج اضافه نشد تا این آیپی قطع نشود.');
+        }
         await ensureClientBridge();
         const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge,horizon');
         const existing = ports.find(row => row.interface === port);
@@ -5694,8 +5705,11 @@
     async function ensureStaticModemAddress(state, gateway, iface, prefix, port = '') {
         const cidr = chrCidr(gateway + '/' + prefix);
         const comment = 'Exitflow modem ' + gateway + (port && port !== iface ? ' ' + port : '');
+        let dashboardHost = '';
+        try { dashboardHost = new URL(getBaseUrl()).hostname; } catch { /* no saved router address */ }
         const matching = state.allAddresses.filter(row => {
             if (isTrue(row.dynamic) || isTrue(row.disabled) || row.comment === 'CHR management access') return false;
+            if (dashboardHost && ipOnly(row.address) === dashboardHost) return false;
             try {
                 const parsed = chrCidr(row.address);
                 return parsed.subnet === cidr.subnet && parsed.host !== gateway;

@@ -4509,9 +4509,10 @@
             if (text) showDhcpToast(text, Boolean(scriptError));
             status.textContent = text ? '' : 'وضعیت DHCP دریافت شد.';
         } catch (error) {
-            if (action) chrDhcpState = await readChrDhcp().catch(() => chrDhcpState);
-            status.textContent = '';
-            showDhcpToast(error.message, true);
+            const moved = Boolean(error.accessMoved);
+            if (!moved && action) chrDhcpState = await readChrDhcp().catch(() => chrDhcpState);
+            status.textContent = moved ? error.message : '';
+            showDhcpToast(error.message, !moved);
             const addStatus = document.getElementById('chrModemAddStatus');
             const addModal = document.getElementById('modemAddModal');
             if (addStatus && addModal && !addModal.hidden) addStatus.textContent = error.message;
@@ -4916,16 +4917,121 @@
         return CLIENT_BRIDGE;
     }
 
-    async function attachModemPort(port) {
+    function isDashboardAddress(row, host) {
+        return !isTrue(row.dynamic) && (
+            row.comment === 'CHR management access' || (host && ipOnly(row.address) === host)
+        );
+    }
+
+    function dashboardHost() {
+        try { return new URL(getBaseUrl()).hostname; } catch { return ''; }
+    }
+
+    function isRouterDisconnect(error) {
+        return /زمان اتصال|اتصال به روتر|Failed to fetch|network|timeout|aborted/i.test(String(error?.message || ''));
+    }
+
+    // Joining the dashboard port to the bridge invalidates its address. The script
+    // keeps running on CHR after that and puts the same address on the bridge.
+    function moveAccessPortSource(port, gateway, prefSrc) {
+        const lines = [
+            ':local port "' + port + '"',
+            ':local bridge "' + CLIENT_BRIDGE + '"',
+            ':if ([:len [/interface bridge find where name=$bridge]] = 0) do={',
+            '  /interface bridge add name=$bridge protocol-mode=none comment="' + LAN_DHCP_COMMENT + '"',
+            '}',
+            ':local member [/interface bridge port find where interface=$port]',
+            ':if ([:len $member] = 0) do={',
+            '  /interface bridge port add interface=$port bridge=$bridge horizon=1',
+            '} else={',
+            '  :if ([/interface bridge port get [:pick $member 0] bridge] != $bridge) do={',
+            '    :error "port is in another bridge"',
+            '  }',
+            '}',
+            ':local ids [/ip address find where interface=$port]',
+            ':foreach id in=$ids do={',
+            '  :local dyn [/ip address get $id dynamic]',
+            '  :if ($dyn != true && $dyn != "yes") do={',
+            '    :local addr [/ip address get $id address]',
+            '    :local note [/ip address get $id comment]',
+            '    /ip address remove $id',
+            '    :if ([:len [/ip address find where address=$addr interface=$bridge]] = 0) do={',
+            '      :if ([:len $note] = 0) do={',
+            '        /ip address add address=$addr interface=$bridge',
+            '      } else={',
+            '        /ip address add address=$addr interface=$bridge comment=$note',
+            '      }',
+            '    }',
+            '  }',
+            '}'
+        ];
+        if (isIpv4(gateway) && isIpv4(prefSrc)) {
+            const table = modemTableName(gateway);
+            lines.push(
+                ':local table "' + table + '"',
+                ':local gw "' + gateway + '"',
+                ':local src "' + prefSrc + '"',
+                ':if ([:len [/routing table find where name=$table]] = 0) do={',
+                '  /routing table add name=$table fib=yes',
+                '}',
+                ':local want ($gw . "%" . $bridge)',
+                ':do {',
+                '  :local found [/ip route find where routing-table=$table dst-address=0.0.0.0/0]',
+                '  :if ([:len $found] = 0) do={',
+                '    /ip route add dst-address=0.0.0.0/0 gateway=$want routing-table=$table pref-src=$src comment=("Exitflow DHCP Internet: " . $gw)',
+                '  } else={',
+                '    /ip route set [:pick $found 0] gateway=$want pref-src=$src disabled=no',
+                '  }',
+                '} on-error={',
+                '  :log warning "exitflow could not add the modem route"',
+                '}'
+            );
+        }
+        lines.push(':log info ("exitflow moved " . $port . " onto " . $bridge)');
+        return lines.join('\n');
+    }
+
+    async function runRouterScript(name, source) {
+        const rows = await apiList('/system/script?.proplist=.id,name,source');
+        const existing = rows.find(row => row.name === name);
+        const body = {
+            name,
+            source,
+            policy: 'read,write,policy,test',
+            'dont-require-permissions': 'yes'
+        };
+        if (!existing) await apiFetch('/system/script', 'PUT', body);
+        else if (existing.source !== source) await apiFetch('/system/script/' + assertId(existing['.id']), 'PATCH', body);
+        const again = await apiList('/system/script?.proplist=.id,name');
+        const row = again.find(item => item.name === name);
+        if (!row?.['.id']) throw new Error('اسکریپت روی CHR ساخته نشد.');
+        await apiFetch('/system/script/run', 'POST', { number: row['.id'] }, 15000);
+    }
+
+    async function moveAccessPortOntoBridge(port, gateway, prefSrc) {
+        if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(port)) throw new Error('نام پورت برای انتقال معتبر نیست.');
+        setChrDhcpStatus('آدرس دسترسی از ' + port + ' به بریج ' + CLIENT_BRIDGE + ' منتقل می‌شود…');
+        await ensureClientBridge();
+        let dropped = false;
+        try {
+            await runRouterScript('exitflow-move-port', moveAccessPortSource(port, gateway, prefSrc));
+        } catch (error) {
+            if (!isRouterDisconnect(error)) throw error;
+            dropped = true;
+        }
+        if (!dropped) return;
+        const moved = new Error('پورت ' + port + ' به بریج ' + CLIENT_BRIDGE + ' اضافه شد و آدرس دسترسی داشبورد روی همان بریج ماند. با همان آدرس دوباره وصل شوید.');
+        moved.accessMoved = true;
+        throw moved;
+    }
+
+    async function attachModemPort(port, gateway = '', prefSrc = '') {
         if (!port || port === CLIENT_BRIDGE || port === 'ef-dns') return CLIENT_BRIDGE;
         const rows = await apiList('/ip/address?.proplist=.id,address,interface,comment,dynamic');
-        let host = '';
-        try { host = new URL(getBaseUrl()).hostname; } catch { /* the dashboard has no router address yet */ }
-        const blocked = rows.some(row => row.interface === port && !isTrue(row.dynamic) && (
-            row.comment === 'CHR management access' || (host && ipOnly(row.address) === host)
-        ));
-        if (blocked) {
-            throw new Error('پورت ' + port + ' آدرس دسترسی داشبورد را دارد و به بریج اضافه نشد تا این آیپی قطع نشود.');
+        const host = dashboardHost();
+        if (rows.some(row => row.interface === port && isDashboardAddress(row, host))) {
+            await moveAccessPortOntoBridge(port, gateway, prefSrc);
+            return CLIENT_BRIDGE;
         }
         await ensureClientBridge();
         const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge,horizon');
@@ -5624,30 +5730,39 @@
     }
 
     async function pingFromInterface(gateway, iface, src) {
-        const attempts = [{ address: gateway, interface: iface, count: '2' }];
-        if (src) attempts.unshift({ address: gateway, interface: iface, count: '2', 'src-address': src });
-        for (const body of attempts) {
+        const body = { address: gateway, interface: iface, count: '4' };
+        if (src) body['src-address'] = src;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
-                if (pingAnswered(await apiFetch('/ping', 'POST', body, 8000))) return true;
-            } catch { /* some RouterOS builds reject src-address on a fresh address */ }
+                if (pingAnswered(await apiFetch('/ping', 'POST', body, 12000))) return true;
+            } catch { /* the first packets can miss while ARP is still resolving */ }
+            if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 700));
         }
         return false;
     }
 
-    // A bridge slave cannot hold an address, so the port is lifted only for the ping.
-    async function liftClientBridgePort(port) {
-        const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge');
-        const existing = ports.find(row => row.interface === port);
-        if (!existing) return 'free';
-        if (existing.bridge !== CLIENT_BRIDGE) return 'foreign';
-        await deleteById('/interface/bridge/port', existing['.id']);
-        return 'lifted';
+    async function bridgeMembership(port) {
+        const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge,horizon');
+        return ports.find(row => row.interface === port) || null;
     }
 
-    async function restoreClientBridgePort(port) {
-        const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge');
-        if (ports.some(row => row.interface === port)) return;
-        await apiFetch('/interface/bridge/port', 'PUT', { interface: port, bridge: CLIENT_BRIDGE, horizon: '1' });
+    // A slave cannot own 192.168.x.254, so it leaves its bridge for the ping.
+    // A port that still has a valid dashboard address stays put; the probe is a second address.
+    async function liftForProbe(port) {
+        const existing = await bridgeMembership(port);
+        if (!existing?.['.id']) return null;
+        const addresses = await apiList('/ip/address?.proplist=interface,comment,address,dynamic,invalid');
+        const host = dashboardHost();
+        if (addresses.some(row => row.interface === port && !isTrue(row.invalid) && isDashboardAddress(row, host))) return null;
+        await deleteById('/interface/bridge/port', existing['.id']);
+        return { bridge: existing.bridge, horizon: existing.horizon || '1' };
+    }
+
+    async function restoreLiftedPort(port, lifted) {
+        if (!lifted?.bridge || await bridgeMembership(port)) return;
+        const body = { interface: port, bridge: lifted.bridge };
+        if (lifted.bridge === CLIENT_BRIDGE) body.horizon = String(lifted.horizon || '1');
+        await apiFetch('/interface/bridge/port', 'PUT', body);
     }
 
     async function ensureDetectedModemRoute(gateway, iface) {
@@ -5673,30 +5788,25 @@
         const cidr = chrCidr(text);
         const gateway = cidr.host;
         const interfaces = await apiList('/interface?.proplist=name,type,disabled,running');
-        let dashboardHost = '';
-        try { dashboardHost = new URL(getBaseUrl()).hostname; } catch { /* no saved router address */ }
-        const blocked = new Set((state.allAddresses || []).filter(row => !isTrue(row.dynamic) && (
-            row.comment === 'CHR management access' || (dashboardHost && ipOnly(row.address) === dashboardHost)
-        )).map(row => row.interface));
         const physical = interfaces.filter(row => ['ether', 'vlan'].includes(row.type)
-            && !isTrue(row.disabled) && row.name !== 'ef-dns' && !blocked.has(row.name));
+            && !isTrue(row.disabled) && row.name !== 'ef-dns');
+        const host = dashboardHost();
+        const accessPorts = new Set((state.allAddresses || [])
+            .filter(row => !isTrue(row.invalid) && isDashboardAddress(row, host))
+            .map(row => row.interface));
         const linked = new Set(physical.filter(row => row.running === undefined || isTrue(row.running)).map(row => row.name));
         const ordered = [...physical].sort((a, b) => {
-            const rank = name => linked.has(name) ? 0 : 1;
+            const rank = name => accessPorts.has(name) ? 0 : linked.has(name) ? 1 : 2;
             return rank(a.name) - rank(b.name) || a.name.localeCompare(b.name);
         });
         if (!ordered.length) throw new Error('اینترفیس آزادی برای تست مودم پیدا نشد.');
         const preferred = pickProbeAddress(cidr, gateway, new Set());
         let hit = '';
-        const foreign = [];
-        let lastError = null;
+        let hitSource = '';
+        const tried = [];
         for (const row of ordered) {
             const iface = row.name;
-            const place = await liftClientBridgePort(iface);
-            if (place === 'foreign') {
-                foreign.push(iface);
-                continue;
-            }
+            const lifted = await liftForProbe(iface);
             let probeId = null;
             let answered = false;
             const displaced = [];
@@ -5722,7 +5832,7 @@
                     }
                     setChrDhcpStatus('آدرس موقت ' + source + '/' + cidr.prefix + ' روی ' + iface + ' ساخته می‌شود…');
                     probeId = await addProbeAddress(iface, source, cidr.prefix);
-                    await new Promise(resolve => setTimeout(resolve, 400));
+                    await new Promise(resolve => setTimeout(resolve, 800));
                 }
                 setChrDhcpStatus('پینگ ' + gateway + ' از ' + iface + ' با ' + source + '…');
                 answered = await pingFromInterface(gateway, iface, source);
@@ -5731,10 +5841,14 @@
                         comment: 'Exitflow modem ' + gateway + ' ' + iface
                     });
                 }
-                if (answered) hit = iface;
+                if (answered) {
+                    hit = iface;
+                    hitSource = source;
+                }
+                tried.push(iface + ' با ' + source + (answered ? ' جواب داد' : ' جواب نداد'));
             } catch (error) {
-                lastError = error;
                 answered = false;
+                tried.push(iface + ': ' + error.message);
             } finally {
                 if (!hit) {
                     if (probeId) {
@@ -5747,20 +5861,18 @@
                             });
                         } catch { /* the next port can still be tested */ }
                     }
-                    if (place === 'lifted') {
-                        try { await restoreClientBridgePort(iface); } catch { /* leave the port unbridged */ }
+                    if (lifted) {
+                        try { await restoreLiftedPort(iface, lifted); } catch { /* leave the port unbridged */ }
                     }
                 }
             }
             if (hit) break;
         }
         if (!hit) {
-            const extra = foreign.length ? ' این پورت‌ها عضو بریج دیگری بودند: ' + foreign.join('، ') + '.' : '';
-            if (lastError && !/جواب نداد/.test(lastError.message)) throw lastError;
-            throw new Error(gateway + ' از هیچ اینترفیسی جواب نداد. آدرس موقت بعد از بی‌پاسخ ماندن پاک شد.' + extra);
+            throw new Error(gateway + ' از این پورت‌ها جواب نگرفت: ' + tried.join('، ') + '.');
         }
         setChrDhcpStatus('مودم روی ' + hit + ' است. در حال وصل کردن به DHCP مشترک…');
-        const bridge = await attachModemPort(hit);
+        const bridge = await attachModemPort(hit, gateway, hitSource);
         const fresh = await readChrDhcp();
         const address = await ensureStaticModemAddress(fresh, gateway, bridge, cidr.prefix, hit);
         const modem = modemRecord(gateway, bridge, address);

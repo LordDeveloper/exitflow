@@ -5849,10 +5849,13 @@
     async function liftForProbe(port) {
         const existing = await bridgeMembership(port);
         if (!existing?.['.id']) return null;
-        if (existing.bridge === CLIENT_BRIDGE) return 'stay';
         const addresses = await apiList('/ip/address?.proplist=interface,comment,address,dynamic,invalid');
         const host = dashboardHost();
-        if (addresses.some(row => row.interface === port && !isTrue(row.invalid) && isDashboardAddress(row, host))) return null;
+        const carriesSession = row => isDashboardAddress(row, host) || (host && ipOnly(row.address) === host);
+        if (addresses.some(row => (row.interface === port || row.interface === existing.bridge) && carriesSession(row))) {
+            return existing.bridge === CLIENT_BRIDGE ? 'stay' : null;
+        }
+        if (existing.bridge === CLIENT_BRIDGE) return 'stay';
         await deleteById('/interface/bridge/port', existing['.id']);
         return { bridge: existing.bridge, horizon: existing.horizon || '1' };
     }
@@ -5920,7 +5923,8 @@
                     source = chrCidr(present.address).host;
                 } else {
                     const holders = fresh.filter(item => item['.id'] && item.interface !== holdIface && ipOnly(item.address) === preferred);
-                    const canTake = holders.every(item => isTrue(item.invalid) || item.interface === CLIENT_BRIDGE
+                    const unsafe = holders.some(item => protectsDashboard(item, host) || accessPorts.has(item.interface));
+                    const canTake = !unsafe && holders.every(item => isTrue(item.invalid) || item.interface === CLIENT_BRIDGE
                         || item.comment === 'Exitflow modem probe' || String(item.comment || '').startsWith('Exitflow modem '));
                     if (canTake) {
                         for (const other of holders) {
@@ -5930,6 +5934,7 @@
                         source = preferred;
                     } else {
                         const occupied = new Set(fresh.map(item => ipOnly(item.address)).filter(ip => cidr.contains(ip)));
+                        if (host) occupied.add(host);
                         source = pickProbeAddress(cidr, gateway, occupied);
                     }
                     setChrDhcpStatus('آدرس موقت ' + source + '/' + cidr.prefix + ' روی ' + holdIface + ' ساخته می‌شود…');

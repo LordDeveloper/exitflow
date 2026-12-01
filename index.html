@@ -648,11 +648,6 @@
         .dhcp-server header, .dhcp-server footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
         .dhcp-meta { display: flex; flex-wrap: wrap; gap: 8px; }
         .dhcp-meta bdi { padding: 4px 8px; border-radius: 999px; background: #1a2740; color: #dbe7ff; font-size: 12px; }
-        .dhcp-leases { width: 100%; border-collapse: collapse; font-size: 12px; }
-        .dhcp-leases th, .dhcp-leases td { padding: 8px 6px; border-bottom: 1px solid var(--border); text-align: right; }
-        .dhcp-leases th { color: var(--muted); font-weight: 500; }
-        .dhcp-leases td[dir="ltr"] { text-align: left; font-variant-numeric: tabular-nums; }
-        .dhcp-scroll { overflow-x: auto; }
         .dhcp-empty { margin: 0; padding: 22px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 14px; }
         .client-cards > .dhcp-empty { grid-column: 1 / -1; }
         #modemAddModal .modal-card { width: min(460px, 96vw); }
@@ -663,7 +658,6 @@
         #chrModemAddStatus:empty { display: none; }
         #modemDhcpModal .modal-body { overflow: visible; }
         #modemDhcpBody .dhcp-form { padding: 0; border: 0; background: transparent; }
-        #modemDhcpBody .dhcp-scroll { max-height: 28vh; overflow: auto; }
         @media (max-width: 800px) {
             .dhcp-facts, .dhcp-form { grid-template-columns: minmax(0, 1fr); }
         }
@@ -756,7 +750,6 @@
         #chrDhcpServers .relay-icon[data-icon="route"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
         .dhcp-subhead { margin: 18px 0 0; font-size: 15px; }
         #chrLanDhcpForm { margin-top: 12px; }
-        #chrLanLeases { margin-top: 12px; }
         .relay-icon[data-icon="ping"] { background: #1d3532; color: #b7efe3; border-color: #2f6b62; }
         .relay-icon[data-icon="traffic"] { background: #1c3338; color: #c2e7f2; border-color: #2d5d68; }
         .relay-icon[data-icon="trace"] { background: #2e2642; color: #e0d4ff; border-color: #53407a; }
@@ -1262,7 +1255,6 @@
                     <button type="submit" id="chrLanSave">ذخیره DHCP</button>
                 </div>
             </form>
-            <div id="chrLanLeases"></div>
             <h3 class="dhcp-subhead">مودم‌ها</h3>
             <div id="chrDhcpServers" class="client-cards"></div>
         </section>
@@ -2234,7 +2226,10 @@
                 const ifaces = await apiList('/interface?.proplist=name,running,disabled');
                 const exitTunnel = ifaces.find((item) => item.name === mullvadUpstream && !isTrue(item.disabled));
                 if (!exitTunnel) {
-                    warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد؛ هندشیک Mullvad از این مسیر رد نمی‌شود`);
+                    const modem = await modemForRouterDefault();
+                    if (modem) await ensureRouterDefaultViaModem(modem);
+                    await setMv2trPin(false);
+                    warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد. هندشیک Mullvad از مودم خارج می‌شود تا کلاینت بدون اینترنت نماند`);
                 } else if (exitTunnel.running === 'false') {
                     warnings.push(`اینترفیس ${mullvadUpstream} Running نیست؛ Peerهای Mullvad RX نمی‌گیرند`);
                 }
@@ -2278,12 +2273,67 @@
         }
     }
 
+    function isMv2trPinRule(rule) {
+        const table = rule.table || rule['routing-table'] || '';
+        return table === 'mv2tr' && rule.action === 'lookup-only-in-table';
+    }
+
+    function isMv2trPinMangle(rule) {
+        return markOf(rule) === 'mv2tr' && String(rule['dst-address-list'] || '') === 'MVIPs';
+    }
+
+    // While the exit tunnel is gone, these pins drop Mullvad handshakes instead of using the modem.
+    async function setMv2trPin(enabled) {
+        const disabled = enabled ? 'no' : 'yes';
+        const [rules, mangles] = await Promise.all([
+            apiList('/routing/rule?.proplist=.id,action,table,routing-table,disabled'),
+            apiList('/ip/firewall/mangle?.proplist=.id,dst-address-list,new-routing-mark,routing-mark,disabled')
+        ]);
+        for (const rule of rules) {
+            if (!rule['.id'] || !isMv2trPinRule(rule) || isTrue(rule.disabled) !== enabled) continue;
+            await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', { disabled });
+        }
+        for (const rule of mangles) {
+            if (!rule['.id'] || !isMv2trPinMangle(rule) || isTrue(rule.disabled) !== enabled) continue;
+            await apiFetch('/ip/firewall/mangle/' + assertId(rule['.id']), 'PATCH', { disabled });
+        }
+    }
+
+    async function modemForRouterDefault() {
+        const [addresses, interfaces] = await Promise.all([
+            apiList('/ip/address?.proplist=address,interface,comment,disabled,invalid,dynamic'),
+            apiList('/interface?.proplist=name,disabled')
+        ]);
+        const alive = new Set(interfaces.filter(row => !isTrue(row.disabled)).map(row => row.name));
+        const modems = [];
+        for (const row of addresses) {
+            const tagged = String(row.comment || '').match(/^Exitflow modem (\d{1,3}(?:\.\d{1,3}){3})(?:\s+(\S+))?$/);
+            if (!tagged || isTrue(row.disabled) || isTrue(row.invalid) || isTrue(row.dynamic) || !alive.has(row.interface)) continue;
+            let cidr;
+            try { cidr = chrCidr(row.address); } catch { continue; }
+            if (!cidr.contains(tagged[1]) || cidr.host === tagged[1]) continue;
+            modems.push({
+                gateway: tagged[1].split('.').map(Number).join('.'),
+                iface: row.interface,
+                chrAddress: cidr.host,
+                prefix: cidr.prefix,
+                subnet: cidr.subnet,
+                cidr
+            });
+        }
+        return modemByKey(modems, ifaceModemPolicy.fallback) || modems[0] || null;
+    }
+
     async function ensureUpstreamHandshake() {
+        const upstreamIfaces = await apiList('/interface?.proplist=name,disabled');
+        if (!upstreamIfaces.some(item => item.name === mullvadUpstream && !isTrue(item.disabled))) return '';
         await ensureFibTable('mv2tr');
         const mangles = asList(await apiFetch('/ip/firewall/mangle'));
         let notes = '';
         const hasPrerouting = mangles.some((rule) => rule.chain === 'prerouting' && markOf(rule) === 'mv2tr' && String(rule['dst-address-list'] || '') === 'MVIPs' && !isTrue(rule.disabled));
-        if (!hasPrerouting) {
+        const parkedPrerouting = mangles.find((rule) => rule.chain === 'prerouting' && isMv2trPinMangle(rule) && isTrue(rule.disabled) && rule['.id']);
+        if (parkedPrerouting) await apiFetch(`/ip/firewall/mangle/${assertId(parkedPrerouting['.id'])}`, 'PATCH', { disabled: 'no' });
+        if (!hasPrerouting && !parkedPrerouting) {
             await apiFetch('/ip/firewall/mangle', 'PUT', {
                 chain: 'prerouting',
                 action: 'mark-routing',
@@ -2294,8 +2344,13 @@
             });
             notes = 'قانون prerouting MVIPs/mv2tr ساخته شد';
         }
-        const output = mangles.find((rule) => rule.chain === 'output' && markOf(rule) === 'mv2tr' && String(rule['dst-address-list'] || '') === 'MVIPs' && !isTrue(rule.disabled));
-        if (output) {
+        const output = mangles.find((rule) => rule.chain === 'output' && isMv2trPinMangle(rule));
+        if (output && isTrue(output.disabled) && output['.id']) {
+            await apiFetch(`/ip/firewall/mangle/${assertId(output['.id'])}`, 'PATCH', { disabled: 'no', passthrough: 'no' });
+            output.disabled = 'no';
+            output.passthrough = 'no';
+        }
+        if (output && !isTrue(output.disabled)) {
             if (isTrue(output.passthrough) && output['.id']) {
                 await apiFetch(`/ip/firewall/mangle/${assertId(output['.id'])}`, 'PATCH', { passthrough: 'no' });
                 return notes ? notes + ' · قانون output هندشیک اصلاح شد' : 'قانون output هندشیک MVIPs به passthrough=no اصلاح شد';
@@ -2368,9 +2423,13 @@
         ]);
         const exitTunnel = ifaces.find((item) => item.name === mullvadUpstream && !isTrue(item.disabled));
         if (!exitTunnel) {
-            warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد؛ هندشیک Mullvad از این مسیر رد نمی‌شود`);
+            const modem = await modemForRouterDefault();
+            if (modem) await ensureRouterDefaultViaModem(modem);
+            await setMv2trPin(false);
+            warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد. هندشیک Mullvad از مودم خارج می‌شود تا کلاینت بدون اینترنت نماند`);
             return { notes, warnings };
         }
+        await setMv2trPin(true);
         if (exitTunnel.running === 'false') {
             warnings.push(`اینترفیس ${mullvadUpstream} Running نیست؛ تا خودش هندشیک نگیرد Peerهای Mullvad هم RX نمی‌گیرند`);
         }
@@ -2524,6 +2583,12 @@
         const iface = ifaces.find((item) => item.name === peerName);
         if (!iface || isTrue(iface.disabled) || iface.running === 'false') {
             warnings.push(`اینترفیس ${peerName} پایین است. تا هندشیک WireGuard برقرار نشود کلاینت اینترنت نخواهد داشت`);
+        }
+        if (!isExitIfaceName(peerName) && !ifaces.some((item) => item.name === mullvadUpstream && !isTrue(item.disabled))) {
+            const modem = await modemForRouterDefault();
+            if (modem) await ensureRouterDefaultViaModem(modem);
+            await setMv2trPin(false);
+            notes.push('هندشیک این تونل از مودم خارج می‌شود');
         }
         const tunnelPeers = peers.filter((peer) => peer.interface === peerName);
         const tunnel = handshakeInfo(tunnelPeers);
@@ -4772,50 +4837,6 @@
         }
     }
 
-    function renderLanLeases(state, server) {
-        const wrap = document.getElementById('chrLanLeases');
-        wrap.replaceChildren();
-        if (!server) return;
-        const leases = state.leases.filter(row => (row['active-server'] || row.server) === server.name);
-        const box = document.createElement('div');
-        box.className = 'dhcp-scroll';
-        if (!leases.length) {
-            const empty = document.createElement('p');
-            empty.className = 'dhcp-empty';
-            empty.textContent = 'هنوز leaseای روی DHCP مشترک نیست.';
-            box.append(empty);
-        } else {
-            const table = document.createElement('table');
-            table.className = 'dhcp-leases';
-            const head = document.createElement('tr');
-            for (const label of ['نام', 'IP', 'MAC', 'نوع', 'وضعیت']) {
-                const cell = document.createElement('th');
-                cell.textContent = label;
-                head.append(cell);
-            }
-            table.append(head);
-            for (const lease of leases) {
-                const active = lease['active-address'] && lease['active-address'] !== '0.0.0.0' ? lease['active-address'] : lease.address;
-                const row = document.createElement('tr');
-                for (const [value, ltr] of [
-                    [lease['host-name'] || '—', false],
-                    [active || '—', true],
-                    [(lease['active-mac-address'] || lease['mac-address'] || '—'), true],
-                    [isTrue(lease.dynamic) ? 'پویا' : 'ثابت', false],
-                    [lease.status || '—', false]
-                ]) {
-                    const cell = document.createElement('td');
-                    cell.textContent = value;
-                    if (ltr) cell.dir = 'ltr';
-                    row.append(cell);
-                }
-                table.append(row);
-            }
-            box.append(table);
-        }
-        wrap.append(box);
-    }
-
     function renderLanDhcp(state) {
         const form = document.getElementById('chrLanDhcpForm');
         const editing = form.contains(document.activeElement);
@@ -4858,7 +4879,6 @@
         const server = lanServer(state);
         document.getElementById('chrLanSave').textContent = server ? 'به‌روزرسانی DHCP' : 'ذخیره DHCP';
         paintLanPreview();
-        renderLanLeases(state, server);
     }
 
     function bindLanDhcpForm() {

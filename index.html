@@ -1243,8 +1243,8 @@
             <p class="dhcp-reset-note">همین ریست روی خود CHR ذخیره می‌شود. در Winbox، حتی با MAC و بدون داشبورد: <code>/system script run exitflow-dhcp-reset</code></p>
             <p id="chrDhcpStatus" role="status"></p>
             <form id="chrLanDhcpForm" class="dhcp-form">
-                <label>بریج کلاینت‌ها
-                    <input id="chrLanInterface" readonly dir="ltr" value="ef-lan">
+                <label>پورت کلاینت‌ها
+                    <input id="chrLanInterface" readonly dir="ltr" value="">
                 </label>
                 <label>آدرس CHR و رنج
                     <input id="chrLanAddress" required dir="ltr" placeholder="10.48.0.1/16" autocomplete="off">
@@ -4820,7 +4820,7 @@
         const form = document.getElementById('chrLanDhcpForm');
         const editing = form.contains(document.activeElement);
         const egressSelect = document.getElementById('chrLanEgress');
-        document.getElementById('chrLanInterface').value = CLIENT_BRIDGE;
+        document.getElementById('chrLanInterface').value = visibleClientPort(state, modems);
         const modems = state ? discoverModems(state) : [];
         const lanRow = lanAddressRow(state);
 
@@ -5046,9 +5046,76 @@
         return CLIENT_BRIDGE;
     }
 
+    function modemPortName(modem) {
+        if (modem.port && modem.port !== CLIENT_BRIDGE && modem.port !== 'ef-dns') return modem.port;
+        if (modem.iface && modem.iface !== CLIENT_BRIDGE && modem.iface !== 'ef-dns') return modem.iface;
+        return '';
+    }
+
+    function sharedClientPort(modems) {
+        const ports = [...new Set(modems.map(modemPortName).filter(Boolean))];
+        return ports.length === 1 ? ports[0] : '';
+    }
+
+    function visibleClientPort(state, modems) {
+        const named = sharedClientPort(modems);
+        if (named) return named;
+        const slaves = (state?.ifaceRows || []).filter(row => row.slave && row.type === 'ether').map(row => row.name);
+        return slaves.length === 1 ? slaves[0] : '';
+    }
+
+    function releaseClientPortSource(port) {
+        return [
+            ':local port "' + port + '"',
+            ':local bridge "' + CLIENT_BRIDGE + '"',
+            ':local member [/interface bridge port find where interface=$port bridge=$bridge]',
+            ':if ([:len $member] > 0) do={',
+            '  /interface bridge port remove [:pick $member 0]',
+            '}',
+            ':foreach id in=[/ip address find where interface=$bridge] do={',
+            '  :local note [/ip address get $id comment]',
+            '  :if ([:find $note "Exitflow"] = 0) do={',
+            '    /ip address set $id interface=$port',
+            '  }',
+            '  :if ($note = "CHR management access") do={',
+            '    /ip address set $id interface=$port',
+            '  }',
+            '}',
+            ':local lan [/ip dhcp-server find where name="' + LAN_DHCP_NAME + '"]',
+            ':if ([:len $lan] > 0) do={',
+            '  /ip dhcp-server set [:pick $lan 0] interface=$port disabled=no',
+            '}',
+            ':log info ("exitflow dhcp stays on " . $port)'
+        ].join('\n');
+    }
+
+    async function releaseClientPort(port) {
+        if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(port)) throw new Error('نام پورت کلاینت معتبر نیست.');
+        const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge');
+        const addresses = await apiList('/ip/address?.proplist=.id,interface,comment');
+        const member = ports.some(row => row.interface === port && row.bridge === CLIENT_BRIDGE);
+        const parked = addresses.some(row => row.interface === CLIENT_BRIDGE && (
+            String(row.comment || '').startsWith('Exitflow') || row.comment === 'CHR management access'
+        ));
+        if (!member && !parked) return;
+        setChrDhcpStatus('DHCP روی ' + port + ' می‌ماند و از بریج جدا می‌شود…');
+        let dropped = false;
+        try {
+            await runRouterScript('exitflow-keep-port', releaseClientPortSource(port));
+        } catch (error) {
+            if (!isRouterDisconnect(error)) throw error;
+            dropped = true;
+        }
+        if (!dropped) return;
+        const moved = new Error('پورت ' + port + ' از بریج جدا شد. با همان آدرس دوباره وصل شوید و به‌روزرسانی DHCP را یک بار دیگر بزنید.');
+        moved.accessMoved = true;
+        throw moved;
+    }
+
     async function saveLanDhcp(state, input) {
         const modems = discoverModems(state);
-        const iface = await ensureClientBridge();
+        const physical = sharedClientPort(modems) || visibleClientPort(state, modems);
+        const iface = physical || await ensureClientBridge();
         const raw = input.address.includes('/') ? input.address : input.address + '/16';
         const cidr = chrCidr(raw);
         if (cidr.prefix < 8) throw new Error('رنج DHCP باید از /8 کوچک‌تر نباشد. برای کلاینت‌ها /16 مناسب است.');
@@ -5059,20 +5126,30 @@
             || input.egress === modem.gateway + '%' + (modem.port || ''));
         if (modems.length && !egress) throw new Error('مودم خروجی اینترنت را انتخاب کنید.');
         await removeLegacyModemDhcp(state);
-        const joined = new Set();
-        for (const modem of modems) {
-            const port = modem.port || modem.iface;
-            if (!port || port === iface || joined.has(port)) continue;
-            joined.add(port);
-            await attachModemPort(port);
-            modem.port = port;
-        }
-        state = await readChrDhcp();
-        for (const modem of modems) {
-            const port = modem.port || modem.iface;
-            if (!port || port === iface) continue;
-            await ensureStaticModemAddress(state, modem.gateway, iface, modem.prefix, port);
-            modem.iface = iface;
+        if (physical) {
+            await releaseClientPort(physical);
+            state = await readChrDhcp();
+            for (const modem of modems) {
+                await ensureStaticModemAddress(state, modem.gateway, physical, modem.prefix, physical);
+                modem.port = physical;
+                modem.iface = physical;
+            }
+        } else {
+            const joined = new Set();
+            for (const modem of modems) {
+                const port = modem.port || modem.iface;
+                if (!port || port === iface || joined.has(port)) continue;
+                joined.add(port);
+                await attachModemPort(port);
+                modem.port = port;
+            }
+            state = await readChrDhcp();
+            for (const modem of modems) {
+                const port = modem.port || modem.iface;
+                if (!port || port === iface) continue;
+                await ensureStaticModemAddress(state, modem.gateway, iface, modem.prefix, port);
+                modem.iface = iface;
+            }
         }
         if (!Number.isInteger(input.count) || input.count < 1) throw new Error('تعداد IP باید یک عدد درست باشد.');
         const dns = [...new Set(input.dns.filter(isIpv4))];
@@ -5113,7 +5190,7 @@
         const where = egress
             ? ' اینترنت از مودم ' + egress.gateway + ' خارج می‌شود.'
             : ' هنوز مودمی برای اینترنت انتخاب نشده است.';
-        return 'DHCP مشترک روی ' + cidr.subnet + ' روشن است. کلاینت هر مودم از همین سرور آدرس می‌گیرد و Gateway آن‌ها ' + cidr.host + ' است.' + where;
+        return 'DHCP مشترک روی ' + iface + ' و رنج ' + cidr.subnet + ' روشن است. کلاینت هر مودم از همین پورت آدرس می‌گیرد و Gateway آن‌ها ' + cidr.host + ' است.' + where;
     }
 
     async function useModemForLan(state, modem) {
@@ -5154,7 +5231,7 @@
         const metrics = document.createElement('div');
         metrics.className = 'relay-metrics';
         for (const [value, label] of [
-            [modem.port || modem.iface, 'پورت مودم'],
+            [modemPortName(modem) || modem.iface, 'پورت مودم'],
             [modem.gateway, 'گیت‌وی'],
             [modem.chrAddress, 'آدرس CHR'],
             [selected ? 'فعال' : '—', 'خروجی']
@@ -5881,23 +5958,22 @@
         if (!hit) {
             throw new Error(gateway + ' از این پورت‌ها جواب نگرفت: ' + tried.join('، ') + '.');
         }
-        setChrDhcpStatus('مودم روی ' + hit + ' است. در حال وصل کردن به DHCP مشترک…');
-        const bridge = await attachModemPort(hit, gateway, hitSource);
+        setChrDhcpStatus('مودم روی ' + hit + ' است. آدرس روی همین پورت می‌ماند…');
         const fresh = await readChrDhcp();
-        const address = await ensureStaticModemAddress(fresh, gateway, bridge, cidr.prefix, hit);
-        const modem = modemRecord(gateway, bridge, address);
+        const address = await ensureStaticModemAddress(fresh, gateway, hit, cidr.prefix, hit);
+        const modem = modemRecord(gateway, hit, address);
         modem.port = hit;
         await ensureModemPath(modem);
         const lan = lanCidrOf(fresh);
         if (lan) {
             const server = lanServer(fresh);
-            if (server?.['.id'] && server.interface !== bridge) {
-                await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', { interface: bridge, disabled: 'no' });
+            if (server?.['.id'] && server.interface !== hit) {
+                await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', { interface: hit, disabled: 'no' });
             }
             const modems = discoverModems(fresh);
             if (!egressModemFor(fresh, modems, lan.subnet)) await ensureModemInternet(lan.subnet, modem);
         }
-        return 'مودم ' + gateway + ' روی ' + hit + ' اضافه شد. آدرس ' + address + ' روی بریج ' + bridge + ' ثبت شد.';
+        return 'مودم ' + gateway + ' روی ' + hit + ' ماند. کلاینت‌های همین پورت از DHCP مشترک آدرس می‌گیرند.';
     }
 
     function modemRecord(gateway, iface, address) {

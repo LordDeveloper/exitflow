@@ -4820,8 +4820,8 @@
         const form = document.getElementById('chrLanDhcpForm');
         const editing = form.contains(document.activeElement);
         const egressSelect = document.getElementById('chrLanEgress');
-        document.getElementById('chrLanInterface').value = visibleClientPort(state, modems);
         const modems = state ? discoverModems(state) : [];
+        document.getElementById('chrLanInterface').value = visibleClientPort(state, modems);
         const lanRow = lanAddressRow(state);
 
         const previousEgress = egressSelect.value;

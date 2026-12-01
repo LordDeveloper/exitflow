@@ -5160,17 +5160,7 @@
             if (other.name === LAN_DHCP_NAME || other.comment === LAN_DHCP_COMMENT) continue;
             await apiFetch('/ip/dhcp-server/' + assertId(other['.id']), 'PATCH', { disabled: 'yes' });
         }
-        const wanted = cidr.host + '/' + cidr.prefix;
-        for (const row of state.allAddresses) {
-            if (!row['.id'] || row.comment !== LAN_DHCP_COMMENT) continue;
-            if (row.address === wanted && row.interface === iface) continue;
-            await deleteById('/ip/address', row['.id']);
-        }
-        const same = state.allAddresses.find(row => !isTrue(row.dynamic) && row.interface === iface && row.address === wanted);
-        if (!same) await apiFetch('/ip/address', 'PUT', { address: wanted, interface: iface, comment: LAN_DHCP_COMMENT });
-        else if (same.comment !== LAN_DHCP_COMMENT && same['.id']) {
-            await apiFetch('/ip/address/' + assertId(same['.id']), 'PATCH', { comment: LAN_DHCP_COMMENT });
-        }
+        await placeChrAddress(iface, cidr.host + '/' + cidr.prefix, LAN_DHCP_COMMENT);
         const pool = state.pools.find(row => row.name === LAN_DHCP_NAME);
         if (!pool) await apiFetch('/ip/pool', 'PUT', { name: LAN_DHCP_NAME, ranges, comment: LAN_DHCP_COMMENT });
         else if (pool.ranges !== ranges || pool.comment !== LAN_DHCP_COMMENT) {
@@ -5842,6 +5832,34 @@
         throw new Error('در ' + cidr.subnet + ' آدرس آزادی برای تست CHR پیدا نشد.');
     }
 
+    function sameCidrAddress(row, wanted) {
+        try {
+            const parsed = chrCidr(row.address);
+            const target = chrCidr(wanted);
+            return parsed.host === target.host && parsed.prefix === target.prefix;
+        } catch { return false; }
+    }
+
+    async function placeChrAddress(iface, wanted, comment) {
+        const rows = await apiList('/ip/address?.proplist=.id,address,interface,comment,dynamic,disabled');
+        for (const row of rows) {
+            if (!row['.id'] || isTrue(row.dynamic) || !sameCidrAddress(row, wanted)) continue;
+            if (row.interface === iface && row.comment === comment && !isTrue(row.disabled)) return row.address;
+            await deleteById('/ip/address', row['.id']);
+        }
+        try {
+            await apiFetch('/ip/address', 'PUT', { address: wanted, interface: iface, comment });
+        } catch (error) {
+            if (!/already have such address/i.test(error.message)) throw error;
+            const again = await apiList('/ip/address?.proplist=.id,address,interface,dynamic');
+            const found = again.find(row => row['.id'] && sameCidrAddress(row, wanted));
+            if (!found) throw new Error('آدرس ' + wanted + ' از قبل روی CHR هست و روی ' + iface + ' قرار نگرفت.');
+            await apiFetch('/ip/address/' + assertId(found['.id']), 'PATCH', { interface: iface, comment, disabled: 'no' });
+            return found.address || wanted;
+        }
+        return wanted;
+    }
+
     async function addProbeAddress(iface, ip, prefix, comment = 'Exitflow modem probe') {
         const created = await apiFetch('/ip/address', 'PUT', {
             address: ip + '/' + prefix, interface: iface, comment
@@ -6041,10 +6059,14 @@
             const donor = matching.find(row => row.interface === port) || matching[0];
             const ip = donor ? chrCidr(donor.address).host : pickProbeAddress(cidr, gateway, new Set(matching.map(row => ipOnly(row.address))));
             for (const row of matching) {
-                if (row['.id']) await deleteById('/ip/address', row['.id']);
+                if (!row['.id']) continue;
+                try {
+                    if (chrCidr(row.address).host === ip) continue;
+                } catch { continue; }
+                await deleteById('/ip/address', row['.id']);
             }
-            await addProbeAddress(iface, ip, prefix, comment);
-            onTarget = { address: ip + '/' + prefix, interface: iface, comment };
+            const address = await placeChrAddress(iface, ip + '/' + prefix, comment);
+            onTarget = { address, interface: iface, comment };
             state.routerIps.push(ip);
             state.allAddresses.push(onTarget);
         } else if (onTarget['.id'] && onTarget.comment !== comment) {

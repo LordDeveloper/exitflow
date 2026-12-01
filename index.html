@@ -2371,26 +2371,83 @@
     async function ensureMv2trDefault(routes) {
         const notes = [];
         const warnings = [];
+        const underlay = await modemForRouterDefault();
+        const gateway = underlay ? underlay.gateway + '%' + underlay.iface : mullvadUpstream;
         const defaults = routes.filter((route) => (route['routing-table'] || '') === 'mv2tr' && normPrefix(route['dst-address']) === '0.0.0.0/0' && !isTrue(route.disabled));
-        if (!defaults.length) {
+        const healthy = defaults.some((route) => isTrue(route.active) && String(route.gateway || '') === gateway);
+        if (!healthy) {
+            const holder = defaults.find((route) => route['.id']);
+            const body = {
+                'dst-address': '0.0.0.0/0', gateway, 'routing-table': 'mv2tr', disabled: 'no',
+                comment: underlay ? 'Exitflow mv2tr via modem' : 'default via exit'
+            };
+            if (underlay?.chrAddress) body['pref-src'] = underlay.chrAddress;
             try {
-                await apiFetch('/ip/route', 'PUT', {
-                    'dst-address': '0.0.0.0/0',
-                    gateway: mullvadUpstream,
-                    'routing-table': 'mv2tr',
-                    comment: 'default via exit'
-                });
-                routes.push({ 'dst-address': '0.0.0.0/0', gateway: mullvadUpstream, 'routing-table': 'mv2tr', disabled: 'false', active: 'true' });
-                notes.push(`مسیر پیش‌فرض جدول mv2tr از ${mullvadUpstream} ساخته شد`);
+                if (!holder) await apiFetch('/ip/route', 'PUT', body);
+                else await apiFetch('/ip/route/' + assertId(holder['.id']), 'PATCH', body);
+                notes.push(underlay ? 'هندشیک Mullvad از مودم خارج می‌شود' : `مسیر پیش‌فرض جدول mv2tr از ${mullvadUpstream} ساخته شد`);
             } catch (err) {
-                if (!/already/i.test(err.message)) warnings.push('ساخت مسیر mv2tr ناموفق: ' + err.message);
+                if (body['pref-src'] && /unknown|argument|pref/i.test(err.message)) {
+                    delete body['pref-src'];
+                    try {
+                        if (!holder) await apiFetch('/ip/route', 'PUT', body);
+                        else await apiFetch('/ip/route/' + assertId(holder['.id']), 'PATCH', body);
+                        notes.push('هندشیک Mullvad از مودم خارج می‌شود');
+                    } catch (again) {
+                        warnings.push('ساخت مسیر mv2tr ناموفق: ' + again.message);
+                    }
+                } else if (!/already/i.test(err.message)) warnings.push('ساخت مسیر mv2tr ناموفق: ' + err.message);
             }
-        } else if (!defaults.some((route) => isTrue(route.active))) {
-            warnings.push('مسیر 0.0.0.0/0 در جدول mv2tr غیرفعال است؛ هندشیک Mullvad جواب نمی‌گیرد (TX بدون RX)');
-        } else if (!defaults.some((route) => route.gateway === mullvadUpstream)) {
-            warnings.push(`مسیر پیش‌فرض mv2tr به ${mullvadUpstream} وصل نیست`);
         }
-        return { notes, warnings };
+        for (const route of routes) {
+            if (!route['.id'] || (route['routing-table'] || '') !== 'mv2tr' || isTrue(route.disabled)) continue;
+            if (normPrefix(route['dst-address']) === '0.0.0.0/0' || String(route.gateway || '') === gateway) continue;
+            const viaName = String(route.gateway || '').split('%')[0];
+            if (!viaName || viaName.includes('.')) continue;
+            try {
+                await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { gateway, disabled: 'no' });
+            } catch { /* a pinned endpoint route can stay until the next refresh */ }
+        }
+        return { notes, warnings, gateway };
+    }
+
+    async function steerTunnelEndpoint(peerName, peers) {
+        const underlay = await modemForRouterDefault();
+        if (!underlay) return;
+        const endpoints = [...new Set(peers.filter((peer) => peer.interface === peerName)
+            .flatMap((peer) => [ipOnly(peer['endpoint-address']), ipOnly(peer['current-endpoint-address'])])
+            .filter(isIpv4))];
+        if (!endpoints.length) return;
+        const [wg, routes] = await Promise.all([
+            apiList('/interface/wireguard?.proplist=name'),
+            apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,disabled,comment')
+        ]);
+        const tunnels = new Set(wg.map((row) => row.name));
+        const gateway = underlay.gateway + '%' + underlay.iface;
+        for (const ip of endpoints) {
+            const prefix = ip + '/32';
+            const comment = 'Exitflow endpoint via modem ' + ip;
+            for (const route of routes) {
+                if (!route['.id'] || (route['routing-table'] || 'main') !== 'main' || isTrue(route.disabled)) continue;
+                if (normPrefix(route['dst-address']) !== prefix || route.comment === comment) continue;
+                if (!tunnels.has(String(route.gateway || '').split('%')[0])) continue;
+                await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { disabled: 'yes' });
+            }
+            const ours = routes.find((route) => route.comment === comment && (route['routing-table'] || 'main') === 'main');
+            const body = {
+                'dst-address': prefix, gateway, 'routing-table': 'main', 'pref-src': underlay.chrAddress,
+                comment, distance: '1', disabled: 'no'
+            };
+            try {
+                if (!ours) await apiFetch('/ip/route', 'PUT', body);
+                else await apiFetch('/ip/route/' + assertId(ours['.id']), 'PATCH', body);
+            } catch (error) {
+                if (!body['pref-src'] || !/unknown|argument|pref/i.test(error.message)) continue;
+                delete body['pref-src'];
+                if (!ours) await apiFetch('/ip/route', 'PUT', body);
+                else await apiFetch('/ip/route/' + assertId(ours['.id']), 'PATCH', body);
+            }
+        }
     }
 
     async function kickStalePeers(peers) {
@@ -2422,17 +2479,17 @@
             apiList('/ip/firewall/address-list?list=MVIPs&.proplist=.id,address,disabled').catch(() => [])
         ]);
         const exitTunnel = ifaces.find((item) => item.name === mullvadUpstream && !isTrue(item.disabled));
-        if (!exitTunnel) {
-            const modem = await modemForRouterDefault();
-            if (modem) await ensureRouterDefaultViaModem(modem);
-            await setMv2trPin(false);
-            warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد. هندشیک Mullvad از مودم خارج می‌شود تا کلاینت بدون اینترنت نماند`);
+        const underlay = await modemForRouterDefault();
+        if (!exitTunnel && !underlay) {
+            warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد و مودمی برای هندشیک نیست`);
             return { notes, warnings };
         }
-        await setMv2trPin(true);
-        if (exitTunnel.running === 'false') {
+        if (underlay) await ensureRouterDefaultViaModem(underlay);
+        if (!exitTunnel) warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد. هندشیک Mullvad از مودم خارج می‌شود`);
+        else if (exitTunnel.running === 'false' && !underlay) {
             warnings.push(`اینترفیس ${mullvadUpstream} Running نیست؛ تا خودش هندشیک نگیرد Peerهای Mullvad هم RX نمی‌گیرند`);
         }
+        await setMv2trPin(true);
 
         const mv2trDefault = await ensureMv2trDefault(routes);
         notes.push.apply(notes, mv2trDefault.notes);
@@ -2489,7 +2546,7 @@
                 try {
                     await apiFetch('/ip/route', 'PUT', {
                         'dst-address': prefix,
-                        gateway: mullvadUpstream,
+                        gateway: mv2trDefault.gateway || mullvadUpstream,
                         'routing-table': 'mv2tr',
                         comment: 'MVIP via exit'
                     });
@@ -2590,6 +2647,12 @@
             await setMv2trPin(false);
             notes.push('هندشیک این تونل از مودم خارج می‌شود');
         }
+        try {
+            await steerTunnelEndpoint(peerName, peers);
+            await ensureMv2trDefault(routes);
+        } catch (error) {
+            warnings.push('خروجی هندشیک تونل از مودم تنظیم نشد: ' + error.message);
+        }
         const tunnelPeers = peers.filter((peer) => peer.interface === peerName);
         const tunnel = handshakeInfo(tunnelPeers);
         if (!tunnel.ok) {
@@ -2680,6 +2743,11 @@
                 comment: 'nat ' + peerName
             });
             notes.push('NAT برای ' + peerName + ' ساخته شد');
+        }
+        const natPlace = (await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,disabled'))
+            .find((rule) => rule.chain === 'srcnat' && rule.action === 'masquerade' && rule['out-interface'] === peerName && !isTrue(rule.disabled) && rule['.id']);
+        if (natPlace) {
+            try { await moveItem('/ip/firewall/nat', natPlace['.id']); } catch { /* the tunnel NAT still matches on its interface */ }
         }
 
         const hasBypass = filters.some((rule) => rule.chain === 'forward' && rule.action === 'accept' && rule['src-address-list'] === peerName && !isTrue(rule.disabled));

@@ -4113,6 +4113,12 @@
             arp,
             eligible,
             running,
+            ifaceRows: interfaces.map(row => ({
+                name: row.name,
+                type: row.type,
+                disabled: isTrue(row.disabled),
+                slave: isTrue(row.slave)
+            })),
             routerIps: addresses.map(row => ipOnly(row.address)).filter(isIpv4),
             allAddresses: addresses,
             servers,
@@ -4300,6 +4306,32 @@
                 subnet: cidr.subnet,
                 cidr,
                 seen: gatewayInArp(state, gateway, row.interface)
+            });
+        }
+        for (const route of state.routes) {
+            const comment = String(route.comment || '');
+            if (!comment.startsWith('Exitflow DHCP Internet:') && !comment.startsWith('Exitflow iface modem:')) continue;
+            const parsed = parseRouteGateway(route);
+            if (!parsed?.gateway || !parsed.iface || !state.eligible.has(parsed.iface)) continue;
+            const address = state.addresses.find(row => {
+                if (row.interface !== parsed.iface) return false;
+                try {
+                    const cidr = chrCidr(row.address);
+                    return cidr.contains(parsed.gateway) && cidr.host !== parsed.gateway;
+                } catch { return false; }
+            });
+            if (!address) continue;
+            const key = parsed.gateway + '%' + parsed.iface;
+            if (found.has(key)) continue;
+            const cidr = chrCidr(address.address);
+            found.set(key, {
+                gateway: parsed.gateway,
+                iface: parsed.iface,
+                chrAddress: cidr.host,
+                prefix: cidr.prefix,
+                subnet: cidr.subnet,
+                cidr,
+                seen: gatewayInArp(state, parsed.gateway, parsed.iface)
             });
         }
         return [...found.values()];
@@ -4784,7 +4816,7 @@
         const ifaceSelect = document.getElementById('chrLanInterface');
         const egressSelect = document.getElementById('chrLanEgress');
         const modems = state ? discoverModems(state) : [];
-        const names = state ? accessInterfaces(state) : [];
+        const names = state ? clientInterfaces(state) : [];
         const previousIface = ifaceSelect.value;
         ifaceSelect.replaceChildren();
         for (const name of names) {
@@ -5041,7 +5073,9 @@
         }
         for (const rule of state.nat) {
             const comment = String(rule.comment || '');
-            if (!rule['.id'] || !comment.startsWith('Exitflow DHCP Internet')) continue;
+            if (!rule['.id']) continue;
+            const owned = comment.startsWith('Exitflow DHCP Internet') || comment === 'Exitflow modem egress: ' + current.gateway;
+            if (!owned) continue;
             if (rule['src-address'] === current.subnet || comment === 'Exitflow DHCP Internet: ' + current.subnet
                 || rule['out-interface'] === current.iface) {
                 await deleteById('/ip/firewall/nat', rule['.id']);
@@ -5050,7 +5084,9 @@
         const table = modemTableName(current.gateway);
         for (const rule of await apiList('/routing/rule?.proplist=.id,comment,src-address,table')) {
             const comment = String(rule.comment || '');
-            if (!rule['.id'] || !comment.startsWith('Exitflow DHCP Internet')) continue;
+            if (!rule['.id']) continue;
+            const owned = comment.startsWith('Exitflow DHCP Internet') || comment === 'Exitflow iface modem mark: ' + table;
+            if (!owned) continue;
             if (rule['src-address'] === current.subnet || comment.endsWith(current.subnet) || rule.table === table) {
                 await deleteById('/routing/rule', rule['.id']);
             }
@@ -5412,7 +5448,21 @@
             + ' است و اینترنت از ' + currentEgress.gateway + ' خارج می‌شود.';
     }
 
+    function hostInterfaces(state) {
+        const names = new Set(state?.eligible || []);
+        for (const row of state?.ifaceRows || []) {
+            if (row.disabled || !row.name) continue;
+            if (!['ether', 'bridge', 'vlan'].includes(row.type)) continue;
+            names.add(row.name);
+        }
+        return [...names].sort();
+    }
+
     function accessInterfaces(state) {
+        return hostInterfaces(state);
+    }
+
+    function clientInterfaces(state) {
         const modemIfaces = new Set(discoverModems(state).map(modem => modem.iface));
         return [...state.eligible].filter(name => !modemIfaces.has(name)).sort();
     }
@@ -5445,8 +5495,8 @@
         const raw = document.getElementById('chrAccessAddress').value.trim();
         const cidr = chrCidr(raw.includes('/') ? raw : raw + '/24');
         const modems = discoverModems(state);
-        if (!iface || !accessInterfaces(state).includes(iface)) throw new Error('اینترفیس دسترسی باید خارج از شبکهٔ مودم باشد.');
-        if (modems.some(modem => modem.cidr.contains(cidr.host))) throw new Error('این آدرس داخل شبکهٔ مودم است. یک رنج جدا لازم است.');
+        if (!iface || !accessInterfaces(state).includes(iface)) throw new Error('اینترفیس دسترسی روی CHR پیدا نشد.');
+        if (modems.some(modem => modem.gateway === cidr.host)) throw new Error('آدرس دسترسی نباید خود گیت‌وی مودم باشد.');
         const wanted = cidr.host + '/' + cidr.prefix;
         for (const row of state.allAddresses) {
             if (row.comment !== 'CHR management access' || !row['.id']) continue;
@@ -9996,8 +10046,6 @@
         else await apiFetch('/ip/firewall/address-list/' + assertId(row['.id']), 'PATCH', body);
     }
 
-    let ifaceModemPrefSrc = true;
-
     function isUdpProtocol(value) {
         return String(value || '').toLowerCase() === 'udp' || String(value) === '17';
     }
@@ -10009,43 +10057,27 @@
         if (!cache.routes) {
             cache.routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,immediate-gw,pref-src,disabled,dynamic,comment');
         }
-        const route = cache.routes.find(row => row['routing-table'] === table
+        let route = cache.routes.find(row => row['routing-table'] === table
             && normPrefix(row['dst-address']) === '0.0.0.0/0' && !isTrue(row.dynamic));
+        // A stale pref-src makes this route inactive, and lookup-only-in-table then drops every packet.
+        if (route?.['pref-src'] && route['.id']) {
+            await deleteById('/ip/route', route['.id']);
+            route = null;
+        }
         const routeBody = {
             'dst-address': '0.0.0.0/0', gateway, 'routing-table': table,
-            comment: 'Exitflow iface modem: ' + modem.gateway
+            comment: 'Exitflow iface modem: ' + modem.gateway, disabled: 'no'
         };
-        if (ifaceModemPrefSrc && modem.chrAddress) routeBody['pref-src'] = modem.chrAddress;
         if (!route) {
-            try {
-                await apiFetch('/ip/route', 'PUT', routeBody);
-            } catch (error) {
-                if (!routeBody['pref-src'] || !/unknown|argument|pref/i.test(error.message)) throw error;
-                ifaceModemPrefSrc = false;
-                delete routeBody['pref-src'];
-                await apiFetch('/ip/route', 'PUT', routeBody);
-            }
-            cache.routes.push({ 'routing-table': table, 'dst-address': '0.0.0.0/0', gateway, disabled: 'false', dynamic: 'false', 'pref-src': modem.chrAddress || '' });
+            await apiFetch('/ip/route', 'PUT', routeBody);
+            cache.routes.push({ 'routing-table': table, 'dst-address': '0.0.0.0/0', gateway, disabled: 'false', dynamic: 'false' });
         } else {
             const parsed = parseRouteGateway(route);
             const pinned = parsed && parsed.gateway === modem.gateway && parsed.iface === modem.iface;
-            const source = ipOnly(route['pref-src'] || '');
-            const needsSource = ifaceModemPrefSrc && modem.chrAddress && source !== modem.chrAddress;
-            if (!pinned || isTrue(route.disabled) || needsSource) {
-                const patch = { gateway, disabled: 'no' };
-                if (needsSource) patch['pref-src'] = modem.chrAddress;
-                try {
-                    await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', patch);
-                } catch (error) {
-                    if (!patch['pref-src'] || !/unknown|argument|pref/i.test(error.message)) throw error;
-                    ifaceModemPrefSrc = false;
-                    if (!pinned || isTrue(route.disabled)) {
-                        await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { gateway, disabled: 'no' });
-                    }
-                }
+            if (!pinned || isTrue(route.disabled)) {
+                await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { gateway, disabled: 'no', comment: routeBody.comment });
                 route.gateway = gateway;
                 route.disabled = 'no';
-                if (needsSource && ifaceModemPrefSrc) route['pref-src'] = modem.chrAddress;
             }
         }
         if (!cache.rules) {
@@ -10055,13 +10087,28 @@
         const rule = cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
             && (row.table || row['routing-table'] || '') === table);
         const ruleBody = {
-            action: 'lookup-only-in-table', table, 'routing-mark': table, comment: markComment, disabled: 'no'
+            action: 'lookup', table, 'routing-mark': table, comment: markComment, disabled: 'no'
         };
         if (!rule) {
             await addRouterRow('/routing/rule', ruleBody);
             cache.rules.push({ ...ruleBody, 'routing-mark': table, table });
-        } else if (rule.action !== 'lookup-only-in-table' || isTrue(rule.disabled) || rule.comment !== markComment) {
+        } else if (rule.action !== 'lookup' || isTrue(rule.disabled) || rule.comment !== markComment) {
             await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', ruleBody);
+        }
+        if (!cache.nats) {
+            cache.nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,routing-mark,disabled,src-address,dst-address,comment');
+        }
+        const natComment = 'Exitflow modem egress: ' + modem.gateway;
+        const nat = cache.nats.find(row => row.chain === 'srcnat' && (row.comment === natComment
+            || (row.action === 'masquerade' && row['out-interface'] === modem.iface && !row['src-address'])));
+        const natBody = {
+            chain: 'srcnat', action: 'masquerade', 'out-interface': modem.iface, comment: natComment, disabled: 'no'
+        };
+        if (!nat) {
+            await apiFetch('/ip/firewall/nat', 'PUT', natBody);
+            cache.nats.push(natBody);
+        } else if (nat['.id'] && (nat.action !== 'masquerade' || nat['out-interface'] !== modem.iface || isTrue(nat.disabled))) {
+            await apiFetch('/ip/firewall/nat/' + assertId(nat['.id']), 'PATCH', natBody);
         }
         return table;
     }

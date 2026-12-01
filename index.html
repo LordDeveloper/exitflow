@@ -4972,7 +4972,7 @@
                 ':local gw "' + gateway + '"',
                 ':local src "' + prefSrc + '"',
                 ':if ([:len [/routing table find where name=$table]] = 0) do={',
-                '  /routing table add name=$table fib=yes',
+                '  /routing table add name=$table fib',
                 '}',
                 ':local want ($gw . "%" . $bridge)',
                 ':do {',
@@ -5028,8 +5028,7 @@
     async function attachModemPort(port, gateway = '', prefSrc = '') {
         if (!port || port === CLIENT_BRIDGE || port === 'ef-dns') return CLIENT_BRIDGE;
         const rows = await apiList('/ip/address?.proplist=.id,address,interface,comment,dynamic');
-        const host = dashboardHost();
-        if (rows.some(row => row.interface === port && isDashboardAddress(row, host))) {
+        if (rows.some(row => row.interface === port && !isTrue(row.dynamic))) {
             await moveAccessPortOntoBridge(port, gateway, prefSrc);
             return CLIENT_BRIDGE;
         }
@@ -5060,12 +5059,19 @@
             || input.egress === modem.gateway + '%' + (modem.port || ''));
         if (modems.length && !egress) throw new Error('مودم خروجی اینترنت را انتخاب کنید.');
         await removeLegacyModemDhcp(state);
+        const joined = new Set();
+        for (const modem of modems) {
+            const port = modem.port || modem.iface;
+            if (!port || port === iface || joined.has(port)) continue;
+            joined.add(port);
+            await attachModemPort(port);
+            modem.port = port;
+        }
+        state = await readChrDhcp();
         for (const modem of modems) {
             const port = modem.port || modem.iface;
             if (!port || port === iface) continue;
-            await attachModemPort(port);
             await ensureStaticModemAddress(state, modem.gateway, iface, modem.prefix, port);
-            modem.port = port;
             modem.iface = iface;
         }
         if (!Number.isInteger(input.count) || input.count < 1) throw new Error('تعداد IP باید یک عدد درست باشد.');
@@ -5751,6 +5757,7 @@
     async function liftForProbe(port) {
         const existing = await bridgeMembership(port);
         if (!existing?.['.id']) return null;
+        if (existing.bridge === CLIENT_BRIDGE) return 'stay';
         const addresses = await apiList('/ip/address?.proplist=interface,comment,address,dynamic,invalid');
         const host = dashboardHost();
         if (addresses.some(row => row.interface === port && !isTrue(row.invalid) && isDashboardAddress(row, host))) return null;
@@ -5807,17 +5814,20 @@
         for (const row of ordered) {
             const iface = row.name;
             const lifted = await liftForProbe(iface);
+            const stayOnBridge = lifted === 'stay';
+            const removed = stayOnBridge ? null : lifted;
+            const holdIface = stayOnBridge ? CLIENT_BRIDGE : iface;
             let probeId = null;
             let answered = false;
             const displaced = [];
             try {
                 const fresh = await apiList('/ip/address?.proplist=.id,address,interface,dynamic,disabled,invalid,comment');
-                const present = staticModemAddress(fresh, iface, cidr, gateway);
+                const present = staticModemAddress(fresh, holdIface, cidr, gateway);
                 let source = '';
                 if (present) {
                     source = chrCidr(present.address).host;
                 } else {
-                    const holders = fresh.filter(item => item['.id'] && item.interface !== iface && ipOnly(item.address) === preferred);
+                    const holders = fresh.filter(item => item['.id'] && item.interface !== holdIface && ipOnly(item.address) === preferred);
                     const canTake = holders.every(item => isTrue(item.invalid) || item.interface === CLIENT_BRIDGE
                         || item.comment === 'Exitflow modem probe' || String(item.comment || '').startsWith('Exitflow modem '));
                     if (canTake) {
@@ -5830,12 +5840,12 @@
                         const occupied = new Set(fresh.map(item => ipOnly(item.address)).filter(ip => cidr.contains(ip)));
                         source = pickProbeAddress(cidr, gateway, occupied);
                     }
-                    setChrDhcpStatus('آدرس موقت ' + source + '/' + cidr.prefix + ' روی ' + iface + ' ساخته می‌شود…');
-                    probeId = await addProbeAddress(iface, source, cidr.prefix);
+                    setChrDhcpStatus('آدرس موقت ' + source + '/' + cidr.prefix + ' روی ' + holdIface + ' ساخته می‌شود…');
+                    probeId = await addProbeAddress(holdIface, source, cidr.prefix);
                     await new Promise(resolve => setTimeout(resolve, 800));
                 }
-                setChrDhcpStatus('پینگ ' + gateway + ' از ' + iface + ' با ' + source + '…');
-                answered = await pingFromInterface(gateway, iface, source);
+                setChrDhcpStatus('پینگ ' + gateway + ' از ' + holdIface + ' با ' + source + '…');
+                answered = await pingFromInterface(gateway, holdIface, source);
                 if (answered && probeId) {
                     await apiFetch('/ip/address/' + assertId(probeId), 'PATCH', {
                         comment: 'Exitflow modem ' + gateway + ' ' + iface
@@ -5861,8 +5871,8 @@
                             });
                         } catch { /* the next port can still be tested */ }
                     }
-                    if (lifted) {
-                        try { await restoreLiftedPort(iface, lifted); } catch { /* leave the port unbridged */ }
+                    if (removed) {
+                        try { await restoreLiftedPort(iface, removed); } catch { /* leave the port unbridged */ }
                     }
                 }
             }

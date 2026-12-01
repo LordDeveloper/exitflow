@@ -873,6 +873,7 @@
         .iface-modem-form select, .uplink-modem select { width: 100%; min-width: 0; }
         .uplink-modem { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
         .uplink-modem small { line-height: 1.5; }
+        .relay-peer .uplink-modem { margin-top: 2px; }
         #defaultModemStatus { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
         #defaultModemStatus:empty { display: none; }
         #interfaceCards { margin-top: 12px; }
@@ -1079,7 +1080,7 @@
             <div class="relay-board-head">
                 <div>
                     <h2>لیست پیرها</h2>
-                    <p>مرتب‌سازی بر اساس پینگ · برای انتخاب چندتایی دوبار کلیک کنید.</p>
+                    <p>مرتب‌سازی بر اساس پینگ · برای انتخاب چندتایی دوبار کلیک کنید. خروجی هر نود را روی کارت خودش می‌توان عوض کرد.</p>
                 </div>
                 <div class="relay-board-tools">
                     <button type="button" id="relayPingAllBtn" class="info compact">پینگ همگانی</button>
@@ -1717,6 +1718,11 @@
     let upstreamInterfaces = new Set();
     let ifaceModems = [];
     let ifaceModemPolicy = { fallback: '', byIface: new Map() };
+    let mvExitUplinks = [];
+    let mvExitPolicy = { mine: [], byIface: new Map() };
+    let mvExitSignature = '';
+    let mvExitRunning = false;
+    let mvExitFailedAt = 0;
 
     function isExitIfaceName(name) {
         return upstreamInterfaces.has(name) || ['exit', 'toir', 'totr'].includes(String(name || '').toLowerCase());
@@ -1950,6 +1956,10 @@
         upstreamInterfaces.clear();
         ifaceModems = [];
         ifaceModemPolicy = { fallback: '', byIface: new Map() };
+        mvExitUplinks = [];
+        mvExitPolicy = { mine: [], byIface: new Map() };
+        mvExitSignature = '';
+        mvExitFailedAt = 0;
         modemNameRows = new Map();
         const defaultModemSelect = document.getElementById('defaultModemSelect');
         if (defaultModemSelect) defaultModemSelect.replaceChildren();
@@ -2504,7 +2514,7 @@
         if (!tunnel.ok) {
             warnings.push(isExitIfaceName(peerName)
                 ? `${peerName}: ${tunnel.text}. تا تونل exit زنده نشود کلاینت اینترنت ندارد`
-                : `${peerName}: ${tunnel.text}. TX بدون RX یعنی هندشیک از ${mullvadUpstream} جواب نمی‌گیرد؛ تا زنده نشود کلاینت اینترنت ندارد`);
+                : `${peerName}: ${tunnel.text}. TX بدون RX یعنی هندشیک از ${resolvedMullvadExit(peerName)} جواب نمی‌گیرد؛ تا زنده نشود کلاینت اینترنت ندارد`);
         }
 
         const endpointIp = ipOnly(endpointOf(tunnelPeers.find((peer) => endpointOf(peer)) || null));
@@ -4841,9 +4851,21 @@
         if (!current) throw new Error('این مودم دیگر در فهرست نیست.');
         const server = serverForModem(state, current);
         if (!server?.['.id']) throw new Error('اول DHCP این مودم را ذخیره کنید.');
-        await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', { disabled: enable ? 'no' : 'yes' });
+        const alreadyOn = state.servers.filter(row => row['.id'] && row['.id'] !== server['.id'] && !isTrue(row.disabled));
+        await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', {
+            interface: current.iface, disabled: enable ? 'no' : 'yes'
+        });
+        if (enable) await preserveEnabledDhcpServers(alreadyOn, current.iface);
         const label = modemDisplayName(current);
         return enable ? 'DHCP «' + label + '» روشن شد.' : 'DHCP «' + label + '» خاموش شد.';
+    }
+
+    // RouterOS keeps only one direct DHCP server on an interface. Servers on other interfaces stay enabled.
+    async function preserveEnabledDhcpServers(servers, iface) {
+        for (const other of servers) {
+            if (!other['.id'] || other.interface === iface) continue;
+            await apiFetch('/ip/dhcp-server/' + assertId(other['.id']), 'PATCH', { disabled: 'no' });
+        }
     }
 
     async function deleteModemSetup(state, modem) {
@@ -5059,15 +5081,17 @@
         const existingPool = state.pools.find(row => row.name === poolName);
         if (!existingPool) await apiFetch('/ip/pool', 'PUT', { name: poolName, ranges, comment });
         else if (existingPool.ranges !== ranges) await apiFetch('/ip/pool/' + assertId(existingPool['.id']), 'PATCH', { ranges });
+        const alreadyOn = state.servers.filter(row => row['.id'] && row['.id'] !== server?.['.id'] && !isTrue(row.disabled));
         if (server) {
             await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', {
                 interface: modem.iface, 'address-pool': poolName, disabled: 'no', comment
             });
-            return;
+        } else {
+            await apiFetch('/ip/dhcp-server', 'PUT', {
+                name: poolName, interface: modem.iface, 'address-pool': poolName, disabled: 'no', comment
+            });
         }
-        await apiFetch('/ip/dhcp-server', 'PUT', {
-            name: poolName, interface: modem.iface, 'address-pool': poolName, disabled: 'no', comment
-        });
+        await preserveEnabledDhcpServers(alreadyOn, modem.iface);
     }
 
     async function resetChrDhcpAccess(state) {
@@ -5275,11 +5299,11 @@
       /ip pool add name=$poolName ranges=("$first" . "-" . "$last") comment=$note
     }
   }
-  :if ([:len [/ip dhcp-server find where interface=$ifname]] = 0) do={
+  :local mine [/ip dhcp-server find where name=$poolName]
+  :if ([:len $mine] = 0) do={
     /ip dhcp-server add name=$poolName interface=$ifname address-pool=$poolName disabled=no comment=$note
   } else={
-    :foreach sid in=[/ip dhcp-server find where interface=$ifname] do={ /ip dhcp-server set $sid disabled=yes }
-    /ip dhcp-server set [:pick [/ip dhcp-server find where interface=$ifname] 0] disabled=no
+    /ip dhcp-server set [:pick $mine 0] interface=$ifname address-pool=$poolName disabled=no comment=$note
   }
   :if ([:len [/ip dhcp-server network find where address=$subnet]] = 0) do={
     /ip dhcp-server network add address=$subnet gateway=$host dns-server=1.1.1.1,1.0.0.1 comment=$note
@@ -5404,10 +5428,12 @@
             });
         }
         await ensureModemInternet(currentModem.subnet, currentEgress);
+        const alreadyOn = state.servers.filter(row => row['.id'] && row['.id'] !== keeper?.['.id'] && !isTrue(row.disabled));
         if (keeper) {
             await apiFetch('/ip/dhcp-server/' + assertId(keeper['.id']), 'PATCH', {
                 interface: currentModem.iface, 'address-pool': poolName, disabled: enable ? 'no' : 'yes', comment
             });
+            if (enable) await preserveEnabledDhcpServers(alreadyOn, currentModem.iface);
             const removed = await clearOldChrDhcpLeases(name, ranges);
             return 'DHCP مودم ' + currentModem.gateway + ' ذخیره شد. Gateway کلاینت‌ها ' + currentModem.chrAddress
                 + ' است و اینترنت از ' + currentEgress.gateway + ' خارج می‌شود. اجاره‌های پویای حذف‌شده: ' + removed + '.';
@@ -5415,6 +5441,7 @@
         await apiFetch('/ip/dhcp-server', 'PUT', {
             name, interface: currentModem.iface, 'address-pool': poolName, disabled: enable ? 'no' : 'yes', comment
         });
+        if (enable) await preserveEnabledDhcpServers(alreadyOn, currentModem.iface);
         return 'DHCP مودم ' + currentModem.gateway + (enable ? ' روشن شد. ' : ' ذخیره شد و خاموش ماند. ')
             + 'کلاینت‌ها از ' + currentModem.subnet + ' آدرس می‌گیرند، Gateway آن‌ها ' + currentModem.chrAddress
             + ' است و اینترنت از ' + currentEgress.gateway + ' خارج می‌شود.';
@@ -5793,7 +5820,7 @@
     async function loadWireguardSection(now = Date.now()) {
         const router = getBaseUrl();
         const [wgList, allIfaces, wgPeers, mangleRules, addrLists] = await Promise.all([
-            apiList('/interface/wireguard?.proplist=.id,name,comment,disabled,running'),
+            apiList('/interface/wireguard?.proplist=.id,name,comment,disabled,running,listen-port'),
             apiList('/interface?.proplist=name,comment,rx-byte,tx-byte,running,disabled'),
             apiList('/interface/wireguard/peers?.proplist=.id,interface,public-key,endpoint-address,endpoint-port,current-endpoint-address,current-endpoint-port,last-handshake,rx,tx,disabled'),
             apiList('/ip/firewall/mangle?.proplist=.id,new-routing-mark,routing-mark,bytes,comment,src-address-list'),
@@ -5803,6 +5830,14 @@
         if (!monitoring || getBaseUrl() !== router) return false;
         upstreamInterfaces = new Set(wgList.filter(item => item.comment === upstreamInterfaceTag
             || item.name === mullvadUpstream).map(item => item.name));
+        mvExitUplinks = wgList
+            .filter(item => item.name && !/^mv-wg-/i.test(item.name) && !isTrue(item.disabled))
+            .map(item => item.name)
+            .sort((a, b) => a.localeCompare(b, 'en'));
+        if (!relayBusy) {
+            mvExitPolicy = readMvExitPolicy(addrLists);
+            scheduleMvExitReconcile(wgList);
+        }
         gameSplitRoutes = new Map();
         addrLists.forEach((row) => {
             if (isTrue(row.disabled)) return;
@@ -7856,6 +7891,7 @@
             ? current?.ip || peer?.['endpoint-address'] || ''
             : choices[0]?.ip || '';
         card.append(titleRow, endpoint);
+        if (iface?.name?.startsWith('mv-wg-')) card.append(buildMvExitControl(iface.name));
         const actions = document.createElement('footer');
         actions.className = 'relay-actions';
         if (iface) {
@@ -7991,6 +8027,7 @@
                 setText(field, metrics[field.dataset.metric]);
             }
         }
+        paintMvExitControls();
     }
 
     function mutateRelay(action) {
@@ -9178,6 +9215,41 @@
         }, key ? 'مودم پیش‌فرض ذخیره شد.' : 'مودم پیش‌فرض برداشته شد.');
     });
 
+    document.getElementById('relayCatalogRows').addEventListener('change', event => {
+        const select = event.target.closest('[data-mv-exit]');
+        if (!select) return;
+        const name = select.dataset.mvExit;
+        const key = select.value;
+        const previous = mvExitPolicy.byIface.get(name) || '';
+        if (!monitoring || relayBusy || interfaceBusy) {
+            select.value = previous;
+            return;
+        }
+        if (key && !mvExitUplinks.includes(key)) {
+            select.value = previous;
+            relayStatus.textContent = 'این خروجی الان در دسترس نیست.';
+            return;
+        }
+        if (key) mvExitPolicy.byIface.set(name, key);
+        else mvExitPolicy.byIface.delete(name);
+        paintMvExitControls();
+        void runRelayAction(async () => {
+            try {
+                await writeMvExit(name, key);
+                mvExitSignature = '';
+                await reconcileMvExits(null);
+                await flushMvExitEndpoints(name).catch(() => {});
+            } catch (error) {
+                if (previous) mvExitPolicy.byIface.set(name, previous);
+                else mvExitPolicy.byIface.delete(name);
+                throw error;
+            }
+            return key
+                ? 'خروجی ' + name + ' روی ' + key + ' تنظیم شد.'
+                : 'خروجی ' + name + ' به مسیر پیش‌فرض برگشت.';
+        });
+    });
+
     interfaceCards.addEventListener('change', event => {
         const select = event.target.closest('[data-iface-modem]');
         if (!select) return;
@@ -9251,6 +9323,393 @@
             apiList(wireguardPath + '?.proplist=.id,name,comment,disabled,running,listen-port,mtu'),
             apiList(uplinkRoutePath + uplinkRoutesQuery)
         ]);
+    }
+
+    const MV_EXIT_LIST = 'ef-mv-exits';
+    const MV_EXIT_PREFIX = 'Exitflow mullvad exit ';
+    const MV_EXIT_RULE = 'Exitflow mullvad exit: ';
+    const MV_EXIT_VIA = 'Exitflow mullvad exit via ';
+    const MV_EXIT_TABLE = 'Exitflow mullvad exit table: ';
+
+    function resolvedMullvadExit(name) {
+        const chosen = mvExitPolicy.byIface.get(name) || '';
+        return chosen && mvExitUplinks.includes(chosen) ? chosen : mullvadUpstream;
+    }
+
+    function mvExitTable(uplink) {
+        const safe = String(uplink || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 16);
+        return 'mvx-' + (safe || 'up');
+    }
+
+    function parseMvExitComment(comment) {
+        const text = String(comment || '');
+        if (!text.startsWith(MV_EXIT_PREFIX)) return null;
+        const rest = text.slice(MV_EXIT_PREFIX.length).trim();
+        const split = rest.lastIndexOf(' ');
+        if (split < 1) return null;
+        return { name: rest.slice(0, split), uplink: rest.slice(split + 1) };
+    }
+
+    function readMvExitPolicy(rows) {
+        const mine = rows.filter(row => row.list === MV_EXIT_LIST);
+        const byIface = new Map();
+        for (const row of mine) {
+            const parsed = parseMvExitComment(row.comment);
+            if (parsed) byIface.set(parsed.name, parsed.uplink);
+        }
+        return { mine, byIface };
+    }
+
+    function mvExitNote(name) {
+        const chosen = mvExitPolicy.byIface.get(name) || '';
+        const via = resolvedMullvadExit(name);
+        if (chosen && !mvExitUplinks.includes(chosen)) {
+            return 'خروجی ذخیره‌شده در دسترس نیست؛ هندشیک از مسیر پیش‌فرض (' + mullvadUpstream + ') می‌رود';
+        }
+        if (!chosen) return 'هندشیک از مسیر پیش‌فرض (' + mullvadUpstream + ') خارج می‌شود';
+        return 'هندشیک این نود از ' + via + ' خارج می‌شود';
+    }
+
+    function fillMvExitSelect(select, name) {
+        const saved = mvExitPolicy.byIface.get(name) || '';
+        const inherit = document.createElement('option');
+        inherit.value = '';
+        inherit.textContent = 'مسیر پیش‌فرض';
+        select.append(inherit);
+        let known = !saved;
+        for (const uplink of mvExitUplinks) {
+            const option = document.createElement('option');
+            option.value = uplink;
+            option.textContent = uplink;
+            if (uplink === saved) known = true;
+            select.append(option);
+        }
+        if (saved && !known) {
+            const missing = document.createElement('option');
+            missing.value = saved;
+            missing.textContent = saved + ' (در دسترس نیست)';
+            select.append(missing);
+        }
+        select.value = saved;
+    }
+
+    function buildMvExitControl(name) {
+        const label = document.createElement('label');
+        label.className = 'uplink-modem';
+        const title = document.createElement('span');
+        title.textContent = 'خروجی';
+        const select = document.createElement('select');
+        select.dataset.mvExit = name;
+        select.dir = 'ltr';
+        select.dataset.options = mvExitUplinks.join('|');
+        select.disabled = !monitoring || relayBusy;
+        fillMvExitSelect(select, name);
+        const note = document.createElement('small');
+        note.dataset.mvExitNote = name;
+        note.textContent = mvExitNote(name);
+        label.append(title, select, note);
+        return label;
+    }
+
+    function paintMvExitControls() {
+        const optionKey = mvExitUplinks.join('|');
+        for (const select of document.querySelectorAll('[data-mv-exit]')) {
+            const name = select.dataset.mvExit;
+            if (select.dataset.options !== optionKey) {
+                const previous = select.value;
+                select.replaceChildren();
+                fillMvExitSelect(select, name);
+                select.dataset.options = optionKey;
+                if (document.activeElement === select && [...select.options].some(option => option.value === previous)) {
+                    select.value = previous;
+                }
+            } else if (document.activeElement !== select) {
+                const saved = mvExitPolicy.byIface.get(name) || '';
+                if ([...select.options].some(option => option.value === saved) && select.value !== saved) select.value = saved;
+            }
+            const note = select.parentElement?.querySelector('[data-mv-exit-note]');
+            if (note) note.textContent = mvExitNote(name);
+            const disabled = !monitoring || relayBusy || interfaceBusy;
+            if (select.disabled !== disabled) select.disabled = disabled;
+        }
+    }
+
+    function planMvExits(rows) {
+        const names = new Set(rows.filter(row => String(row.name || '').startsWith('mv-wg-')).map(row => row.name));
+        const stale = [...mvExitPolicy.byIface.keys()].filter(name => !names.has(name));
+        const uplinks = new Set(mvExitUplinks);
+        const wanted = new Map();
+        const used = new Map();
+        for (const row of rows) {
+            const port = Number(row['listen-port']);
+            if (!port) continue;
+            const list = used.get(port) || [];
+            list.push(row.name);
+            used.set(port, list);
+        }
+        let portFix = false;
+        for (const row of rows) {
+            if (!names.has(row.name)) continue;
+            const chosen = mvExitPolicy.byIface.get(row.name) || '';
+            if (!chosen || !uplinks.has(chosen)) continue;
+            const port = Number(row['listen-port']);
+            if (!port || (used.get(port) || []).length > 1) portFix = true;
+            wanted.set(row.name, { id: row['.id'], port, uplink: chosen });
+        }
+        const signature = [...wanted].map(([name, item]) => name + '=' + item.port + '>' + item.uplink).sort().join('|')
+            + '!' + stale.sort().join(',');
+        return { wanted, stale, signature, portFix };
+    }
+
+    function scheduleMvExitReconcile(rows) {
+        if (relayBusy || mvExitRunning || !monitoring) return;
+        if (Date.now() - mvExitFailedAt < 15000) return;
+        const plan = planMvExits(rows);
+        if (!plan.portFix && plan.signature === mvExitSignature) return;
+        void reconcileMvExits(rows, { quiet: true });
+    }
+
+    async function writeMvExit(name, uplink) {
+        const row = mvExitPolicy.mine.find(item => parseMvExitComment(item.comment)?.name === name);
+        if (!uplink) {
+            if (row?.['.id']) await deleteById('/ip/firewall/address-list', row['.id']);
+            mvExitPolicy.mine = mvExitPolicy.mine.filter(item => item !== row);
+            return;
+        }
+        if (!mvExitUplinks.includes(uplink)) throw new Error('این خروجی الان در دسترس نیست.');
+        const body = {
+            list: MV_EXIT_LIST,
+            address: ifacePolicyAddress(name),
+            comment: MV_EXIT_PREFIX + name + ' ' + uplink,
+            disabled: 'yes'
+        };
+        if (!row) {
+            const created = await apiFetch('/ip/firewall/address-list', 'PUT', body);
+            mvExitPolicy.mine.push({ ...body, '.id': asId(created) || '' });
+        } else {
+            await apiFetch('/ip/firewall/address-list/' + assertId(row['.id']), 'PATCH', body);
+            row.comment = body.comment;
+        }
+    }
+
+    async function ensureUniqueMvExitPorts(rows, wanted) {
+        let changed = false;
+        for (const row of rows) {
+            if (!wanted.has(row.name) || !row['.id']) continue;
+            const port = Number(row['listen-port']);
+            const conflict = !port || rows.some(other => other !== row && Number(other['listen-port']) === port);
+            if (!conflict) continue;
+            const next = availableWireGuardPort(rows);
+            await apiFetch('/interface/wireguard/' + assertId(row['.id']), 'PATCH', { 'listen-port': String(next) });
+            row['listen-port'] = String(next);
+            changed = true;
+        }
+        return changed;
+    }
+
+    async function ensureUplinkExit(uplink, cache) {
+        const table = mvExitTable(uplink);
+        await ensureFibTable(table);
+        if (!cache.routes) {
+            cache.routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,disabled,dynamic,comment');
+        }
+        const route = cache.routes.find(row => row['routing-table'] === table
+            && normPrefix(row['dst-address']) === '0.0.0.0/0' && !isTrue(row.dynamic));
+        const routeComment = MV_EXIT_VIA + uplink;
+        if (!route) {
+            await apiFetch('/ip/route', 'PUT', {
+                'dst-address': '0.0.0.0/0', gateway: uplink, 'routing-table': table, comment: routeComment
+            });
+            cache.routes.push({ 'routing-table': table, 'dst-address': '0.0.0.0/0', gateway: uplink, disabled: 'false', dynamic: 'false', comment: routeComment });
+        } else if (route.gateway !== uplink || isTrue(route.disabled) || route.comment !== routeComment) {
+            await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { gateway: uplink, disabled: 'no', comment: routeComment });
+            route.gateway = uplink;
+            route.disabled = 'no';
+            route.comment = routeComment;
+        }
+        if (!cache.rules) {
+            cache.rules = await apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,dst-address,comment,disabled');
+        }
+        const ruleComment = MV_EXIT_TABLE + table;
+        const rule = cache.rules.find(row => !row['dst-address'] && (row['routing-mark'] || '') === table
+            && (row.table || row['routing-table'] || '') === table);
+        const ruleBody = { action: 'lookup-only-in-table', table, 'routing-mark': table, comment: ruleComment, disabled: 'no' };
+        if (!rule) {
+            await addRouterRow('/routing/rule', ruleBody);
+            cache.rules.push({ ...ruleBody, 'routing-mark': table, table });
+        } else if (rule.action !== 'lookup-only-in-table' || isTrue(rule.disabled) || rule.comment !== ruleComment) {
+            await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', ruleBody);
+        }
+        if (!cache.nats) {
+            cache.nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,disabled,src-address,dst-address,src-address-list,dst-address-list');
+        }
+        const natFields = ['src-address', 'dst-address', 'src-address-list', 'dst-address-list'];
+        const hasNat = cache.nats.some(row => row.chain === 'srcnat' && row.action === 'masquerade'
+            && row['out-interface'] === uplink && !isTrue(row.disabled) && !natFields.some(key => row[key]));
+        if (!hasNat) {
+            await apiFetch('/ip/firewall/nat', 'PUT', {
+                chain: 'srcnat', action: 'masquerade', 'out-interface': uplink, comment: 'Exitflow Mullvad uplink'
+            });
+            cache.nats.push({ chain: 'srcnat', action: 'masquerade', 'out-interface': uplink, disabled: 'false' });
+        }
+        return table;
+    }
+
+    // Per-node routing-mark rules must be checked before the destination-only mv2tr rules,
+    // otherwise every Mullvad endpoint stays pinned to the default upstream.
+    async function placeMvExitRules() {
+        for (let pass = 0; pass < 8; pass += 1) {
+            const rules = await apiList('/routing/rule?.proplist=.id,dst-address,routing-mark,table,routing-table,comment,disabled');
+            const blockAt = rules.findIndex(rule => (rule.table || rule['routing-table']) === 'mv2tr'
+                && rule['dst-address'] && !rule['routing-mark'] && !isTrue(rule.disabled));
+            if (blockAt < 0) return;
+            let late = null;
+            rules.forEach((rule, index) => {
+                if (index > blockAt && String(rule.comment || '').startsWith(MV_EXIT_TABLE)) late = rule;
+            });
+            if (!late?.['.id']) return;
+            await moveItem('/routing/rule', late['.id']);
+        }
+    }
+
+    async function placeMvExitMangles() {
+        const placed = await apiList('/ip/firewall/mangle?.proplist=.id,chain,dst-address-list,comment');
+        const blockAt = placed.findIndex(rule => rule.chain === 'output' && rule['dst-address-list'] === 'MVIPs');
+        if (blockAt < 0) return;
+        const late = placed.filter((rule, index) => index > blockAt && String(rule.comment || '').startsWith(MV_EXIT_RULE));
+        for (const rule of late.reverse()) {
+            if (rule['.id']) await moveItem('/ip/firewall/mangle', rule['.id']);
+        }
+    }
+
+    async function dropUnusedMvExits(keep) {
+        const [routes, rules, tables] = await Promise.all([
+            apiList('/ip/route?.proplist=.id,routing-table,dynamic,comment'),
+            apiList('/routing/rule?.proplist=.id,comment,table,routing-table'),
+            apiList('/routing/table?.proplist=.id,name')
+        ]);
+        const drop = new Set();
+        for (const route of routes) {
+            if (isTrue(route.dynamic) || !String(route.comment || '').startsWith(MV_EXIT_VIA)) continue;
+            if (keep.has(route['routing-table'])) continue;
+            if (route['.id']) await deleteById('/ip/route', route['.id']);
+            if (route['routing-table']) drop.add(route['routing-table']);
+        }
+        for (const rule of rules) {
+            const table = rule.table || rule['routing-table'] || '';
+            if (!String(rule.comment || '').startsWith(MV_EXIT_TABLE) || keep.has(table)) continue;
+            if (rule['.id']) await deleteById('/routing/rule', rule['.id']);
+            if (table) drop.add(table);
+        }
+        for (const table of tables) {
+            if (!drop.has(table.name) || keep.has(table.name) || !table['.id']) continue;
+            await deleteById('/routing/table', table['.id']);
+        }
+    }
+
+    async function reconcileMvExits(rows, options = {}) {
+        if (!monitoring) return;
+        if (mvExitRunning) {
+            if (options.quiet) return;
+            await new Promise(resolve => {
+                const timer = window.setInterval(() => {
+                    if (!mvExitRunning) {
+                        window.clearInterval(timer);
+                        resolve();
+                    }
+                }, 100);
+            });
+        }
+        if (!monitoring || mvExitRunning) return;
+        if (options.quiet && relayBusy) return;
+        mvExitRunning = true;
+        try {
+            let interfaces = rows;
+            if (!interfaces) {
+                interfaces = await apiList('/interface/wireguard?.proplist=.id,name,listen-port,disabled');
+            }
+            const names = new Set(interfaces.filter(row => String(row.name || '').startsWith('mv-wg-')).map(row => row.name));
+            for (const name of [...mvExitPolicy.byIface.keys()]) {
+                if (names.has(name)) continue;
+                const row = mvExitPolicy.mine.find(item => parseMvExitComment(item.comment)?.name === name);
+                if (row?.['.id']) await deleteById('/ip/firewall/address-list', row['.id']);
+                mvExitPolicy.mine = mvExitPolicy.mine.filter(item => item !== row);
+                mvExitPolicy.byIface.delete(name);
+            }
+            const preview = planMvExits(interfaces);
+            if (preview.portFix) await ensureUniqueMvExitPorts(interfaces, preview.wanted);
+            const plan = planMvExits(interfaces);
+            if (!plan.portFix && plan.signature === mvExitSignature && options.quiet) {
+                mvExitFailedAt = 0;
+                return;
+            }
+            const cache = {};
+            const prepared = new Set();
+            for (const item of plan.wanted.values()) {
+                if (prepared.has(item.uplink)) continue;
+                prepared.add(item.uplink);
+                await ensureUplinkExit(item.uplink, cache);
+            }
+            const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,protocol,src-port,new-routing-mark,routing-mark,passthrough,comment,disabled');
+            const ours = mangles.filter(rule => String(rule.comment || '').startsWith(MV_EXIT_RULE));
+            for (const [name, item] of plan.wanted) {
+                const comment = MV_EXIT_RULE + name;
+                const table = mvExitTable(item.uplink);
+                const matches = ours.filter(rule => rule.comment === comment);
+                const body = {
+                    chain: 'output',
+                    action: 'mark-routing',
+                    protocol: 'udp',
+                    'src-port': String(item.port),
+                    'new-routing-mark': table,
+                    passthrough: 'no',
+                    comment,
+                    disabled: 'no'
+                };
+                const current = matches.find(rule => rule.chain === 'output' && rule.action === 'mark-routing'
+                    && isUdpProtocol(rule.protocol) && String(rule['src-port']) === String(item.port)
+                    && markOf(rule) === table && !isTrue(rule.passthrough) && !isTrue(rule.disabled));
+                const keeper = current || matches.find(rule => rule['.id']);
+                for (const extra of matches) {
+                    if (extra !== keeper && extra['.id']) await deleteById('/ip/firewall/mangle', extra['.id']);
+                }
+                if (current) continue;
+                if (!item.port) continue;
+                if (keeper?.['.id']) await apiFetch('/ip/firewall/mangle/' + assertId(keeper['.id']), 'PATCH', body);
+                else await apiFetch('/ip/firewall/mangle', 'PUT', body);
+            }
+            for (const rule of ours) {
+                const name = String(rule.comment || '').slice(MV_EXIT_RULE.length);
+                if (!plan.wanted.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
+            }
+            await placeMvExitMangles();
+            await placeMvExitRules();
+            await dropUnusedMvExits(new Set([...plan.wanted.values()].map(item => mvExitTable(item.uplink))));
+            mvExitSignature = plan.signature;
+            mvExitFailedAt = 0;
+        } catch (error) {
+            mvExitSignature = '';
+            mvExitFailedAt = Date.now();
+            if (!options.quiet) throw error;
+        } finally {
+            mvExitRunning = false;
+        }
+    }
+
+    async function flushMvExitEndpoints(name) {
+        const peers = await apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address');
+        const ips = new Set();
+        for (const peer of peers) {
+            if (peer.interface !== name) continue;
+            for (const value of [peer['endpoint-address'], peer['current-endpoint-address']]) {
+                const ip = ipOnly(value);
+                if (isIpv4(ip)) ips.add(ip);
+            }
+        }
+        if (!ips.size) return;
+        const connections = await apiList('/ip/firewall/connection?.proplist=.id,dst-address');
+        const stale = connections.filter(row => row['.id'] && ips.has(ipOnly(row['dst-address'])));
+        await mapPool(stale, 8, row => deleteById('/ip/firewall/connection', row['.id']).catch(() => {}));
     }
 
     function renderInterfaceCards(interfaces) {

@@ -1237,10 +1237,10 @@
                 <div class="dhcp-tools">
                     <button type="button" id="modemAddOpen">افزودن مودم</button>
                     <button type="button" id="chrDhcpRefresh">بروزرسانی</button>
-                    <button type="button" id="chrDhcpReset" class="warning">ریست روی CHR</button>
+                    <button type="button" id="chrDhcpReset" class="warning">ریست تنظیمات</button>
                 </div>
             </div>
-            <p class="dhcp-reset-note">همین ریست روی خود CHR ذخیره می‌شود. در Winbox، حتی با MAC و بدون داشبورد: <code>/system script run exitflow-dhcp-reset</code></p>
+            <p class="dhcp-reset-note">ریست، آدرس‌های گیرکرده روی ef-lan را به ether1 برمی‌گرداند و DHCP و مسیرهای Exitflow را پاک می‌کند. اگر داشبورد قطع است، در Winbox با MAC همین دستورها را بزنید.</p>
             <p id="chrDhcpStatus" role="status"></p>
             <form id="chrLanDhcpForm" class="dhcp-form">
                 <label>پورت کلاینت‌ها
@@ -5338,11 +5338,16 @@
             await deleteById('/ip/firewall/address-list', savedName.id);
             modemNameRows.delete(modemNameKey(current));
         }
-        const port = current.port || current.iface;
-        if (port && port !== CLIENT_BRIDGE) {
-            const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge');
-            const member = ports.find(row => row.interface === port && row.bridge === CLIENT_BRIDGE);
-            if (member?.['.id']) await deleteById('/interface/bridge/port', member['.id']);
+        const port = current.port && current.port !== CLIENT_BRIDGE ? current.port : 'ether1';
+        const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge');
+        const member = ports.find(row => row.interface === port && row.bridge === CLIENT_BRIDGE);
+        if (member?.['.id']) await deleteById('/interface/bridge/port', member['.id']);
+        const parked = await apiList('/ip/address?.proplist=.id,address,interface');
+        for (const row of parked) {
+            if (row.interface !== CLIENT_BRIDGE || !row['.id']) continue;
+            const duplicate = parked.some(other => other.interface === port && other.address === row.address);
+            if (duplicate) await deleteById('/ip/address', row['.id']);
+            else await apiFetch('/ip/address/' + assertId(row['.id']), 'PATCH', { interface: port });
         }
         return 'مودم «' + label + '» حذف شد. DHCP مشترک برای مودم‌های دیگر روشن می‌ماند.';
     }
@@ -5508,43 +5513,84 @@
 
     async function resetChrDhcpAccess() {
         if (!await confirmPanel(
-            'ریست روی خود CHR اجرا می‌شود. پورت‌ها از بریج ef-lan خارج می‌شوند و آدرس هر مودم به پورت اصلی‌اش برمی‌گردد.',
-            { title: 'ریست تنظیمات روی CHR', acceptLabel: 'اجرا روی CHR' }
+            'همهٔ تنظیمات Exitflow پاک می‌شود و آدرس‌هایی که روی ef-lan مانده‌اند به ether1 برمی‌گردند تا از اول تنظیم کنید.',
+            { title: 'ریست تنظیمات', acceptLabel: 'ریست' }
         )) return 'ریست لغو شد.';
         await ensureDhcpResetScript();
         const rows = await apiList('/system/script?.proplist=.id,name');
         const existing = rows.find(row => row.name === DHCP_RESET_SCRIPT);
         if (!existing?.['.id']) throw new Error('اسکریپت ریست روی CHR ساخته نشد.');
         await apiFetch('/system/script/run', 'POST', { number: existing['.id'] });
-        return 'ریست روی CHR اجرا شد. پورت‌ها از بریج ef-lan خارج شدند. اگر ارتباط قطع شد، با همان آدرس قبلی دوباره وصل شوید.';
+        return 'ریست انجام شد. آدرس‌ها روی ether1 هستند و تنظیمات Exitflow پاک شد. اگر قطع شد، با همان آدرس دوباره وصل شوید.';
     }
 
     function dhcpResetSource() {
         return String.raw`:local bridge "ef-lan"
+:local fallback "ether1"
+:local members [/interface bridge port find where bridge=$bridge]
+:if ([:len $members] > 0) do={
+  :set fallback [/interface bridge port get [:pick $members 0] interface]
+}
 :while ([:len [/interface bridge port find where bridge=$bridge]] > 0) do={
   :local id [:pick [/interface bridge port find where bridge=$bridge] 0]
   /interface bridge port remove $id
 }
 :foreach id in=[/ip address find where interface=$bridge] do={
+  :local addr [/ip address get $id address]
   :local note "$[/ip address get $id comment]"
+  :local port $fallback
   :local mark "Exitflow modem "
   :if ([:find $note $mark] = 0) do={
     :local rest [:pick $note [:len $mark] [:len $note]]
     :local sp [:find $rest " "]
     :if ([:typeof $sp] != "nil") do={
-      :local port [:pick $rest ($sp + 1) [:len $rest]]
-      :if ([:len [/interface find where name=$port]] > 0) do={
-        /ip address set $id interface=$port
-        :log info ("exitflow-dhcp-reset moved address back to " . $port)
+      :local named [:pick $rest ($sp + 1) [:len $rest]]
+      :if ([:len [/interface find where name=$named]] > 0) do={
+        :set port $named
       }
     }
   }
+  :if ([:len [/interface find where name=$port]] = 0) do={
+    :set port $fallback
+  }
+  :if ([:len [/ip address find where address=$addr interface=$port]] > 0) do={
+    /ip address remove $id
+  } else={
+    /ip address set $id interface=$port
+    :log info ("exitflow-reset moved " . $addr . " to " . $port)
+  }
 }
-:local lan [/ip dhcp-server find where name="exitflow-lan"]
-:if ([:len $lan] > 0) do={
-  /ip dhcp-server disable [:pick $lan 0]
+:foreach id in=[/ip dhcp-server find where name~"exitflow"] do={
+  :do { /ip dhcp-server remove $id } on-error={}
 }
-:log info "exitflow-dhcp-reset removed ef-lan ports"
+:foreach id in=[/ip pool find where name~"exitflow"] do={
+  :do { /ip pool remove $id } on-error={}
+}
+:foreach id in=[/ip dhcp-server network find where comment~"Exitflow"] do={
+  :do { /ip dhcp-server network remove $id } on-error={}
+}
+:foreach id in=[/ip firewall nat find where comment~"Exitflow"] do={
+  :do { /ip firewall nat remove $id } on-error={}
+}
+:foreach id in=[/ip route find where comment~"Exitflow"] do={
+  :do { /ip route remove $id } on-error={}
+}
+:foreach id in=[/ip route find where comment="Internet via modem"] do={
+  :do { /ip route remove $id } on-error={}
+}
+:foreach id in=[/routing rule find where comment~"Exitflow"] do={
+  :do { /routing rule remove $id } on-error={}
+}
+:foreach id in=[/routing table find where name~"^dhcp-"] do={
+  :do { /routing table remove $id } on-error={}
+}
+:foreach id in=[/ip firewall address-list find where list="ef-modem-names"] do={
+  :do { /ip firewall address-list remove $id } on-error={}
+}
+:if ([:len [/ip address find where interface=$bridge]] = 0) do={
+  :do { /interface bridge remove [find where name=$bridge] } on-error={}
+}
+:log info "exitflow-reset restored addresses and cleared setup"
 `;
     }
 

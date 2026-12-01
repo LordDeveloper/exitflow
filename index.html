@@ -1237,10 +1237,10 @@
                 <div class="dhcp-tools">
                     <button type="button" id="modemAddOpen">افزودن مودم</button>
                     <button type="button" id="chrDhcpRefresh">بروزرسانی</button>
-                    <button type="button" id="chrDhcpReset" class="warning">ریست تنظیمات</button>
+                    <button type="button" id="chrDhcpReset" class="warning">ریست DHCP</button>
                 </div>
             </div>
-            <p class="dhcp-reset-note">ریست، آدرس‌های گیرکرده روی ef-lan را به ether1 برمی‌گرداند و DHCP و مسیرهای Exitflow را پاک می‌کند. اگر داشبورد قطع است، در Winbox با MAC همین دستورها را بزنید.</p>
+            <p class="dhcp-reset-note">ریست فقط DHCP همین بخش را پاک می‌کند: سرور، پول و شبکهٔ exitflow. اینترفیس exit و بقیهٔ روتر دست نمی‌خورند.</p>
             <p id="chrDhcpStatus" role="status"></p>
             <form id="chrLanDhcpForm" class="dhcp-form">
                 <label>پورت کلاینت‌ها
@@ -5115,7 +5115,8 @@
     async function saveLanDhcp(state, input) {
         const modems = discoverModems(state);
         const physical = sharedClientPort(modems) || visibleClientPort(state, modems);
-        const iface = physical || await ensureClientBridge();
+        const slave = physical && (state.ifaceRows || []).some(row => row.name === physical && row.slave);
+        const iface = physical && !slave ? physical : await ensureClientBridge();
         const raw = input.address.includes('/') ? input.address : input.address + '/16';
         const cidr = chrCidr(raw);
         if (cidr.prefix < 8) throw new Error('رنج DHCP باید از /8 کوچک‌تر نباشد. برای کلاینت‌ها /16 مناسب است.');
@@ -5126,15 +5127,13 @@
             || input.egress === modem.gateway + '%' + (modem.port || ''));
         if (modems.length && !egress) throw new Error('مودم خروجی اینترنت را انتخاب کنید.');
         await removeLegacyModemDhcp(state);
-        if (physical) {
-            await releaseClientPort(physical);
-            state = await readChrDhcp();
+        if (physical && !slave) {
             for (const modem of modems) {
                 await ensureStaticModemAddress(state, modem.gateway, physical, modem.prefix, physical);
                 modem.port = physical;
                 modem.iface = physical;
             }
-        } else {
+        } else if (!physical) {
             const joined = new Set();
             for (const modem of modems) {
                 const port = modem.port || modem.iface;
@@ -5499,84 +5498,31 @@
 
     async function resetChrDhcpAccess() {
         if (!await confirmPanel(
-            'همهٔ تنظیمات Exitflow پاک می‌شود و آدرس‌هایی که روی ef-lan مانده‌اند به ether1 برمی‌گردند تا از اول تنظیم کنید.',
-            { title: 'ریست تنظیمات', acceptLabel: 'ریست' }
+            'فقط DHCP این بخش پاک می‌شود: سرور، محدوده و شبکه. اینترفیس exit و مسیرهای دیگر روتر پاک نمی‌شوند.',
+            { title: 'ریست DHCP', acceptLabel: 'ریست DHCP' }
         )) return 'ریست لغو شد.';
         await ensureDhcpResetScript();
         const rows = await apiList('/system/script?.proplist=.id,name');
         const existing = rows.find(row => row.name === DHCP_RESET_SCRIPT);
         if (!existing?.['.id']) throw new Error('اسکریپت ریست روی CHR ساخته نشد.');
         await apiFetch('/system/script/run', 'POST', { number: existing['.id'] });
-        return 'ریست انجام شد. آدرس‌ها روی ether1 هستند و تنظیمات Exitflow پاک شد. اگر قطع شد، با همان آدرس دوباره وصل شوید.';
+        return 'DHCP این بخش پاک شد. اینترفیس‌ها و مسیرهای دیگر روتر سر جایشان ماندند.';
     }
 
     function dhcpResetSource() {
-        return String.raw`:local bridge "ef-lan"
-:local fallback "ether1"
-:local members [/interface bridge port find where bridge=$bridge]
-:if ([:len $members] > 0) do={
-  :set fallback [/interface bridge port get [:pick $members 0] interface]
+        return String.raw`:foreach id in=[/ip dhcp-server lease find where server="exitflow-lan" or server~"^exitflow-"] do={
+  :do { /ip dhcp-server lease remove $id } on-error={}
 }
-:while ([:len [/interface bridge port find where bridge=$bridge]] > 0) do={
-  :local id [:pick [/interface bridge port find where bridge=$bridge] 0]
-  /interface bridge port remove $id
-}
-:foreach id in=[/ip address find where interface=$bridge] do={
-  :local addr [/ip address get $id address]
-  :local note "$[/ip address get $id comment]"
-  :local port $fallback
-  :local mark "Exitflow modem "
-  :if ([:find $note $mark] = 0) do={
-    :local rest [:pick $note [:len $mark] [:len $note]]
-    :local sp [:find $rest " "]
-    :if ([:typeof $sp] != "nil") do={
-      :local named [:pick $rest ($sp + 1) [:len $rest]]
-      :if ([:len [/interface find where name=$named]] > 0) do={
-        :set port $named
-      }
-    }
-  }
-  :if ([:len [/interface find where name=$port]] = 0) do={
-    :set port $fallback
-  }
-  :if ([:len [/ip address find where address=$addr interface=$port]] > 0) do={
-    /ip address remove $id
-  } else={
-    /ip address set $id interface=$port
-    :log info ("exitflow-reset moved " . $addr . " to " . $port)
-  }
-}
-:foreach id in=[/ip dhcp-server find where name~"exitflow"] do={
+:foreach id in=[/ip dhcp-server find where name="exitflow-lan" or name~"^exitflow-"] do={
   :do { /ip dhcp-server remove $id } on-error={}
 }
-:foreach id in=[/ip pool find where name~"exitflow"] do={
+:foreach id in=[/ip pool find where name="exitflow-lan" or name~"^exitflow-"] do={
   :do { /ip pool remove $id } on-error={}
 }
-:foreach id in=[/ip dhcp-server network find where comment~"Exitflow"] do={
+:foreach id in=[/ip dhcp-server network find where comment="Exitflow DHCP LAN" or comment~"^Exitflow DHCP:"] do={
   :do { /ip dhcp-server network remove $id } on-error={}
 }
-:foreach id in=[/ip firewall nat find where comment~"Exitflow"] do={
-  :do { /ip firewall nat remove $id } on-error={}
-}
-:foreach id in=[/ip route find where comment~"Exitflow"] do={
-  :do { /ip route remove $id } on-error={}
-}
-:foreach id in=[/ip route find where comment="Internet via modem"] do={
-  :do { /ip route remove $id } on-error={}
-}
-:foreach id in=[/routing rule find where comment~"Exitflow"] do={
-  :do { /routing rule remove $id } on-error={}
-}
-:foreach id in=[/routing table find where name~"^dhcp-"] do={
-  :do { /routing table remove $id } on-error={}
-}
-:foreach id in=[/ip firewall address-list find where list="ef-modem-names"] do={
-  :do { /ip firewall address-list remove $id } on-error={}
-}
-:if ([:len [/ip address find where interface=$bridge]] = 0) do={
-  :do { /interface bridge remove [find where name=$bridge] } on-error={}
-}
-:log info "exitflow-reset restored addresses and cleared setup"
+:log info "exitflow-reset cleared only the DHCP section"
 `;
     }
 
@@ -5840,23 +5786,32 @@
         } catch { return false; }
     }
 
+    function protectsDashboard(row, host) {
+        return row.comment === 'CHR management access' || (host && ipOnly(row.address) === host);
+    }
+
     async function placeChrAddress(iface, wanted, comment) {
+        const host = dashboardHost();
         const rows = await apiList('/ip/address?.proplist=.id,address,interface,comment,dynamic,disabled');
-        for (const row of rows) {
-            if (!row['.id'] || isTrue(row.dynamic) || !sameCidrAddress(row, wanted)) continue;
-            if (row.interface === iface && row.comment === comment && !isTrue(row.disabled)) return row.address;
-            await deleteById('/ip/address', row['.id']);
+        const matches = rows.filter(row => row['.id'] && !isTrue(row.dynamic) && sameCidrAddress(row, wanted));
+        const session = matches.find(row => protectsDashboard(row, host));
+        if (session) return session.address;
+        const onTarget = matches.find(row => row.interface === iface);
+        if (onTarget) {
+            if (onTarget.comment !== comment || isTrue(onTarget.disabled)) {
+                await apiFetch('/ip/address/' + assertId(onTarget['.id']), 'PATCH', { comment, disabled: 'no' });
+            }
+            for (const row of matches) {
+                if (row !== onTarget) await deleteById('/ip/address', row['.id']);
+            }
+            return onTarget.address;
         }
-        try {
-            await apiFetch('/ip/address', 'PUT', { address: wanted, interface: iface, comment });
-        } catch (error) {
-            if (!/already have such address/i.test(error.message)) throw error;
-            const again = await apiList('/ip/address?.proplist=.id,address,interface,dynamic');
-            const found = again.find(row => row['.id'] && sameCidrAddress(row, wanted));
-            if (!found) throw new Error('آدرس ' + wanted + ' از قبل روی CHR هست و روی ' + iface + ' قرار نگرفت.');
-            await apiFetch('/ip/address/' + assertId(found['.id']), 'PATCH', { interface: iface, comment, disabled: 'no' });
-            return found.address || wanted;
+        if (matches[0]) {
+            await apiFetch('/ip/address/' + assertId(matches[0]['.id']), 'PATCH', { interface: iface, comment, disabled: 'no' });
+            for (const row of matches.slice(1)) await deleteById('/ip/address', row['.id']);
+            return matches[0].address || wanted;
         }
+        await apiFetch('/ip/address', 'PUT', { address: wanted, interface: iface, comment });
         return wanted;
     }
 

@@ -752,6 +752,7 @@
         }
         .relay-actions .relay-icon:hover { transform: translateY(-1px); }
         .relay-icon[data-icon="power"] { background: #3a3224; color: #ffe7c2; border-color: #6a5530; }
+        #chrDhcpServers .relay-icon[data-icon="power"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
         .relay-icon[data-icon="ping"] { background: #1d3532; color: #b7efe3; border-color: #2f6b62; }
         .relay-icon[data-icon="traffic"] { background: #1c3338; color: #c2e7f2; border-color: #2d5d68; }
         .relay-icon[data-icon="trace"] { background: #2e2642; color: #e0d4ff; border-color: #53407a; }
@@ -1536,6 +1537,7 @@
     let visibleClientCount = 0;
     const peerTests = new Map();
     const peerTrafficTests = new Map();
+    const interfacePings = new Map();
     let relayPingOrderDirty = false;
     let relayPingPaintPending = false;
     const LIVE_TEST_DISPLAY_MS = 60_000;
@@ -1976,6 +1978,7 @@
         selectedRelayNodes.clear();
         peerTrafficTests.clear();
         peerTests.clear();
+        interfacePings.clear();
         document.getElementById('clientsTabCount').textContent = '0';
         document.getElementById('wgTabCount').textContent = '0';
         renderRelayManagement();
@@ -3712,35 +3715,98 @@
         return 'mullvadDash.lastPing:' + getBaseUrl();
     }
 
+    function interfacePingStorageKey() {
+        return 'mullvadDash.ifacePing:' + getBaseUrl();
+    }
+
+    function readPingEntries(key) {
+        try {
+            const entries = JSON.parse(localStorage.getItem(key) || '[]');
+            return Array.isArray(entries) ? entries : [];
+        } catch {
+            return [];
+        }
+    }
+
+    function finishedPing(result) {
+        return result && ['ok', 'fail', 'error'].includes(result.state) && Number.isFinite(result.checkedAt)
+            ? { state: result.state, endpoint: Boolean(result.endpoint), checkedAt: result.checkedAt, avg: result.avg || '', text: result.text || '' }
+            : null;
+    }
+
     function restorePeerPings() {
         peerTests.clear();
         try {
-            const entries = JSON.parse(localStorage.getItem(peerPingStorageKey()) || '[]');
-            if (!Array.isArray(entries)) return;
-            for (const [name, result] of entries) {
-                if (typeof name === 'string' && ['ok', 'fail'].includes(result?.state)
-                    && Number.isFinite(result.checkedAt)) peerTests.set(name, result);
+            for (const [name, result] of readPingEntries(peerPingStorageKey())) {
+                const saved = finishedPing(result);
+                if (typeof name === 'string' && saved && saved.state !== 'error') peerTests.set(name, saved);
             }
         } catch {
             // The dashboard can still report pings when browser storage is unavailable.
         }
     }
 
+    function restoreInterfacePings() {
+        interfacePings.clear();
+        const keep = new Map();
+        for (const [name, result] of readPingEntries(interfacePingStorageKey())) {
+            const saved = finishedPing(result);
+            if (typeof name === 'string' && saved && !saved.endpoint) keep.set(name, saved);
+        }
+        // Older builds stored interface pings in the shared relay list.
+        for (const [name, result] of readPingEntries(peerPingStorageKey())) {
+            const saved = finishedPing(result);
+            if (typeof name === 'string' && saved && !saved.endpoint && !keep.has(name)) keep.set(name, saved);
+        }
+        for (const [name, saved] of keep) interfacePings.set(name, saved);
+        rememberInterfacePings();
+    }
+
     function rememberPeerPing(name, result) {
         try {
             const key = peerPingStorageKey();
-            const entries = JSON.parse(localStorage.getItem(key) || '[]');
-            const saved = new Map(Array.isArray(entries) ? entries : []);
-            if (result) {
-                const { state, endpoint, checkedAt, avg, text } = result;
-                saved.set(name, { state, endpoint, checkedAt, avg, text });
-            } else {
-                saved.delete(name);
-            }
+            const saved = new Map(readPingEntries(key));
+            const finished = result ? finishedPing(result) : null;
+            if (finished && finished.state !== 'error') saved.set(name, finished);
+            else saved.delete(name);
             localStorage.setItem(key, JSON.stringify([...saved]));
         } catch {
             // The current session retains its in-memory ping result.
         }
+    }
+
+    function rememberInterfacePings() {
+        try {
+            const entries = [...interfacePings].filter(([, result]) => finishedPing(result) && !result.endpoint);
+            localStorage.setItem(interfacePingStorageKey(), JSON.stringify(entries.map(([name, result]) => [name, finishedPing(result)])));
+        } catch {
+            // The current session retains its in-memory ping result.
+        }
+    }
+
+    function rememberInterfacePing(name, result) {
+        const finished = finishedPing(result);
+        if (finished && !finished.endpoint) interfacePings.set(name, finished);
+        else interfacePings.delete(name);
+        rememberInterfacePings();
+    }
+
+    function forgetInterfacePing(name) {
+        interfacePings.delete(name);
+        rememberInterfacePings();
+    }
+
+    function moveInterfacePing(from, to) {
+        if (!from || !to || from === to) return;
+        const saved = finishedPing(interfacePings.get(from) || peerTests.get(from));
+        forgetInterfacePing(from);
+        forgetPeerPing(from);
+        if (!saved) return;
+        const moved = { ...saved, endpoint: false };
+        interfacePings.set(to, moved);
+        peerTests.set(to, moved);
+        rememberInterfacePings();
+        rememberPeerPing(to, moved);
     }
 
     function forgetPeerPing(name) {
@@ -3794,7 +3860,12 @@
             peerTests.set(name, { state: 'error', endpoint, previousAvg, checkedAt: Date.now(), text: 'اجرای تست: ' + err.message });
         }
         const test = peerTests.get(name);
-        if (test.state === 'ok' || test.state === 'fail') rememberPeerPing(name, test);
+        if (!endpoint) {
+            rememberInterfacePing(name, test);
+            rememberPeerPing(name, test.state === 'error' ? null : test);
+        } else if (test.state === 'ok' || test.state === 'fail') {
+            rememberPeerPing(name, test);
+        }
         if (!quiet) showRelayToast('تست پینگ · ' + name, test.text, test.state !== 'ok');
         paintPeerTest(name);
     }
@@ -4425,7 +4496,15 @@
         }
         const footer = document.createElement('footer');
         footer.className = 'relay-actions';
-        footer.append(relayIcon('تنظیم DHCP', 'edit', '', () => openModemDhcpModal(modem, modems, state)));
+        const enabled = Boolean(server) && !disabled && !invalid;
+        const power = relayIcon(enabled ? 'غیرفعال کردن DHCP' : 'فعال کردن DHCP', 'power', '',
+            () => void runChrDhcpAction(current => setModemDhcpEnabled(current, modem, !enabled)), !server);
+        power.setAttribute('aria-pressed', String(enabled));
+        if (!server) power.title = 'اول DHCP این مودم را ذخیره کنید';
+        const edit = relayIcon('تنظیم DHCP', 'edit', '', () => openModemDhcpModal(modem, modems, state));
+        const remove = relayIcon('حذف مودم', 'remove', '',
+            () => void runChrDhcpAction(current => deleteModemSetup(current, modem)));
+        footer.append(power, edit, remove);
         card.append(header, meta, metrics, footer);
         return card;
     }
@@ -4755,6 +4834,83 @@
         save.onclick = () => form.requestSubmit();
         document.getElementById('modemDhcpModal').hidden = false;
         count.focus();
+    }
+
+    async function setModemDhcpEnabled(state, modem, enable) {
+        const current = discoverModems(state).find(item => item.gateway === modem.gateway && item.iface === modem.iface);
+        if (!current) throw new Error('این مودم دیگر در فهرست نیست.');
+        const server = serverForModem(state, current);
+        if (!server?.['.id']) throw new Error('اول DHCP این مودم را ذخیره کنید.');
+        await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', { disabled: enable ? 'no' : 'yes' });
+        const label = modemDisplayName(current);
+        return enable ? 'DHCP «' + label + '» روشن شد.' : 'DHCP «' + label + '» خاموش شد.';
+    }
+
+    async function deleteModemSetup(state, modem) {
+        const current = discoverModems(state).find(item => item.gateway === modem.gateway && item.iface === modem.iface) || modem;
+        const label = modemDisplayName(current);
+        if (!await confirmPanel(
+            'مودم «' + label + '» حذف شود؟ DHCP، اجاره‌ها، آدرس CHR و مسیر پیش‌فرض همین مودم برداشته می‌شود.',
+            { title: 'حذف مودم', acceptLabel: 'حذف مودم', destructive: true }
+        )) return 'حذف لغو شد.';
+        const server = serverForModem(state, current);
+        if (server?.['.id']) await deleteById('/ip/dhcp-server', server['.id']);
+        for (const lease of state.leases) {
+            const active = ipOnly(lease['active-address']);
+            const address = isIpv4(active) && active !== '0.0.0.0' ? active : ipOnly(lease.address);
+            const owner = lease['active-server'] || lease.server;
+            if (!lease['.id']) continue;
+            if ((server && owner === server.name) || (isIpv4(address) && current.cidr?.contains(address))) {
+                await deleteById('/ip/dhcp-server/lease', lease['.id']);
+            }
+        }
+        const poolNames = new Set([modemServerName(current.gateway)]);
+        if (server?.['address-pool']) poolNames.add(server['address-pool']);
+        for (const pool of state.pools) {
+            if (!pool['.id'] || !poolNames.has(pool.name)) continue;
+            const shared = state.servers.some(row => row !== server && row['address-pool'] === pool.name);
+            if (!shared) await deleteById('/ip/pool', pool['.id']);
+        }
+        for (const network of state.networks) {
+            if (network['.id'] && network.address === current.subnet) await deleteById('/ip/dhcp-server/network', network['.id']);
+        }
+        for (const rule of state.nat) {
+            const comment = String(rule.comment || '');
+            if (!rule['.id'] || !comment.startsWith('Exitflow DHCP Internet')) continue;
+            if (rule['src-address'] === current.subnet || comment === 'Exitflow DHCP Internet: ' + current.subnet) {
+                await deleteById('/ip/firewall/nat', rule['.id']);
+            }
+        }
+        for (const rule of await apiList('/routing/rule?.proplist=.id,comment,src-address')) {
+            const comment = String(rule.comment || '');
+            if (!rule['.id'] || !comment.startsWith('Exitflow DHCP Internet')) continue;
+            if (rule['src-address'] === current.subnet || comment.endsWith(current.subnet)) await deleteById('/routing/rule', rule['.id']);
+        }
+        for (const route of state.routes) {
+            if (!route['.id'] || isTrue(route.dynamic)) continue;
+            const comment = String(route.comment || '');
+            const gateway = routeGatewayIp(route);
+            const parsed = parseRouteGateway(route);
+            const sameGateway = gateway === current.gateway && (!parsed?.iface || parsed.iface === current.iface);
+            const managed = comment === 'Exitflow DHCP Internet: ' + current.gateway
+                || comment === 'Exitflow iface modem: ' + current.gateway
+                || comment === 'Internet via modem';
+            if (sameGateway && (managed || isMainDefault(route))) await deleteById('/ip/route', route['.id']);
+        }
+        const management = new URL(getBaseUrl()).hostname;
+        for (const row of state.allAddresses) {
+            if (!row['.id'] || row.interface !== current.iface || row.comment === 'CHR management access') continue;
+            if (ipOnly(row.address) === management) continue;
+            try {
+                if (chrCidr(row.address).subnet === current.subnet) await deleteById('/ip/address', row['.id']);
+            } catch { /* address is not a prefixed IPv4 */ }
+        }
+        const savedName = modemNameRows.get(modemNameKey(current));
+        if (savedName?.id) {
+            await deleteById('/ip/firewall/address-list', savedName.id);
+            modemNameRows.delete(modemNameKey(current));
+        }
+        return 'مودم «' + label + '» حذف شد.';
     }
 
     async function retireServer(server, state, keepSubnets) {
@@ -5227,7 +5383,6 @@
             if (server.interface !== currentModem.iface) continue;
             await retireServer(server, state, [currentModem.cidr]);
         }
-        await removeOutsideModemSubnets(state, discoverModems(state));
         const name = keeper?.name || modemServerName(currentModem.gateway);
         const poolName = (() => {
             const current = serverPool(state, keeper);
@@ -5970,6 +6125,7 @@
             resetSpeedWindow();
             monitoring = true;
             restorePeerPings();
+            restoreInterfacePings();
 
             const info = Array.isArray(resource) ? (resource[0] || {}) : (resource || {});
             const version = info.version ? ('RouterOS ' + info.version) : 'RouterOS';
@@ -7199,7 +7355,7 @@
                         || old.peer['public-key'] !== item.peer['public-key']);
                 if (relayChanged && item.name.startsWith('mv-wg-')) notifyRelayChange(item.name, item.peer);
                 if (!sameNode || relayChanged) peerTrafficTests.delete(old.name);
-                if (!sameNode || relayChanged) forgetPeerPing(old.name);
+                if ((!sameNode || relayChanged) && !isExitIfaceName(old.name)) forgetPeerPing(old.name);
             }
         }
         installedRelays = next;
@@ -9160,12 +9316,24 @@
         updateInterfaceCardStats();
     }
 
+    function interfacePingRecord(name) {
+        const live = peerTests.get(name);
+        const saved = interfacePings.get(name);
+        if (live?.state === 'running') {
+            const previous = saved?.state && saved.state !== 'running' ? saved : null;
+            return previous ? { ...live, previous } : live;
+        }
+        if (live && saved && Number(saved.checkedAt) > Number(live.checkedAt)) return saved;
+        return live || saved || null;
+    }
+
     function interfacePingText(test) {
-        if (test?.state === 'running') return 'در حال پینگ…';
-        if (test?.state === 'fail') return 'بی‌پاسخ';
-        if (test?.state === 'error') return 'خطای تست';
-        if (test?.state === 'ok') return test.avg || 'پاسخ دریافت شد';
-        return '—';
+        const shown = test?.state === 'running' ? test.previous : test;
+        if (!shown) return test?.state === 'running' ? 'در حال پینگ…' : '—';
+        if (shown.state === 'fail') return 'بی‌پاسخ';
+        if (shown.state === 'error') return 'خطای تست';
+        if (shown.state === 'ok') return shown.avg || 'پاسخ دریافت شد';
+        return test?.state === 'running' ? 'در حال پینگ…' : '—';
     }
 
     function updateInterfaceCardStats() {
@@ -9178,7 +9346,7 @@
         for (const card of cards) {
             const name = card.dataset.uplinkInterface;
             const model = models.get(name);
-            const ping = peerTests.get(name);
+            const ping = interfacePingRecord(name);
             const traffic = peerTrafficTests.get(name);
             const stats = model?.stats;
             const values = {
@@ -9193,8 +9361,14 @@
                 setText(field, values[field.dataset.uplinkMetric]);
                 if (field.dataset.uplinkMetric === 'test') field.hidden = !values.test;
             }
-            const checked = ping?.checkedAt ? new Date(ping.checkedAt).toLocaleString('fa-IR') : '';
-            card.querySelector('[data-uplink-metric="ping"]').title = [ping?.text, checked].filter(Boolean).join(' · ');
+            const shown = ping?.state === 'running' ? ping.previous || ping : ping;
+            const checked = shown?.checkedAt && shown.state !== 'running'
+                ? new Date(shown.checkedAt).toLocaleString('fa-IR') : '';
+            card.querySelector('[data-uplink-metric="ping"]').title = [
+                shown?.state === 'running' ? '' : shown?.text,
+                checked,
+                ping?.state === 'running' ? 'پینگ تازه در حال اجراست' : ''
+            ].filter(Boolean).join(' · ');
             for (const button of card.querySelectorAll('[data-icon="ping"], [data-icon="traffic"]')) {
                 button.disabled = card.dataset.disabled === 'true' || testing
                     || ping?.state === 'running' || Boolean(traffic?.running);
@@ -10014,6 +10188,7 @@
             await deleteById(wireguardPath, iface['.id']);
             for (const route of dependentRoutes) await deleteById(uplinkRoutePath, route['.id']);
             forgetPeerPing(iface.name);
+            forgetInterfacePing(iface.name);
             peerTrafficTests.delete(iface.name);
             for (const peer of peers.filter(row => row.interface === iface.name)) await deleteById(wireguardPeersPath, peer['.id']);
             for (const address of addresses) await deleteById(address.path, address['.id']);
@@ -10157,7 +10332,7 @@
             const config = fromFile ? parseExitConfig(await file.text()) : readManualInterfaceConfig();
             const target = interfaceEditTarget;
             await applyExitConfig(config, name, target);
-            forgetPeerPing(target.name);
+            if (name !== target.name) moveInterfacePing(target.name, name);
             peerTrafficTests.delete(target.name);
             interfaceEditor.close();
             await loadInterfacePanel();

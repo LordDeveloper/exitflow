@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 
@@ -17,7 +18,10 @@ def main():
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise SystemExit("Expected a release version such as 1.1.0")
     os.chdir(ROOT)
-    icon_flags = [f"--icon={ROOT / 'assets' / 'exitflow.ico'}"] if sys.platform == "win32" else []
+    windows = sys.platform == "win32"
+    entry = "windows_backend.py" if windows else "desktop.py"
+    output = "exitflow-backend" if windows else "Exitflow"
+    mode = "--console" if windows else "--windowed"
     with tempfile.TemporaryDirectory() as directory:
         version_file = Path(directory) / "desktop-version.txt"
         version_file.write_text(version, encoding="utf-8")
@@ -30,9 +34,19 @@ def main():
         }
         flags = ["--add-data=" + str(ROOT / source) + ":" + target for source, target in data.items()]
         PyInstaller.__main__.run([
-            "--noconfirm", "--clean", "--onedir", "--windowed", "--name=Exitflow",
-            "--specpath=build", *icon_flags, *flags, str(ROOT / "desktop.py"),
+            "--noconfirm", "--clean", "--onedir", mode, f"--name={output}",
+            "--specpath=build", *flags, str(ROOT / entry),
         ])
+    if not windows:
+        qt = ROOT / "dist" / output / "_internal" / "PySide6" / "Qt"
+        # The dashboard uses Qt Widgets, with HTML for the UI and Persian strings built in.
+        shutil.rmtree(qt / "qml", ignore_errors=True)
+        for locale in (qt / "translations" / "qtwebengine_locales").glob("*.pak"):
+            if locale.stem not in {"en-US", "fa"}:
+                locale.unlink()
+        for translation in (qt / "translations").glob("*.qm"):
+            if translation.stem.rsplit("_", 1)[-1] not in {"en", "fa"}:
+                translation.unlink()
 
 
 if __name__ == "__main__":

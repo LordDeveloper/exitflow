@@ -6,7 +6,7 @@ Exitflow is a desktop dashboard for RouterOS and Mullvad.
 
 Download the package for your system from [GitHub Releases](https://github.com/LordDeveloper/exitflow/releases).
 
-- **Windows x64:** run `Exitflow-Windows-x64-Setup.exe`. Launch Exitflow from the Start menu.
+- **Windows x64:** run `Exitflow-Windows-x64-Setup.exe`. Launch Exitflow from the Start menu. Setup installs Microsoft Edge WebView2 when needed, which requires an internet connection.
 - **Debian/Ubuntu x86-64:** install `exitflow-linux-amd64.deb` with your package manager or run `sudo apt install ./exitflow-linux-amd64.deb`. Launch Exitflow from the applications menu.
 
 Exitflow opens the dashboard in its own window and starts its internal service automatically. Use **برنامه → بررسی به‌روزرسانی…** to check GitHub for a newer installer. Close Exitflow before installing the update. Installed versions keep their data in a per-user folder, separate from the installed executable.
@@ -15,6 +15,6 @@ To move from the Python/browser dashboard to the desktop app, export settings us
 
 ## Run from source or release a build
 
-Run `python server.py` to use the browser dashboard as before. To run the desktop app from source, install `requirements-desktop.txt` in a virtual environment and run `python desktop.py`.
+Run `python server.py` to use the browser dashboard as before. On Linux, install `requirements-desktop.txt` in a virtual environment and run `python desktop.py` to launch the desktop app from source. The Windows desktop host is built with .NET 8 and runs the packaged Python service. Existing Windows upgrades preserve the SQLite database. WebView2 has its own browser profile, so sign in again after upgrading from the Qt-based version.
 
 Push a version tag such as `v1.1.0` to build and smoke-test both desktop installers on GitHub Actions. The release also includes the existing mullvad-ping binaries.

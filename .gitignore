@@ -16,3 +16,7 @@ release.py
 /*.exe
 
 /release-assets/
+
+/packaging/MicrosoftEdgeWebview2Setup.exe
+/packaging/windows/bin/
+/packaging/windows/obj/

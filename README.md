@@ -9,7 +9,7 @@ Download the package for your system from [GitHub Releases](https://github.com/L
 - **Windows x64:** run `Exitflow-Windows-x64-Setup.exe`. Launch Exitflow from the Start menu. Setup installs Microsoft Edge WebView2 when needed, which requires an internet connection.
 - **Debian/Ubuntu x86-64:** install `exitflow-linux-amd64.deb` with your package manager or run `sudo apt install ./exitflow-linux-amd64.deb`. Launch Exitflow from the applications menu.
 
-Exitflow opens the dashboard in its own window and starts its internal service automatically. Use **برنامه → بررسی به‌روزرسانی…** to check GitHub for a newer installer. Close Exitflow before installing the update. Installed versions keep their data in a per-user folder, separate from the installed executable.
+Exitflow opens the dashboard in its own window and starts its internal service automatically. Use **برنامه → بررسی به‌روزرسانی…** to check GitHub for updates. Compatible releases download only the changed dashboard files and reload the window. Releases that change the desktop application or service still use the full installer. Close Exitflow before installing the update. Installed versions keep their data in a per-user folder, separate from the installed executable.
 
 To move from the Python/browser dashboard to the desktop app, export settings using **پشتیبان‌گیری** in the old dashboard, then restore the archive in the desktop app. Re-enter your router password after importing.
 

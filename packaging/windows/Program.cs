@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Net.Http;
-using System.Reflection;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
@@ -9,8 +9,6 @@ using Microsoft.Web.WebView2.WinForms;
 internal static class Program
 {
     internal const string Origin = "http://127.0.0.1:17842";
-    internal const string Repo = "LordDeveloper/exitflow";
-    internal const string Installer = "Exitflow-Windows-x64-Setup.exe";
 
     [STAThread]
     private static int Main(string[] args)
@@ -75,7 +73,7 @@ internal static class Program
 
 internal sealed class Dashboard : Form
 {
-    private static readonly HttpClient Updates = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private static readonly HttpClient Updates = new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(120) };
     private readonly WebView2 view = new() { Dock = DockStyle.Fill };
     private readonly ToolStripMenuItem update = new("بررسی به‌روزرسانی…");
     internal int Result { get; private set; }
@@ -93,7 +91,7 @@ internal sealed class Dashboard : Form
         MainMenuStrip = menu;
         Controls.Add(view);
         Controls.Add(menu);
-        update.Click += CheckUpdates;
+        update.Click += (_, _) => CheckUpdates(token);
         Result = smoke ? 1 : 0;
         Shown += async (_, _) =>
         {
@@ -156,32 +154,56 @@ internal sealed class Dashboard : Form
                address.GetLeftPart(UriPartial.Authority) == Program.Origin;
     }
 
-    private async void CheckUpdates(object? sender, EventArgs args)
+    private async Task<JsonDocument> UpdateRequest(string token, string action, string? version = null)
+    {
+        using var request = new HttpRequestMessage(version is null ? HttpMethod.Get : HttpMethod.Post,
+            $"{Program.Origin}/dashboard/desktop-update/{action}");
+        request.Headers.Add("X-Exitflow-Desktop", token);
+        if (version is not null)
+        {
+            request.Headers.Add("Origin", Program.Origin);
+            request.Content = JsonContent.Create(new { version });
+        }
+        using var response = await Updates.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+    }
+
+    private async void CheckUpdates(string token)
     {
         update.Enabled = false;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Program.Repo}/releases/latest");
-            request.Headers.UserAgent.ParseAdd("Exitflow");
-            using var response = await Updates.SendAsync(request);
-            response.EnsureSuccessStatusCode();
-            using var release = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            var tag = release.RootElement.GetProperty("tag_name").GetString() ?? "";
-            var current = Assembly.GetExecutingAssembly().GetName().Version ?? new Version();
-            if (!Version.TryParse(tag.TrimStart('v'), out var candidate) || candidate.Revision >= 0 || candidate.Build < 0)
-                throw new FormatException();
-            if (candidate <= new Version(current.Major, current.Minor, current.Build))
-                MessageBox.Show(this, "نسخهٔ نصب‌شده به‌روز است.", "Exitflow");
-            else if (!release.RootElement.GetProperty("assets").EnumerateArray().Any(asset => asset.GetProperty("name").GetString() == Program.Installer))
-                MessageBox.Show(this, "بستهٔ نصب نسخهٔ جدید هنوز منتشر نشده است.", "Exitflow");
-            else if (MessageBox.Show(this, $"نسخهٔ {tag} آماده است. دانلود نصب‌کننده؟", "Exitflow",
-                         MessageBoxButtons.YesNo) == DialogResult.Yes)
-                Process.Start(new ProcessStartInfo($"https://github.com/{Program.Repo}/releases/download/v{candidate.ToString(3)}/{Program.Installer}")
-                { UseShellExecute = true });
+            using var result = await UpdateRequest(token, "check");
+            var item = result.RootElement;
+            var version = item.GetProperty("version").GetString()!;
+            switch (item.GetProperty("mode").GetString())
+            {
+                case "current":
+                    MessageBox.Show(this, $"نسخهٔ نصب‌شده به‌روز است ({version}).", "Exitflow");
+                    break;
+                case "unavailable":
+                    MessageBox.Show(this, "بستهٔ نصب نسخهٔ جدید هنوز منتشر نشده است.", "Exitflow");
+                    break;
+                case "incremental":
+                    var size = item.GetProperty("bytes").GetInt64() / 1024.0;
+                    if (MessageBox.Show(this, $"نسخهٔ {version} آماده است. حدود {size:N0} کیلوبایت از فایل‌های تغییرکرده دانلود شود؟",
+                        "Exitflow", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    {
+                        using var applied = await UpdateRequest(token, "apply", version);
+                        view.Reload();
+                    }
+                    break;
+                case "installer":
+                    if (MessageBox.Show(this, $"نسخهٔ {version} به نصب‌کنندهٔ جدید نیاز دارد. لینک دانلود باز شود؟",
+                        "Exitflow", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                        Process.Start(new ProcessStartInfo(item.GetProperty("url").GetString()!) { UseShellExecute = true });
+                    break;
+            }
         }
         catch (Exception)
         {
-            MessageBox.Show(this, "بررسی به‌روزرسانی ممکن نبود. اتصال به GitHub را بررسی کنید.", "Exitflow");
+            MessageBox.Show(this, "به‌روزرسانی انجام نشد. اتصال به GitHub را بررسی کنید و دوباره تلاش کنید.", "Exitflow");
         }
         finally { update.Enabled = true; }
     }

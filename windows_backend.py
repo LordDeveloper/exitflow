@@ -6,6 +6,7 @@ from threading import Thread
 
 import server
 from src import storage
+from src.desktop_update import DesktopUpdate
 
 
 def main():
@@ -18,6 +19,7 @@ def main():
     storage.initialize_database()
     with server.ThreadingHTTPServer(("127.0.0.1", 17842), server.ProxyHandler) as httpd:
         httpd.desktop_token = token
+        httpd.desktop_updater = DesktopUpdate(server.ASSET_ROOT, data, "Exitflow-Windows-x64-Setup.exe")
         worker = Thread(target=httpd.serve_forever)
         worker.start()
         try:

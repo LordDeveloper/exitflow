@@ -1,13 +1,17 @@
 """Bundle the desktop application on the target operating system."""
 
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
 import PyInstaller.__main__
+
+from update_manifest import build_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,8 +29,14 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         version_file = Path(directory) / "desktop-version.txt"
         version_file.write_text(version, encoding="utf-8")
+        manifest = Path(directory) / "exitflow-update.json"
+        metadata = build_manifest(version)
+        manifest.write_text(json.dumps(metadata), encoding="utf-8")
+        canonical_html = Path(directory) / "index.html"
+        canonical_html.write_bytes(subprocess.check_output(["git", "show", f"{metadata['commit']}:index.html"]))
         data = {
-            "index.html": ".",
+            str(manifest): ".",
+            str(canonical_html): ".",
             "fonts": "fonts",
             "assets": "assets",
             "storage/relays.json": "storage",

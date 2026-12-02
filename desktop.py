@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import re
 import secrets
 import sys
 import tempfile
@@ -8,7 +7,7 @@ from threading import Thread
 
 from PySide6.QtCore import QLockFile, QStandardPaths, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 from PySide6.QtWebEngineCore import (
     QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
 )
@@ -19,18 +18,13 @@ from shiboken6 import delete
 
 import server
 from src import storage
+from src.desktop_update import DesktopUpdate
 
 
 PORT = 17842
 ORIGIN = f"http://127.0.0.1:{PORT}"
 ROOT = Path(__file__).resolve().parent
-REPOSITORY = "LordDeveloper/exitflow"
-INSTALLER = "Exitflow-Windows-x64-Setup.exe" if sys.platform == "win32" else "exitflow-linux-amd64.deb"
-
-
-def version_tuple(tag):
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", tag, re.ASCII)
-    return tuple(map(int, match.groups())) if match else None
+INSTALLER = "exitflow-linux-amd64.deb"
 
 
 def app_version():
@@ -80,6 +74,8 @@ class ExitflowWindow(QMainWindow):
         self.setCentralWidget(self.view)
 
         self.network = QNetworkAccessManager(self)
+        self.network.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
+        self.token = token
         menu = self.menuBar().addMenu("برنامه")
         self.update_action = menu.addAction("بررسی به‌روزرسانی…", self.check_update)
         menu.addAction("خروج", self.close)
@@ -117,44 +113,51 @@ class ExitflowWindow(QMainWindow):
         else:
             download.cancel()
 
-    def check_update(self):
-        self.update_action.setEnabled(False)
-        request = QNetworkRequest(QUrl(f"https://api.github.com/repos/{REPOSITORY}/releases/latest"))
-        request.setTransferTimeout(15000)
-        request.setRawHeader(b"Accept", b"application/vnd.github+json")
-        request.setRawHeader(b"User-Agent", b"Exitflow")
-        reply = self.network.get(request)
-        reply.finished.connect(lambda: self.show_update(reply))
+    def update_request(self, action, callback, body=None):
+        request = QNetworkRequest(QUrl(f"{ORIGIN}/dashboard/desktop-update/{action}"))
+        request.setTransferTimeout(120000)
+        request.setRawHeader(b"X-Exitflow-Desktop", self.token)
+        if body is None:
+            reply = self.network.get(request)
+        else:
+            request.setRawHeader(b"Origin", ORIGIN.encode())
+            request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+            reply = self.network.post(request, json.dumps(body).encode())
 
-    def show_update(self, reply):
-        self.update_action.setEnabled(True)
-        try:
-            if reply.error() != QNetworkReply.NetworkError.NoError:
-                raise ValueError
-            release = json.loads(bytes(reply.readAll()))
-            tag = release["tag_name"]
-            candidate = version_tuple(tag)
-            current = version_tuple(app_version())
-            if candidate is None or current is None:
-                raise ValueError
-            if candidate <= current:
-                QMessageBox.information(self, "Exitflow", f"نسخهٔ نصب‌شده به‌روز است ({app_version()}).")
-                return
-            if not any(asset.get("name") == INSTALLER for asset in release.get("assets", [])):
-                QMessageBox.information(self, "Exitflow", f"بستهٔ نصب نسخهٔ {tag} هنوز در GitHub منتشر نشده است.")
-                return
-            answer = QMessageBox.question(
-                self, "به‌روزرسانی Exitflow",
-                f"نسخهٔ {tag} آماده است. صفحهٔ دانلود بستهٔ نصب در مرورگر باز شود؟ پس از دانلود، Exitflow را ببندید و بسته را نصب کنید.",
-            )
+        def finish():
+            self.update_action.setEnabled(True)
+            try:
+                if reply.error() != QNetworkReply.NetworkError.NoError:
+                    raise ValueError
+                callback(json.loads(bytes(reply.readAll())))
+            except (ValueError, KeyError, TypeError):
+                QMessageBox.warning(self, "Exitflow", "به‌روزرسانی انجام نشد. اتصال به GitHub را بررسی کنید و دوباره تلاش کنید.")
+            finally:
+                reply.deleteLater()
+
+        self.update_action.setEnabled(False)
+        reply.finished.connect(finish)
+
+    def check_update(self):
+        self.update_request("check", self.show_update)
+
+    def show_update(self, update):
+        mode, version = update["mode"], update["version"]
+        if mode == "current":
+            QMessageBox.information(self, "Exitflow", f"نسخهٔ نصب‌شده به‌روز است ({version}).")
+        elif mode == "unavailable":
+            QMessageBox.information(self, "Exitflow", f"بستهٔ نصب نسخهٔ {version} هنوز در GitHub منتشر نشده است.")
+        elif mode == "incremental":
+            size = update["bytes"]
+            answer = QMessageBox.question(self, "به‌روزرسانی Exitflow",
+                f"نسخهٔ {version} آماده است. حدود {size / 1024:,.0f} کیلوبایت از فایل‌های تغییرکرده دانلود شود؟")
             if answer == QMessageBox.StandardButton.Yes:
-                url = QUrl(f"https://github.com/{REPOSITORY}/releases/download/{tag}/{INSTALLER}")
-                if not QDesktopServices.openUrl(url):
-                    QMessageBox.warning(self, "Exitflow", "باز کردن لینک دانلود در مرورگر ممکن نبود.")
-        except (ValueError, KeyError, TypeError, AttributeError):
-            QMessageBox.warning(self, "Exitflow", "بررسی به‌روزرسانی ممکن نبود. اتصال به GitHub را بررسی کنید.")
-        finally:
-            reply.deleteLater()
+                self.update_request("apply", lambda _: self.view.reload(), {"version": version})
+        elif mode == "installer":
+            answer = QMessageBox.question(self, "به‌روزرسانی Exitflow",
+                f"نسخهٔ {version} به نصب‌کنندهٔ جدید نیاز دارد. لینک دانلود باز شود؟")
+            if answer == QMessageBox.StandardButton.Yes:
+                QDesktopServices.openUrl(QUrl(update["url"]))
 
 
 def run(app, data, smoke_test):
@@ -169,6 +172,7 @@ def run(app, data, smoke_test):
         token = secrets.token_hex(32).encode("ascii")
         httpd = server.ThreadingHTTPServer(("127.0.0.1", PORT), server.ProxyHandler)
         httpd.desktop_token = token
+        httpd.desktop_updater = DesktopUpdate(ROOT, data, INSTALLER)
     except Exception as error:
         if smoke_test:
             raise

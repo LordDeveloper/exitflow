@@ -64,9 +64,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
         self.end_headers()
 
+    def asset_path(self, name):
+        updater = getattr(self.server, "desktop_updater", None)
+        return updater.asset(name) if updater else os.path.join(ASSET_ROOT, name)
+
     def do_GET(self):
         if self.path == "/" or self.path == "/index.html":
-            candidates = (os.path.join(ASSET_ROOT, name) for name in HTML_CANDIDATES)
+            candidates = (self.asset_path(name) for name in HTML_CANDIDATES)
             html_file = next((path for path in candidates if os.path.isfile(path)), None)
             if not html_file:
                 self.send_response(404)
@@ -106,8 +110,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         self.serve_asset("fonts", name, "font/woff2")
 
     def serve_asset(self, directory, name, content_type):
-        root = os.path.dirname(os.path.abspath(__file__))
-        full = os.path.join(root, directory, name)
+        full = self.asset_path(f"{directory}/{name}")
         if not os.path.isfile(full):
             self.send_error(404)
             return
@@ -115,7 +118,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             data = handle.read()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "public, max-age=604800")
+        cache = "no-store" if getattr(self.server, "desktop_updater", None) else "public, max-age=604800"
+        self.send_header("Cache-Control", cache)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -147,7 +151,18 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("Expected a JSON object")
-            data = storage.dispatch(self.path, method, payload)
+            if self.path.startswith("/dashboard/desktop-update/"):
+                updater = getattr(self.server, "desktop_updater", None)
+                if updater is None:
+                    raise LookupError
+                if method == "GET" and self.path == "/dashboard/desktop-update/check":
+                    data = updater.check()
+                elif method == "POST" and self.path == "/dashboard/desktop-update/apply":
+                    data = updater.apply(payload.get("version"))
+                else:
+                    raise LookupError
+            else:
+                data = storage.dispatch(self.path, method, payload)
             status = 200
         except LookupError:
             self.send_error(404)

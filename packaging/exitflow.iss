@@ -11,6 +11,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\release-assets
 OutputBaseFilename=Exitflow-Windows-x64-Setup
+SetupIconFile=..\assets\exitflow.ico
 UninstallDisplayIcon={app}\Exitflow.exe
 Compression=lzma2/fast
 SolidCompression=yes

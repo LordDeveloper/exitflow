@@ -7,6 +7,7 @@ trap 'rm -rf "$stage"' EXIT
 
 install -d "$stage/DEBIAN" "$stage/opt/exitflow" "$stage/usr/bin" "$stage/usr/share/applications" release-assets
 cp -a dist/Exitflow/. "$stage/opt/exitflow/"
+install -Dm644 assets/exitflow.png "$stage/usr/share/icons/hicolor/256x256/apps/exitflow.png"
 ln -s /opt/exitflow/Exitflow "$stage/usr/bin/exitflow"
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: exitflow
@@ -24,6 +25,7 @@ Type=Application
 Name=Exitflow
 Comment=Manage RouterOS and Mullvad
 Exec=/usr/bin/exitflow
+Icon=exitflow
 Terminal=false
 Categories=Network;
 DESKTOP

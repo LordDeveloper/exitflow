@@ -7,7 +7,7 @@ import tempfile
 from threading import Thread
 
 from PySide6.QtCore import QLockFile, QStandardPaths, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWebEngineCore import (
     QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
@@ -196,6 +196,10 @@ def main():
     app = QApplication([sys.argv[0]])
     app.setApplicationName("Exitflow")
     app.setApplicationVersion(app_version())
+    icon = QIcon(str(ROOT / "assets" / "exitflow.png"))
+    app.setWindowIcon(icon)
+    if smoke_test and icon.pixmap(32, 32).isNull():
+        return 1
     if smoke_test:
         with tempfile.TemporaryDirectory(prefix="exitflow-smoke-") as directory:
             return run(app, Path(directory), True)

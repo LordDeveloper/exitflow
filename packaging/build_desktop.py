@@ -17,6 +17,7 @@ def main():
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise SystemExit("Expected a release version such as 1.1.0")
     os.chdir(ROOT)
+    icon_flags = [f"--icon={ROOT / 'assets' / 'exitflow.ico'}"] if sys.platform == "win32" else []
     with tempfile.TemporaryDirectory() as directory:
         version_file = Path(directory) / "desktop-version.txt"
         version_file.write_text(version, encoding="utf-8")
@@ -30,7 +31,7 @@ def main():
         flags = ["--add-data=" + str(ROOT / source) + ":" + target for source, target in data.items()]
         PyInstaller.__main__.run([
             "--noconfirm", "--clean", "--onedir", "--windowed", "--name=Exitflow",
-            "--specpath=build", *flags, str(ROOT / "desktop.py"),
+            "--specpath=build", *icon_flags, *flags, str(ROOT / "desktop.py"),
         ])
 
 

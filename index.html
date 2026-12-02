@@ -89,9 +89,12 @@
         .user-bar strong { color: #6ee7b7; }
         .account-menu { position: relative; }
         .account-menu summary { cursor: pointer; padding: 6px; }
+        #desktopInstalledVersion { font-size: .79rem; white-space: nowrap; padding: 3px 4px; }
+        #desktopUpdateStatus { line-height: 1.8; }
+        #desktopUpdateDialog .desktop-update-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
         .account-actions { position: absolute; z-index: 30; inset-inline-end: 0; top: 100%; display: grid; gap: 6px; min-width: 110px; padding: 8px; background: #152033; border: 1px solid var(--border); border-radius: 8px; }
-        #panelConfirmDialog, #interfaceEditor, #peerResetDialog { width: min(420px, calc(100% - 32px)); background: #152033; color: inherit; border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
-        #panelConfirmDialog::backdrop, #interfaceEditor::backdrop, #peerResetDialog::backdrop { background: #080d17b3; }
+        #panelConfirmDialog, #interfaceEditor, #peerResetDialog, #desktopUpdateDialog { width: min(420px, calc(100% - 32px)); background: #152033; color: inherit; border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+        #panelConfirmDialog::backdrop, #interfaceEditor::backdrop, #peerResetDialog::backdrop, #desktopUpdateDialog::backdrop { background: #080d17b3; }
         #peerResetForm { display: grid; gap: 10px; }
         .status-strip {
             background: var(--card);
@@ -985,6 +988,8 @@
                 <details id="accountMenu" class="account-menu">
                     <summary><strong id="loggedUserLabel">admin</strong></summary>
                     <div class="account-actions">
+                        <span id="desktopInstalledVersion" hidden></span>
+                        <button type="button" id="desktopUpdateBtn" class="compact" hidden>به‌روزرسانی</button>
                         <button type="button" id="logoutBtn" class="compact">خروج</button>
                     </div>
                 </details>
@@ -1505,6 +1510,16 @@
         </div>
     </div>
 </div>
+
+<dialog id="desktopUpdateDialog" aria-labelledby="desktopUpdateTitle">
+    <h3 id="desktopUpdateTitle">به‌روزرسانی Exitflow</h3>
+    <p id="desktopUpdateStatus" role="status"></p>
+    <div class="desktop-update-actions">
+        <button type="button" id="desktopUpdateApply" hidden>دانلود و اعمال</button>
+        <a id="desktopUpdateInstaller" href="/dashboard/desktop-update/installer" download hidden>دانلود نصب‌کننده</a>
+        <form method="dialog"><button class="compact">بستن</button></form>
+    </div>
+</dialog>
 
 <dialog id="panelConfirmDialog" aria-labelledby="panelConfirmTitle" aria-describedby="panelConfirmMessage">
     <form method="dialog">
@@ -7687,6 +7702,79 @@
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'خطا در سرور محلی');
         return result;
+    }
+
+    if (window.exitflowDesktop) {
+        const versionLabel = document.getElementById('desktopInstalledVersion');
+        const updateButton = document.getElementById('desktopUpdateBtn');
+        const dialog = document.getElementById('desktopUpdateDialog');
+        const status = document.getElementById('desktopUpdateStatus');
+        const apply = document.getElementById('desktopUpdateApply');
+        const installer = document.getElementById('desktopUpdateInstaller');
+        let busy = false;
+        let targetVersion = '';
+
+        function updateVersionLabel(versions) {
+            const installed = 'نسخهٔ نصب‌شده ' + versions.installed_version;
+            versionLabel.textContent = versions.dashboard_version === versions.installed_version
+                ? installed : installed + ' · داشبورد ' + versions.dashboard_version;
+            versionLabel.hidden = false;
+        }
+
+        updateButton.hidden = false;
+        localDashboard('desktop-update/status').then(updateVersionLabel, () => {
+            versionLabel.textContent = 'نسخهٔ نصب‌شده در دسترس نیست';
+            versionLabel.hidden = false;
+        });
+
+        updateButton.addEventListener('click', async () => {
+            if (busy) return;
+            document.getElementById('accountMenu').open = false;
+            targetVersion = '';
+            apply.hidden = installer.hidden = true;
+            status.textContent = 'در حال بررسی نسخهٔ جدید…';
+            dialog.showModal();
+            busy = true;
+            try {
+                const update = await localDashboard('desktop-update/check');
+                if (update.mode === 'current') {
+                    status.textContent = 'Exitflow به‌روز است (' + update.version + ').';
+                } else if (update.mode === 'incremental') {
+                    targetVersion = update.version;
+                    const size = new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 1 }).format(update.bytes / 1024);
+                    status.textContent = `نسخهٔ ${update.version} آماده است. حجم فایل‌های تغییرکرده ${size} کیلوبایت است.`;
+                    apply.hidden = false;
+                } else if (update.mode === 'installer') {
+                    status.textContent = `نسخهٔ ${update.version} به نصب‌کنندهٔ جدید نیاز دارد. آن را از همین پنجره دانلود کن، سپس Exitflow را ببند و بسته را نصب کن.`;
+                    installer.hidden = false;
+                } else {
+                    status.textContent = 'بستهٔ نصب این نسخه هنوز منتشر نشده است.';
+                }
+            } catch (error) {
+                status.textContent = 'بررسی به‌روزرسانی انجام نشد. ' + error.message;
+            } finally {
+                busy = false;
+            }
+        });
+
+        apply.addEventListener('click', async () => {
+            if (busy || !targetVersion) return;
+            busy = true;
+            apply.disabled = true;
+            status.textContent = 'در حال دانلود و بررسی فایل‌ها…';
+            try {
+                await localDashboard('desktop-update/apply', { version: targetVersion });
+                window.location.reload();
+            } catch (error) {
+                status.textContent = 'به‌روزرسانی اعمال نشد. ' + error.message;
+            } finally {
+                apply.disabled = false;
+                busy = false;
+            }
+        });
+
+        dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+        dialog.querySelector('form').addEventListener('submit', event => { if (busy) event.preventDefault(); });
     }
 
     const backupBrowserFields = { routerIp: LS_IP, username: LS_USER, showWired: LS_WIRED, groupByInterface: LS_GROUP };

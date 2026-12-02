@@ -53,6 +53,7 @@ class DesktopUpdateTests(unittest.TestCase):
             self.updater.apply("v1.2.1")
             self.assertEqual(downloads.call_count, 3)
         restored = DesktopUpdate(self.base, self.data, self.installer)
+        self.assertEqual(restored.status(), {"installed_version": "1.2.0", "dashboard_version": "1.2.1"})
         self.assertEqual(restored.asset("index.html").read_bytes(), b"updated")
         self.assertEqual(restored.asset("fonts/test.woff2"), self.base / "fonts/test.woff2")
         self.assertEqual((self.data / "exitflow.sqlite").read_bytes(), b"existing settings")
@@ -72,3 +73,8 @@ class DesktopUpdateTests(unittest.TestCase):
         with self.mock_release(target, b"updated") as downloads:
             self.assertEqual(self.updater.check()["mode"], "installer")
             self.assertEqual(downloads.call_count, 2)
+        with patch("src.desktop_update.urlopen") as installer:
+            self.updater.open_installer()
+            request = installer.call_args.args[0]
+            self.assertEqual(request.full_url,
+                             "https://github.com/LordDeveloper/exitflow/releases/download/v1.2.1/" + self.installer)

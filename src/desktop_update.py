@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 from threading import Lock
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -33,8 +34,22 @@ def digest(data):
 
 def read_url(url, limit):
     request = Request(url, headers={"User-Agent": "Exitflow", "Accept": "application/vnd.github+json"})
-    with urlopen(request, timeout=15) as response:
-        data = response.read(limit + 1)
+    for attempt in range(2):
+        try:
+            with urlopen(request, timeout=15) as response:
+                data = response.read(limit + 1)
+            break
+        except HTTPError as error:
+            status = error.code
+            error.close()
+            if attempt == 0 and status in {500, 502, 503, 504}:
+                continue
+            if status in {403, 429}:
+                raise ValueError(f"GitHub درخواست را محدود یا رد کرد (HTTP {status}).") from None
+            raise ValueError(f"دریافت فایل از GitHub انجام نشد (HTTP {status}).") from None
+        except (URLError, TimeoutError, ConnectionError):
+            if attempt == 1:
+                raise ValueError("اتصال به GitHub برقرار نشد یا زمان پاسخ تمام شد.") from None
     if len(data) > limit:
         raise ValueError("Oversized update file")
     return data
@@ -70,6 +85,7 @@ class DesktopUpdate:
         self.installer = installer
         self.lock = Lock()
         self.pending = None
+        self.installer_release = None
         self.active = None
         packaged = self.base / MANIFEST
         self.packaged = validate(json.loads(packaged.read_bytes())) if packaged.is_file() else None
@@ -108,9 +124,23 @@ class DesktopUpdate:
             return self._snapshot_file(folder, name)
         return self.base / name
 
+    def status(self):
+        installed = self.packaged["version"] if self.packaged else "0.0.0"
+        return {"installed_version": installed,
+                "dashboard_version": self.active[1]["version"] if self.active else installed}
+
+    def open_installer(self):
+        with self.lock:
+            tag = self.installer_release
+        if tag is None:
+            raise ValueError("ابتدا نسخهٔ جدید را بررسی کنید.")
+        request = Request(f"{RELEASES}/{tag}/{self.installer}", headers={"User-Agent": "Exitflow"})
+        return urlopen(request, timeout=30)
+
     def check(self):
         with self.lock:
             self.pending = None
+            self.installer_release = None
             release = json.loads(read_url(LATEST, 1024 * 1024))
             tag = release["tag_name"]
             candidate = version(tag)
@@ -122,7 +152,8 @@ class DesktopUpdate:
             names = {asset["name"] for asset in release["assets"]}
             if self.installer not in names:
                 return {"mode": "unavailable", "version": tag}
-            fallback = {"mode": "installer", "version": tag, "url": f"{RELEASES}/{tag}/{self.installer}"}
+            fallback = {"mode": "installer", "version": tag}
+            self.installer_release = tag
             if not self.packaged or MANIFEST not in names:
                 return fallback
             manifest = validate(json.loads(read_url(f"{RELEASES}/{tag}/{MANIFEST}", 256 * 1024)))
@@ -132,6 +163,7 @@ class DesktopUpdate:
                 return fallback
             changes = [meta for path, meta in manifest["files"].items()
                        if current["files"].get(path) != meta and self.packaged["files"].get(path) != meta]
+            self.installer_release = None
             self.pending = manifest
             return {"mode": "incremental", "version": tag,
                     "files": len(changes), "bytes": sum(meta["size"] for meta in changes)}
@@ -154,7 +186,7 @@ class DesktopUpdate:
                         raw = f"https://raw.githubusercontent.com/{REPOSITORY}/{manifest['commit']}/{quote(name)}"
                         data = read_url(raw, meta["size"])
                     if len(data) != meta["size"] or digest(data) != meta["sha256"]:
-                        raise ValueError("Update checksum did not match")
+                        raise ValueError("هش فایل دانلودشده با نسخهٔ منتشرشده مطابقت ندارد.")
                     path = folder / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)

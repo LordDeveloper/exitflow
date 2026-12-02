@@ -1,6 +1,7 @@
 import hmac
 import json
 import re
+import shutil
 import sqlite3
 from src import storage
 import http.server
@@ -86,11 +87,16 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             with open(html_file, "rb") as f:
                 content = f.read().decode("utf-8")
+                script = PROXY_INJECT_SCRIPT
+                if getattr(self.server, "desktop_updater", None):
+                    script += "<script>window.exitflowDesktop = true;</script>"
                 if "<head>" in content:
-                    content = content.replace("<head>", "<head>" + PROXY_INJECT_SCRIPT, 1)
+                    content = content.replace("<head>", "<head>" + script, 1)
                 else:
-                    content = PROXY_INJECT_SCRIPT + content
+                    content = script + content
                 self.wfile.write(content.encode("utf-8"))
+        elif self.path == "/dashboard/desktop-update/installer":
+            self.serve_desktop_installer()
         elif self.path.startswith("/dashboard/"):
             self.handle_dashboard("GET")
         elif self.path.startswith("/proxy/"):
@@ -101,6 +107,35 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.serve_asset("assets/flags", self.path.rsplit("/", 1)[1], "image/png")
         else:
             self.send_error(404)
+
+    def serve_desktop_installer(self):
+        updater = getattr(self.server, "desktop_updater", None)
+        if updater is None:
+            self.send_error(404)
+            return
+        try:
+            upstream = updater.open_installer()
+        except ValueError:
+            self.send_error(409)
+            return
+        except OSError:
+            self.send_error(502)
+            return
+        with upstream:
+            length = upstream.headers.get("Content-Length", "")
+            if not length.isascii() or not length.isdecimal() or not 0 < int(length) <= 512 * 1024 * 1024:
+                self.send_error(502)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{updater.installer}"')
+            self.send_header("Content-Length", length)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                shutil.copyfileobj(upstream, self.wfile, length=128 * 1024)
+            except OSError:
+                self.close_connection = True
 
     def serve_font(self):
         name = os.path.basename(self.path.split("?", 1)[0])
@@ -155,7 +190,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 updater = getattr(self.server, "desktop_updater", None)
                 if updater is None:
                     raise LookupError
-                if method == "GET" and self.path == "/dashboard/desktop-update/check":
+                if method == "GET" and self.path == "/dashboard/desktop-update/status":
+                    data = updater.status()
+                elif method == "GET" and self.path == "/dashboard/desktop-update/check":
                     data = updater.check()
                 elif method == "POST" and self.path == "/dashboard/desktop-update/apply":
                     data = updater.apply(payload.get("version"))

@@ -1,8 +1,5 @@
 using System.Diagnostics;
-using System.Net.Http;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
-using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -73,9 +70,7 @@ internal static class Program
 
 internal sealed class Dashboard : Form
 {
-    private static readonly HttpClient Updates = new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(120) };
     private readonly WebView2 view = new() { Dock = DockStyle.Fill };
-    private readonly ToolStripMenuItem update = new("بررسی به‌روزرسانی…");
     internal int Result { get; private set; }
 
     internal Dashboard(string data, string token, bool smoke)
@@ -85,13 +80,11 @@ internal sealed class Dashboard : Form
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         var menu = new MenuStrip();
         var app = new ToolStripMenuItem("برنامه");
-        app.DropDownItems.Add(update);
         app.DropDownItems.Add(new ToolStripMenuItem("خروج", null, (_, _) => Close()));
         menu.Items.Add(app);
         MainMenuStrip = menu;
         Controls.Add(view);
         Controls.Add(menu);
-        update.Click += (_, _) => CheckUpdates(token);
         Result = smoke ? 1 : 0;
         Shown += async (_, _) =>
         {
@@ -128,9 +121,10 @@ internal sealed class Dashboard : Form
                         await core.ExecuteScriptAsync("""
                         (() => {
                             const request = new XMLHttpRequest();
-                            request.open('GET', '/dashboard/credentials', false);
+                            request.open('GET', '/dashboard/desktop-update/status', false);
                             request.send();
-                            return request.status === 200 && Boolean(document.getElementById('logoutBtn'));
+                            return request.status === 200 && JSON.parse(request.responseText).installed_version &&
+                            document.getElementById('desktopUpdateBtn')?.hidden === false;
                         })()
                         """) == "true")
                         Result = 0;
@@ -154,57 +148,4 @@ internal sealed class Dashboard : Form
                address.GetLeftPart(UriPartial.Authority) == Program.Origin;
     }
 
-    private async Task<JsonDocument> UpdateRequest(string token, string action, string? version = null)
-    {
-        using var request = new HttpRequestMessage(version is null ? HttpMethod.Get : HttpMethod.Post,
-            $"{Program.Origin}/dashboard/desktop-update/{action}");
-        request.Headers.Add("X-Exitflow-Desktop", token);
-        if (version is not null)
-        {
-            request.Headers.Add("Origin", Program.Origin);
-            request.Content = JsonContent.Create(new { version });
-        }
-        using var response = await Updates.SendAsync(request);
-        response.EnsureSuccessStatusCode();
-        return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-    }
-
-    private async void CheckUpdates(string token)
-    {
-        update.Enabled = false;
-        try
-        {
-            using var result = await UpdateRequest(token, "check");
-            var item = result.RootElement;
-            var version = item.GetProperty("version").GetString()!;
-            switch (item.GetProperty("mode").GetString())
-            {
-                case "current":
-                    MessageBox.Show(this, $"نسخهٔ نصب‌شده به‌روز است ({version}).", "Exitflow");
-                    break;
-                case "unavailable":
-                    MessageBox.Show(this, "بستهٔ نصب نسخهٔ جدید هنوز منتشر نشده است.", "Exitflow");
-                    break;
-                case "incremental":
-                    var size = item.GetProperty("bytes").GetInt64() / 1024.0;
-                    if (MessageBox.Show(this, $"نسخهٔ {version} آماده است. حدود {size:N0} کیلوبایت از فایل‌های تغییرکرده دانلود شود؟",
-                        "Exitflow", MessageBoxButtons.YesNo) == DialogResult.Yes)
-                    {
-                        using var applied = await UpdateRequest(token, "apply", version);
-                        view.Reload();
-                    }
-                    break;
-                case "installer":
-                    if (MessageBox.Show(this, $"نسخهٔ {version} به نصب‌کنندهٔ جدید نیاز دارد. لینک دانلود باز شود؟",
-                        "Exitflow", MessageBoxButtons.YesNo) == DialogResult.Yes)
-                        Process.Start(new ProcessStartInfo(item.GetProperty("url").GetString()!) { UseShellExecute = true });
-                    break;
-            }
-        }
-        catch (Exception)
-        {
-            MessageBox.Show(this, "به‌روزرسانی انجام نشد. اتصال به GitHub را بررسی کنید و دوباره تلاش کنید.", "Exitflow");
-        }
-        finally { update.Enabled = true; }
-    }
 }

@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import secrets
 import sys
@@ -6,8 +5,7 @@ import tempfile
 from threading import Thread
 
 from PySide6.QtCore import QLockFile, QStandardPaths, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
+from PySide6.QtGui import QIcon
 from PySide6.QtWebEngineCore import (
     QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
 )
@@ -73,11 +71,7 @@ class ExitflowWindow(QMainWindow):
         self.view.setPage(self.page)
         self.setCentralWidget(self.view)
 
-        self.network = QNetworkAccessManager(self)
-        self.network.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
-        self.token = token
         menu = self.menuBar().addMenu("برنامه")
-        self.update_action = menu.addAction("بررسی به‌روزرسانی…", self.check_update)
         menu.addAction("خروج", self.close)
 
         if smoke_test:
@@ -93,9 +87,10 @@ class ExitflowWindow(QMainWindow):
             """
             (() => {
                 const request = new XMLHttpRequest();
-                request.open('GET', '/dashboard/credentials', false);
+                request.open('GET', '/dashboard/desktop-update/status', false);
                 request.send();
-                return request.status === 200 && Boolean(document.getElementById('logoutBtn'));
+                return request.status === 200 && JSON.parse(request.responseText).installed_version &&
+                            document.getElementById('desktopUpdateBtn')?.hidden === false;
             })()
             """,
             lambda ready: QApplication.exit(0 if ready else 1),
@@ -112,53 +107,6 @@ class ExitflowWindow(QMainWindow):
             download.accept()
         else:
             download.cancel()
-
-    def update_request(self, action, callback, body=None):
-        request = QNetworkRequest(QUrl(f"{ORIGIN}/dashboard/desktop-update/{action}"))
-        request.setTransferTimeout(120000)
-        request.setRawHeader(b"X-Exitflow-Desktop", self.token)
-        if body is None:
-            reply = self.network.get(request)
-        else:
-            request.setRawHeader(b"Origin", ORIGIN.encode())
-            request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
-            reply = self.network.post(request, json.dumps(body).encode())
-
-        def finish():
-            self.update_action.setEnabled(True)
-            try:
-                if reply.error() != QNetworkReply.NetworkError.NoError:
-                    raise ValueError
-                callback(json.loads(bytes(reply.readAll())))
-            except (ValueError, KeyError, TypeError):
-                QMessageBox.warning(self, "Exitflow", "به‌روزرسانی انجام نشد. اتصال به GitHub را بررسی کنید و دوباره تلاش کنید.")
-            finally:
-                reply.deleteLater()
-
-        self.update_action.setEnabled(False)
-        reply.finished.connect(finish)
-
-    def check_update(self):
-        self.update_request("check", self.show_update)
-
-    def show_update(self, update):
-        mode, version = update["mode"], update["version"]
-        if mode == "current":
-            QMessageBox.information(self, "Exitflow", f"نسخهٔ نصب‌شده به‌روز است ({version}).")
-        elif mode == "unavailable":
-            QMessageBox.information(self, "Exitflow", f"بستهٔ نصب نسخهٔ {version} هنوز در GitHub منتشر نشده است.")
-        elif mode == "incremental":
-            size = update["bytes"]
-            answer = QMessageBox.question(self, "به‌روزرسانی Exitflow",
-                f"نسخهٔ {version} آماده است. حدود {size / 1024:,.0f} کیلوبایت از فایل‌های تغییرکرده دانلود شود؟")
-            if answer == QMessageBox.StandardButton.Yes:
-                self.update_request("apply", lambda _: self.view.reload(), {"version": version})
-        elif mode == "installer":
-            answer = QMessageBox.question(self, "به‌روزرسانی Exitflow",
-                f"نسخهٔ {version} به نصب‌کنندهٔ جدید نیاز دارد. لینک دانلود باز شود؟")
-            if answer == QMessageBox.StandardButton.Yes:
-                QDesktopServices.openUrl(QUrl(update["url"]))
-
 
 def run(app, data, smoke_test):
     try:

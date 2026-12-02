@@ -1164,6 +1164,7 @@
                 </form>
                 <p id="defaultModemStatus" role="status"></p>
             </section>
+            <button type="button" id="applyConsoleDnsBtn">اعمال تنظیمات DNS کنسول</button>
             <p id="mullvadUpstreamStatus" role="status"></p>
             <div id="interfaceCards" class="client-cards"></div>
         </section>
@@ -1722,7 +1723,7 @@
 
     const upstreamInterfaceTag = 'Exitflow WireGuard uplink';
     const upstreamRouteTag = 'Exitflow Mullvad upstream';
-    let mullvadUpstream = 'exit';
+    let mullvadUpstream = '';
     let upstreamInterfaces = new Set();
     let ifaceModems = [];
     let ifaceModemPolicy = { fallback: '', byIface: new Map() };
@@ -1960,7 +1961,7 @@
             document.getElementById(id).removeAttribute('aria-busy');
             document.querySelector('#' + id + ' .section-skeleton')?.remove();
         }
-        mullvadUpstream = 'exit';
+        mullvadUpstream = '';
         upstreamInterfaces.clear();
         ifaceModems = [];
         ifaceModemPolicy = { fallback: '', byIface: new Map() };
@@ -2218,33 +2219,6 @@
         }
 
         try {
-            const routes = await apiList('/ip/route?.proplist=dst-address,gateway,routing-table,disabled,comment');
-            const directRoutes = routes.some(route => isDirectMullvadEndpointRoute(route) && route.gateway === mullvadUpstream);
-            if (directRoutes) {
-                notes.push(`مسیر مستقیم endpointهای Mullvad از ${mullvadUpstream} شناسایی شد`);
-                // Direct /32 via exit replaces MVIPs/mv2tr. Still verify the upstream tunnel is alive.
-                const ifaces = await apiList('/interface?.proplist=name,running,disabled');
-                const exitTunnel = ifaces.find((item) => item.name === mullvadUpstream && !isTrue(item.disabled));
-                if (!exitTunnel) {
-                    const modem = await modemForRouterDefault();
-                    if (modem) await ensureRouterDefaultViaModem(modem);
-                    await setMv2trPin(false);
-                    warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد. هندشیک Mullvad از مودم خارج می‌شود تا کلاینت بدون اینترنت نماند`);
-                } else if (exitTunnel.running === 'false') {
-                    warnings.push(`اینترفیس ${mullvadUpstream} Running نیست؛ Peerهای Mullvad RX نمی‌گیرند`);
-                }
-            } else {
-                const upstream = await ensureUpstreamHandshake();
-                if (upstream) notes.push(upstream);
-                const handshakes = await ensureMullvadHandshakeRules(rules);
-                notes.push.apply(notes, handshakes.notes);
-                warnings.push.apply(warnings, handshakes.warnings);
-            }
-        } catch (err) {
-            errors.push(err.message);
-        }
-
-        try {
             const placed = await placePolicyMangle();
             if (placed) notes.push(placed);
         } catch (err) {
@@ -2271,332 +2245,6 @@
         if (!isTrue(existing.fib) && existing['.id']) {
             await apiFetch('/routing/table/' + assertId(existing['.id']), 'PATCH', { fib: 'yes' });
         }
-    }
-
-    function isMv2trPinRule(rule) {
-        const table = rule.table || rule['routing-table'] || '';
-        return table === 'mv2tr' && rule.action === 'lookup-only-in-table';
-    }
-
-    function isMv2trPinMangle(rule) {
-        return markOf(rule) === 'mv2tr' && String(rule['dst-address-list'] || '') === 'MVIPs';
-    }
-
-    // While the exit tunnel is gone, these pins drop Mullvad handshakes instead of using the modem.
-    async function setMv2trPin(enabled) {
-        const disabled = enabled ? 'no' : 'yes';
-        const [rules, mangles] = await Promise.all([
-            apiList('/routing/rule?.proplist=.id,action,table,routing-table,disabled'),
-            apiList('/ip/firewall/mangle?.proplist=.id,dst-address-list,new-routing-mark,routing-mark,disabled')
-        ]);
-        for (const rule of rules) {
-            if (!rule['.id'] || !isMv2trPinRule(rule) || isTrue(rule.disabled) !== enabled) continue;
-            await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', { disabled });
-        }
-        for (const rule of mangles) {
-            if (!rule['.id'] || !isMv2trPinMangle(rule) || isTrue(rule.disabled) !== enabled) continue;
-            await apiFetch('/ip/firewall/mangle/' + assertId(rule['.id']), 'PATCH', { disabled });
-        }
-    }
-
-    async function modemForRouterDefault() {
-        const [addresses, interfaces] = await Promise.all([
-            apiList('/ip/address?.proplist=address,interface,comment,disabled,invalid,dynamic'),
-            apiList('/interface?.proplist=name,disabled')
-        ]);
-        const alive = new Set(interfaces.filter(row => !isTrue(row.disabled)).map(row => row.name));
-        const modems = [];
-        for (const row of addresses) {
-            const tagged = String(row.comment || '').match(/^Exitflow modem (\d{1,3}(?:\.\d{1,3}){3})(?:\s+(\S+))?$/);
-            if (!tagged || isTrue(row.disabled) || isTrue(row.invalid) || isTrue(row.dynamic) || !alive.has(row.interface)) continue;
-            let cidr;
-            try { cidr = chrCidr(row.address); } catch { continue; }
-            if (!cidr.contains(tagged[1]) || cidr.host === tagged[1]) continue;
-            modems.push({
-                gateway: tagged[1].split('.').map(Number).join('.'),
-                iface: row.interface,
-                chrAddress: cidr.host,
-                prefix: cidr.prefix,
-                subnet: cidr.subnet,
-                cidr
-            });
-        }
-        return modemByKey(modems, ifaceModemPolicy.fallback) || modems[0] || null;
-    }
-
-    async function ensureUpstreamHandshake() {
-        const upstreamIfaces = await apiList('/interface?.proplist=name,disabled');
-        if (!upstreamIfaces.some(item => item.name === mullvadUpstream && !isTrue(item.disabled))) return '';
-        await ensureFibTable('mv2tr');
-        const mangles = asList(await apiFetch('/ip/firewall/mangle'));
-        let notes = '';
-        const hasPrerouting = mangles.some((rule) => rule.chain === 'prerouting' && markOf(rule) === 'mv2tr' && String(rule['dst-address-list'] || '') === 'MVIPs' && !isTrue(rule.disabled));
-        const parkedPrerouting = mangles.find((rule) => rule.chain === 'prerouting' && isMv2trPinMangle(rule) && isTrue(rule.disabled) && rule['.id']);
-        if (parkedPrerouting) await apiFetch(`/ip/firewall/mangle/${assertId(parkedPrerouting['.id'])}`, 'PATCH', { disabled: 'no' });
-        if (!hasPrerouting && !parkedPrerouting) {
-            await apiFetch('/ip/firewall/mangle', 'PUT', {
-                chain: 'prerouting',
-                action: 'mark-routing',
-                'dst-address-list': 'MVIPs',
-                'new-routing-mark': 'mv2tr',
-                passthrough: 'no',
-                comment: 'Route Client MVIPs to exit'
-            });
-            notes = 'قانون prerouting MVIPs/mv2tr ساخته شد';
-        }
-        const output = mangles.find((rule) => rule.chain === 'output' && isMv2trPinMangle(rule));
-        if (output && isTrue(output.disabled) && output['.id']) {
-            await apiFetch(`/ip/firewall/mangle/${assertId(output['.id'])}`, 'PATCH', { disabled: 'no', passthrough: 'no' });
-            output.disabled = 'no';
-            output.passthrough = 'no';
-        }
-        if (output && !isTrue(output.disabled)) {
-            if (isTrue(output.passthrough) && output['.id']) {
-                await apiFetch(`/ip/firewall/mangle/${assertId(output['.id'])}`, 'PATCH', { passthrough: 'no' });
-                return notes ? notes + ' · قانون output هندشیک اصلاح شد' : 'قانون output هندشیک MVIPs به passthrough=no اصلاح شد';
-            }
-            return notes;
-        }
-        await apiFetch('/ip/firewall/mangle', 'PUT', {
-            chain: 'output',
-            action: 'mark-routing',
-            'dst-address-list': 'MVIPs',
-            'new-routing-mark': 'mv2tr',
-            passthrough: 'no',
-            comment: 'MVIPs handshake via mv2tr'
-        });
-        return (notes ? notes + ' · ' : '') + `هندشیک WireGuard روتر با mv2tr از ${mullvadUpstream} خارج می‌شود`;
-    }
-
-    async function ensureMv2trDefault(routes) {
-        const notes = [];
-        const warnings = [];
-        const underlay = await modemForRouterDefault();
-        const gateway = underlay ? underlay.gateway + '%' + underlay.iface : mullvadUpstream;
-        const defaults = routes.filter((route) => (route['routing-table'] || '') === 'mv2tr' && normPrefix(route['dst-address']) === '0.0.0.0/0' && !isTrue(route.disabled));
-        const healthy = defaults.some((route) => isTrue(route.active) && String(route.gateway || '') === gateway);
-        if (!healthy) {
-            const holder = defaults.find((route) => route['.id']);
-            const body = {
-                'dst-address': '0.0.0.0/0', gateway, 'routing-table': 'mv2tr', disabled: 'no',
-                comment: underlay ? 'Exitflow mv2tr via modem' : 'default via exit'
-            };
-            if (underlay?.chrAddress) body['pref-src'] = underlay.chrAddress;
-            try {
-                if (!holder) await apiFetch('/ip/route', 'PUT', body);
-                else await apiFetch('/ip/route/' + assertId(holder['.id']), 'PATCH', body);
-                notes.push(underlay ? 'هندشیک Mullvad از مودم خارج می‌شود' : `مسیر پیش‌فرض جدول mv2tr از ${mullvadUpstream} ساخته شد`);
-            } catch (err) {
-                if (body['pref-src'] && /unknown|argument|pref/i.test(err.message)) {
-                    delete body['pref-src'];
-                    try {
-                        if (!holder) await apiFetch('/ip/route', 'PUT', body);
-                        else await apiFetch('/ip/route/' + assertId(holder['.id']), 'PATCH', body);
-                        notes.push('هندشیک Mullvad از مودم خارج می‌شود');
-                    } catch (again) {
-                        warnings.push('ساخت مسیر mv2tr ناموفق: ' + again.message);
-                    }
-                } else if (!/already/i.test(err.message)) warnings.push('ساخت مسیر mv2tr ناموفق: ' + err.message);
-            }
-        }
-        for (const route of routes) {
-            if (!route['.id'] || (route['routing-table'] || '') !== 'mv2tr' || isTrue(route.disabled)) continue;
-            if (normPrefix(route['dst-address']) === '0.0.0.0/0' || String(route.gateway || '') === gateway) continue;
-            const viaName = String(route.gateway || '').split('%')[0];
-            if (!viaName || viaName.includes('.')) continue;
-            try {
-                await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { gateway, disabled: 'no' });
-            } catch { /* a pinned endpoint route can stay until the next refresh */ }
-        }
-        return { notes, warnings, gateway };
-    }
-
-    async function steerTunnelEndpoint(peerName, peers) {
-        const underlay = await modemForRouterDefault();
-        if (!underlay) return;
-        const endpoints = [...new Set(peers.filter((peer) => peer.interface === peerName)
-            .flatMap((peer) => [ipOnly(peer['endpoint-address']), ipOnly(peer['current-endpoint-address'])])
-            .filter(isIpv4))];
-        if (!endpoints.length) return;
-        const [wg, routes] = await Promise.all([
-            apiList('/interface/wireguard?.proplist=name'),
-            apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,disabled,comment')
-        ]);
-        const tunnels = new Set(wg.map((row) => row.name));
-        const gateway = underlay.gateway + '%' + underlay.iface;
-        for (const ip of endpoints) {
-            const prefix = ip + '/32';
-            const comment = 'Exitflow endpoint via modem ' + ip;
-            for (const route of routes) {
-                if (!route['.id'] || (route['routing-table'] || 'main') !== 'main' || isTrue(route.disabled)) continue;
-                if (normPrefix(route['dst-address']) !== prefix || route.comment === comment) continue;
-                if (!tunnels.has(String(route.gateway || '').split('%')[0])) continue;
-                await apiFetch('/ip/route/' + assertId(route['.id']), 'PATCH', { disabled: 'yes' });
-            }
-            const ours = routes.find((route) => route.comment === comment && (route['routing-table'] || 'main') === 'main');
-            const body = {
-                'dst-address': prefix, gateway, 'routing-table': 'main', 'pref-src': underlay.chrAddress,
-                comment, distance: '1', disabled: 'no'
-            };
-            try {
-                if (!ours) await apiFetch('/ip/route', 'PUT', body);
-                else await apiFetch('/ip/route/' + assertId(ours['.id']), 'PATCH', body);
-            } catch (error) {
-                if (!body['pref-src'] || !/unknown|argument|pref/i.test(error.message)) continue;
-                delete body['pref-src'];
-                if (!ours) await apiFetch('/ip/route', 'PUT', body);
-                else await apiFetch('/ip/route/' + assertId(ours['.id']), 'PATCH', body);
-            }
-        }
-    }
-
-    async function kickStalePeers(peers) {
-        const stale = peers.filter((peer) => {
-            if (isTrue(peer.disabled) || !String(peer.interface || '').startsWith('mv-wg-') || !peer['.id']) return false;
-            const hs = handshakeInfo([peer]);
-            return !hs.ok;
-        });
-        if (!stale.length) return 0;
-        let kicked = 0;
-        await mapPool(stale.slice(0, 40), 4, async (peer) => {
-            try {
-                const id = assertId(peer['.id']);
-                await apiFetch(`/interface/wireguard/peers/${id}`, 'PATCH', { disabled: 'true' });
-                await apiFetch(`/interface/wireguard/peers/${id}`, 'PATCH', { disabled: 'false' });
-                kicked += 1;
-            } catch (err) { /* peer may already be changing */ }
-        });
-        return kicked;
-    }
-
-    async function ensureMullvadHandshakeRules(rules) {
-        const notes = [];
-        const warnings = [];
-        const [peers, ifaces, routes, mvips] = await Promise.all([
-            apiList('/interface/wireguard/peers?.proplist=.id,interface,endpoint-address,current-endpoint-address,last-handshake,rx,disabled'),
-            apiList('/interface?.proplist=name,running,disabled'),
-            apiList('/ip/route?.proplist=.id,dst-address,gateway,routing-table,active,disabled,comment'),
-            apiList('/ip/firewall/address-list?list=MVIPs&.proplist=.id,address,disabled').catch(() => [])
-        ]);
-        const exitTunnel = ifaces.find((item) => item.name === mullvadUpstream && !isTrue(item.disabled));
-        const underlay = await modemForRouterDefault();
-        if (!exitTunnel && !underlay) {
-            warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد و مودمی برای هندشیک نیست`);
-            return { notes, warnings };
-        }
-        if (underlay) await ensureRouterDefaultViaModem(underlay);
-        if (!exitTunnel) warnings.push(`اینترفیس ${mullvadUpstream} پیدا نشد. هندشیک Mullvad از مودم خارج می‌شود`);
-        else if (exitTunnel.running === 'false' && !underlay) {
-            warnings.push(`اینترفیس ${mullvadUpstream} Running نیست؛ تا خودش هندشیک نگیرد Peerهای Mullvad هم RX نمی‌گیرند`);
-        }
-        await setMv2trPin(true);
-
-        const mv2trDefault = await ensureMv2trDefault(routes);
-        notes.push.apply(notes, mv2trDefault.notes);
-        warnings.push.apply(warnings, mv2trDefault.warnings);
-
-        const hasMarkRule = rules.some((rule) => (rule['routing-mark'] || '') === 'mv2tr' && (rule.table || rule['routing-table'] || '') === 'mv2tr' && !isTrue(rule.disabled));
-        if (!hasMarkRule) {
-            try {
-                await apiFetch('/routing/rule', 'PUT', {
-                    action: 'lookup-only-in-table',
-                    table: 'mv2tr',
-                    'routing-mark': 'mv2tr',
-                    comment: 'Strict MVIPs via mv2tr only'
-                });
-                notes.push('قانون routing-mark=mv2tr ساخته شد');
-            } catch (err) {
-                if (!/already/i.test(err.message)) warnings.push('قانون mv2tr: ' + err.message);
-            }
-        }
-
-        const mvipsSet = new Set(mvips.filter((row) => !isTrue(row.disabled)).map((row) => ipOnly(row.address)).filter(isIpv4));
-        const endpoints = [];
-        peers.forEach((peer) => {
-            if (isTrue(peer.disabled) || !String(peer.interface || '').startsWith('mv-wg-')) return;
-            const ip = ipOnly(peer['current-endpoint-address'] || peer['endpoint-address'] || '');
-            if (isIpv4(ip)) endpoints.push({ ip, iface: peer.interface });
-        });
-        const uniqueIps = Array.from(new Set(endpoints.map((item) => item.ip)));
-        let addedMvips = 0;
-        await mapPool(uniqueIps, 6, async (ip) => {
-            if (mvipsSet.has(ip)) return;
-            try {
-                await apiFetch('/ip/firewall/address-list', 'PUT', {
-                    list: 'MVIPs',
-                    address: ip,
-                    comment: 'endpoint sync'
-                });
-                mvipsSet.add(ip);
-                addedMvips += 1;
-            } catch (err) {
-                if (!/already/i.test(err.message)) warnings.push(ip + ': ' + err.message);
-                else mvipsSet.add(ip);
-            }
-        });
-        if (addedMvips) notes.push(addedMvips + ' آدرس Endpoint به MVIPs اضافه شد');
-
-        const mv2trRoutes = routes.filter((route) => (route['routing-table'] || '') === 'mv2tr' && !isTrue(route.disabled));
-        const hasDefault = mv2trRoutes.some((route) => isTrue(route.active) && normPrefix(route['dst-address']) === '0.0.0.0/0');
-        const pendingFlush = [];
-        await mapPool(uniqueIps, 4, async (ip) => {
-            const prefix = ip + '/32';
-            const hasRoute = hasDefault || mv2trRoutes.some((route) => normPrefix(route['dst-address']) === prefix);
-            if (!hasRoute) {
-                try {
-                    await apiFetch('/ip/route', 'PUT', {
-                        'dst-address': prefix,
-                        gateway: mv2trDefault.gateway || mullvadUpstream,
-                        'routing-table': 'mv2tr',
-                        comment: 'MVIP via exit'
-                    });
-                    pendingFlush.push(ip);
-                } catch (err) {
-                    if (!/already/i.test(err.message)) warnings.push(ip + ': ' + err.message);
-                }
-            }
-            const sameDst = rules.filter((rule) => normPrefix(rule['dst-address']) === prefix && !isTrue(rule.disabled));
-            if (sameDst.some((rule) => (rule.table || rule['routing-table'] || '') === 'mv2tr')) return;
-            if (sameDst.length) return;
-            try {
-                await apiFetch('/routing/rule', 'PUT', {
-                    'dst-address': prefix,
-                    action: 'lookup-only-in-table',
-                    table: 'mv2tr',
-                    comment: 'MVIP handshake via mv2tr'
-                });
-                rules.push({ 'dst-address': prefix, table: 'mv2tr', action: 'lookup-only-in-table', disabled: 'false' });
-                pendingFlush.push(ip);
-            } catch (err) {
-                if (!/already/i.test(err.message)) warnings.push(ip + ': ' + err.message);
-            }
-        });
-
-        const flushIps = Array.from(new Set(pendingFlush.concat(uniqueIps)));
-        if (flushIps.length) {
-            try {
-                const connections = await apiList('/ip/firewall/connection?.proplist=.id,dst-address');
-                const stale = connections.filter((row) => row['.id'] && flushIps.includes(ipOnly(row['dst-address'])));
-                await mapPool(stale, 8, async (row) => {
-                    try { await deleteById('/ip/firewall/connection', row['.id']); } catch (err) { /* gone */ }
-                });
-                if (stale.length) notes.push(stale.length + ` اتصال قدیمی هندشیک پاک شد تا دوباره از ${mullvadUpstream} برود`);
-            } catch (err) {
-                warnings.push('اتصال‌های قدیمی هندشیک پاک نشد: ' + err.message);
-            }
-        }
-
-        try {
-            const kicked = await kickStalePeers(peers);
-            if (kicked) notes.push(kicked + ' Peer مرده برای هندشیک تازه خاموش/روشن شد');
-        } catch (err) {
-            warnings.push('بیدار کردن Peerها ناموفق بود: ' + err.message);
-        }
-
-        if (uniqueIps.length) {
-            notes.push(uniqueIps.length + ` Endpoint Mullvad باید از جدول mv2tr و اینترفیس ${mullvadUpstream} خارج شود`);
-        }
-        return { notes, warnings };
     }
 
     async function placePolicyMangle() {
@@ -2640,18 +2288,6 @@
         const iface = ifaces.find((item) => item.name === peerName);
         if (!iface || isTrue(iface.disabled) || iface.running === 'false') {
             warnings.push(`اینترفیس ${peerName} پایین است. تا هندشیک WireGuard برقرار نشود کلاینت اینترنت نخواهد داشت`);
-        }
-        if (!isExitIfaceName(peerName) && !ifaces.some((item) => item.name === mullvadUpstream && !isTrue(item.disabled))) {
-            const modem = await modemForRouterDefault();
-            if (modem) await ensureRouterDefaultViaModem(modem);
-            await setMv2trPin(false);
-            notes.push('هندشیک این تونل از مودم خارج می‌شود');
-        }
-        try {
-            await steerTunnelEndpoint(peerName, peers);
-            await ensureMv2trDefault(routes);
-        } catch (error) {
-            warnings.push('خروجی هندشیک تونل از مودم تنظیم نشد: ' + error.message);
         }
         const tunnelPeers = peers.filter((peer) => peer.interface === peerName);
         const tunnel = handshakeInfo(tunnelPeers);
@@ -5692,14 +5328,6 @@
         }
     }
 
-    let stickyLanPinStarted = false;
-
-    function scheduleStickyLanPin() {
-        if (stickyLanPinStarted || !monitoring) return;
-        stickyLanPinStarted = true;
-        void pinLanLeasesByMac().catch(() => { stickyLanPinStarted = false; });
-    }
-
     async function pinLanLeasesByMac() {
         const servers = await apiList('/ip/dhcp-server?.proplist=.id,name,comment,authoritative,lease-script');
         const server = servers.find(row => row.name === LAN_DHCP_NAME || row.comment === LAN_DHCP_COMMENT);
@@ -6389,20 +6017,6 @@
         setStatus(`متصل شد · ${visibleClientCount} دستگاه شبکه · ${wgCatalog.length} اینترفیس WireGuard`);
     }
 
-    async function loadRouterHealthSection() {
-        setHeal('در حال بررسی سلامت و ترتیب قوانین روتر...', false);
-        try {
-            const health = await ensureRouterHealth();
-            const healText = health.notes.concat(health.warnings).join(' · ');
-            setHeal(healText, health.warnings.length > 0 || health.errors.length > 0);
-            if (health.errors.length) {
-                setStatus('متصل شد، اما اصلاح برخی قوانین ناموفق بود: ' + health.errors.join(' | '), true);
-            }
-        } catch (err) {
-            setHeal('خطا در بررسی قوانین روتر: ' + err.message, true);
-        }
-    }
-
     async function loadWireguardSection(now = Date.now()) {
         const router = getBaseUrl();
         const [wgList, allIfaces, wgPeers, mangleRules, addrLists] = await Promise.all([
@@ -6422,7 +6036,6 @@
             .sort((a, b) => a.localeCompare(b, 'en'));
         if (!relayBusy) {
             mvExitPolicy = readMvExitPolicy(addrLists);
-            scheduleMvExitReconcile(wgList);
         }
         gameSplitRoutes = new Map();
         addrLists.forEach((row) => {
@@ -6601,7 +6214,6 @@
 
         if (!monitoring || getBaseUrl() !== router || routesReady === false) return false;
         dhcpLeases = leases;
-        scheduleStickyLanPin();
         let sharedLan = null;
         for (const row of routerAddrs) {
             if (isTrue(row.disabled) || row.comment !== LAN_DHCP_COMMENT) continue;
@@ -6786,14 +6398,9 @@
                 .finally(() => {
                     if (monitoring && isLive) startLiveTimer();
                 });
-            void loadRouterHealthSection();
             if (!document.getElementById('tabWireguard').hidden) {
                 void runRelayAction(loadInstalledRelays);
             }
-            void disableLegacyRelayFailover().catch(error => {
-                relayStatus.textContent = 'توقف تعویض خودکار قدیمی روی CHR ناموفق بود. ' + error.message;
-            });
-
             const clock = document.getElementById('lastUpdateText');
             if (clock) clock.textContent = 'آخرین آپدیت: ' + new Date(now).toLocaleTimeString('fa-IR');
         } catch (err) {
@@ -7485,19 +7092,20 @@
             });
 
             // 3. Upstream exit & MVIPs
-            const exitTunnel = ifaces.find((i) => i.name === mullvadUpstream);
+            const upstream = resolvedMullvadExit(peerName);
+            const exitTunnel = ifaces.find((i) => i.name === upstream);
             const exitTunnelUp = exitTunnel && !isTrue(exitTunnel.disabled) && isTrue(exitTunnel.running);
             const epIp = ipOnly(hs.endpoint);
-            const hasEndpointRoute = epIp && (routes.some(route => route['routing-table'] === 'main'
-                && route.gateway === mullvadUpstream && normPrefix(route['dst-address']) === epIp + '/32'
-                && !isTrue(route.disabled) && isTrue(route.active))
-                || addrLists.some(a => a.list === 'MVIPs' && sameIp(a.address, epIp) && !isTrue(a.disabled)));
+            const hasEndpointRoute = epIp && (routes.some(route => route.gateway === upstream
+                && (normPrefix(route['dst-address']) === epIp + '/32' || normPrefix(route['dst-address']) === '0.0.0.0/0')
+                && !isTrue(route.disabled) && isTrue(route.active)));
             checks.push({
-                level: exitTunnelUp ? (hasEndpointRoute ? 'ok' : 'warn') : 'bad',
-                title: `تونل بالادستی ${mullvadUpstream} و مسیر Endpoint`,
-                detail: !exitTunnelUp ? `اینترفیس ${mullvadUpstream} فعال نیست` : (hasEndpointRoute ? `${mullvadUpstream} فعال است و ${epIp} مسیر دارد` : `${mullvadUpstream} فعال است اما مسیر ${epIp || 'Endpoint'} پیدا نشد`)
+                level: !upstream ? 'ok' : exitTunnelUp ? (hasEndpointRoute ? 'ok' : 'warn') : 'bad',
+                title: 'مسیر Endpoint مولواد',
+                detail: !upstream ? 'خروجی اختصاصی انتخاب نشده است؛ مسیرهای فعلی روتر استفاده می‌شوند.'
+                    : !exitTunnelUp ? `خروجی ذخیره‌شدهٔ ${upstream} فعال نیست`
+                    : hasEndpointRoute ? `مسیر ${upstream} فعال است` : `مسیر فعال از ${upstream} برای ${epIp || 'Endpoint'} پیدا نشد`
             });
-            if (exitTunnelUp && !hasEndpointRoute && epIp) hasFixableIssue = true;
 
             // 4. Routing Rule priority (192.168.0.0/16 & peer lookup)
             const lanRuleIdx = rules.findIndex((r) => normPrefix(r['dst-address']) === '192.168.0.0/16' && r.action === 'lookup' && isMainTable(r) && !isTrue(r.disabled));
@@ -7558,7 +7166,7 @@
             const badCount = checks.filter((c) => c.level === 'bad').length;
             const warnCount = checks.filter((c) => c.level === 'warn').length;
             if (mode === 'endpoint-udp' && !mtr.reached) {
-                summaryBox.innerHTML = `🚫 <strong>پورت UDP ${port} روی مسیر Endpoint (${esc(target)}) مسدود یا دراپ می‌شود!</strong><br>پینگ/MTR با ICMP باز است اما بسته‌های UDP پورت WireGuard پس از آخرین Hop پاسخ نمی‌گیرند (فیلترینگ/اختلال UDP روی مسیر بالادست یا این سرور مولواد).`;
+                summaryBox.innerHTML = `⚠️ <strong>مقصد ${esc(target)}:${port} به تست UDP پاسخ نداد.</strong><br>برای بررسی تونل، زمان آخرین handshake و RX را بررسی کنید.`;
             } else if (badCount === 0 && warnCount === 0 && mtr.reached) {
                 summaryBox.innerHTML = `✅ <strong>مسیر ${esc(peerName)} کاملاً سالم است.</strong> تمام قوانین اولویت‌بندی و تونل‌ها بدون خطا هستند و مقصد <code>${esc(target)}</code> در دسترس است.`;
             } else {
@@ -8785,6 +8393,7 @@
     }
 
     async function ensureCatalogEndpointRoute(relay, ifaceName, interfaces, peers, routes) {
+        if (!mullvadUpstream) return;
         const prefix = relay.ip + '/32';
         if (peers.some(peer => peer.interface === mullvadUpstream
             && [peer['endpoint-address'], peer['current-endpoint-address']].includes(relay.ip))) {
@@ -9756,6 +9365,20 @@
         return result;
     }
 
+    async function loadSavedConsoleDns(interfaces, router) {
+        const addresses = await apiList('/ip/address?.proplist=address,comment,disabled').catch(() => []);
+        if (!monitoring || getBaseUrl() !== router) return;
+        interfaceDnsByName = new Map(interfaces.map(iface => {
+            const tags = new Set(consoleDnsComments(iface.name));
+            const ips = addresses.filter(row => tags.has(row.comment) && !isTrue(row.disabled))
+                .map(row => ipOnly(row.address)).filter(isIpv4);
+            return [iface.name, { ips, ip: ips[0], state: isTrue(iface.disabled) ? 'off' : ips.length ? 'ready' : 'pending' }];
+        }));
+        for (const card of interfaceCards.querySelectorAll('[data-uplink-interface]')) {
+            paintUplinkDns(card, interfaceDnsByName.get(card.dataset.uplinkInterface));
+        }
+    }
+
     function provisionConsoleDns(interfaces, router) {
         const signature = 'dns4|' + interfaces
             .filter(iface => iface.name && !/^mv-wg-/i.test(iface.name))
@@ -9846,6 +9469,8 @@
                 throw new Error('این مودم الان در دسترس نیست.');
             }
             await writeIfaceModemEntry('default', '', key);
+            const [interfaces] = await readUplinks();
+            await reconcileIfaceModems(interfaces);
             return true;
         }, key ? 'مودم پیش‌فرض ذخیره شد.' : 'مودم پیش‌فرض برداشته شد.');
     });
@@ -9869,14 +9494,24 @@
         else mvExitPolicy.byIface.delete(name);
         paintMvExitControls();
         void runRelayAction(async () => {
+            let saved = false;
             try {
                 await writeMvExit(name, key);
+                saved = true;
                 mvExitSignature = '';
                 await reconcileMvExits(null);
                 await flushMvExitEndpoints(name).catch(() => {});
             } catch (error) {
                 if (previous) mvExitPolicy.byIface.set(name, previous);
                 else mvExitPolicy.byIface.delete(name);
+                if (saved) {
+                    try {
+                        await writeMvExit(name, previous);
+                        await reconcileMvExits(null);
+                    } catch (rollback) {
+                        throw new Error(error.message + ' · بازگردانی خروجی قبلی کامل نشد: ' + rollback.message);
+                    }
+                }
                 throw error;
             }
             return key
@@ -9903,6 +9538,8 @@
                 throw new Error('این مودم الان در دسترس نیست.');
             }
             await writeIfaceModemEntry('iface', name, key);
+            const [interfaces] = await readUplinks();
+            await reconcileIfaceModems(interfaces);
             return true;
         }, key ? 'مودم ' + name + ' ذخیره شد.' : 'ترافیک ' + name + ' از مودم پیش‌فرض خارج می‌شود.');
     });
@@ -9934,8 +9571,15 @@
     const wireguardPeersPath = wireguardPath + '/peers';
     let interfaceBusy = false;
 
+    document.getElementById('applyConsoleDnsBtn').addEventListener('click', () => {
+        void runInterfaceAction(async () => {
+            const [interfaces] = await readUplinks();
+            provisionConsoleDns(interfaces, getBaseUrl());
+        });
+    });
+
     const uplinkRoutePath = '/ip/route';
-    const uplinkRoutesQuery = '?.proplist=.id,dst-address,gateway,routing-table,dynamic,disabled,comment';
+    const uplinkRoutesQuery = '?.proplist=.id,dst-address,gateway,routing-table,dynamic,disabled,comment,pref-src';
 
     function isMullvadDefaultRoute(route) {
         return route['routing-table'] === 'mv2tr' && normPrefix(route['dst-address']) === '0.0.0.0/0'
@@ -9948,9 +9592,7 @@
         const isWireGuardGateway = route => interfaces.some(iface => iface.name === route.gateway && !/^mv-wg-/i.test(iface.name));
         const current = saved || routes.find(route => isDirectMullvadEndpointRoute(route) && isWireGuardGateway(route))
             || enabledDefaults.find(isWireGuardGateway);
-        return current?.gateway
-            || interfaces.find(iface => /^(exit|toir|totr)$/i.test(iface.name) && !isTrue(iface.disabled))?.name
-            || 'exit';
+        return current?.gateway || '';
     }
 
     async function readUplinks() {
@@ -9968,7 +9610,7 @@
 
     function resolvedMullvadExit(name) {
         const chosen = mvExitPolicy.byIface.get(name) || '';
-        return chosen && mvExitUplinks.includes(chosen) ? chosen : mullvadUpstream;
+        return chosen || mullvadUpstream;
     }
 
     function mvExitTable(uplink) {
@@ -9999,9 +9641,9 @@
         const chosen = mvExitPolicy.byIface.get(name) || '';
         const via = resolvedMullvadExit(name);
         if (chosen && !mvExitUplinks.includes(chosen)) {
-            return 'خروجی ذخیره‌شده در دسترس نیست؛ هندشیک از مسیر پیش‌فرض (' + mullvadUpstream + ') می‌رود';
+            return 'خروجی ذخیره‌شده (' + chosen + ') در دسترس نیست.';
         }
-        if (!chosen) return 'هندشیک از مسیر پیش‌فرض (' + mullvadUpstream + ') خارج می‌شود';
+        if (!chosen) return 'مسیر پیش‌فرض: ' + (mullvadUpstream || 'جدول main');
         return 'هندشیک این نود از ' + via + ' خارج می‌شود';
     }
 
@@ -10094,14 +9736,6 @@
         const signature = [...wanted].map(([name, item]) => name + '=' + item.port + '>' + item.uplink).sort().join('|')
             + '!' + stale.sort().join(',');
         return { wanted, stale, signature, portFix };
-    }
-
-    function scheduleMvExitReconcile(rows) {
-        if (relayBusy || mvExitRunning || !monitoring) return;
-        if (Date.now() - mvExitFailedAt < 15000) return;
-        const plan = planMvExits(rows);
-        if (!plan.portFix && plan.signature === mvExitSignature) return;
-        void reconcileMvExits(rows, { quiet: true });
     }
 
     async function writeMvExit(name, uplink) {
@@ -10263,14 +9897,6 @@
             if (!interfaces) {
                 interfaces = await apiList('/interface/wireguard?.proplist=.id,name,listen-port,disabled');
             }
-            const names = new Set(interfaces.filter(row => String(row.name || '').startsWith('mv-wg-')).map(row => row.name));
-            for (const name of [...mvExitPolicy.byIface.keys()]) {
-                if (names.has(name)) continue;
-                const row = mvExitPolicy.mine.find(item => parseMvExitComment(item.comment)?.name === name);
-                if (row?.['.id']) await deleteById('/ip/firewall/address-list', row['.id']);
-                mvExitPolicy.mine = mvExitPolicy.mine.filter(item => item !== row);
-                mvExitPolicy.byIface.delete(name);
-            }
             const preview = planMvExits(interfaces);
             if (preview.portFix) await ensureUniqueMvExitPorts(interfaces, preview.wanted);
             const plan = planMvExits(interfaces);
@@ -10315,11 +9941,11 @@
             }
             for (const rule of ours) {
                 const name = String(rule.comment || '').slice(MV_EXIT_RULE.length);
-                if (!plan.wanted.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
+                if (!mvExitPolicy.byIface.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
             }
             await placeMvExitMangles();
             await placeMvExitRules();
-            await dropUnusedMvExits(new Set([...plan.wanted.values()].map(item => mvExitTable(item.uplink))));
+            await dropUnusedMvExits(new Set([...mvExitPolicy.byIface.values()].map(mvExitTable)));
             mvExitSignature = plan.signature;
             mvExitFailedAt = 0;
         } catch (error) {
@@ -10939,16 +10565,7 @@
             if (modemCatalogReady) paintDefaultModem();
             const current = interfaces.find(iface => iface.name === mullvadUpstream && !isTrue(iface.disabled));
             uplinkStatus.textContent = current ? 'مسیر پیش‌فرض مولواد · ' + current.name : 'مسیر پیش‌فرض مولواد را از روی کارت اینترفیس انتخاب کنید.';
-            if (modemCatalogReady) {
-                try {
-                    const changed = await reconcileIfaceModems(interfaces);
-                    if (!monitoring || getBaseUrl() !== router) return false;
-                    if (changed) renderInterfaceCards(interfaces);
-                } catch (error) {
-                    document.getElementById('defaultModemStatus').textContent = error.message;
-                }
-            }
-            provisionConsoleDns(interfaces, router);
+            await loadSavedConsoleDns(interfaces, router);
         } catch (error) {
             uplinkStatus.textContent = error.message;
             return false;
@@ -10998,12 +10615,15 @@
         const selectedPeers = peers.filter(peer => peer.interface === name && !isTrue(peer.disabled));
         if (!selectedPeers.length) throw new Error('اینترفیس انتخاب‌شده باید حداقل یک Peer فعال داشته باشد.');
         const endpointsOf = peer => [peer['endpoint-address'], peer['current-endpoint-address']].map(ipOnly).filter(isIpv4);
-        const relayPrefixes = new Set(peers.filter(peer => /^mv-wg-/.test(peer.interface) && !isTrue(peer.disabled))
-            .flatMap(endpointsOf).map(ip => ip + '/32'));
+        const relayOwners = new Map(peers.filter(peer => /^mv-wg-/.test(peer.interface) && !isTrue(peer.disabled))
+            .flatMap(peer => endpointsOf(peer).map(ip => [ip + '/32', peer.interface])));
+        const relayPrefixes = new Set(relayOwners.keys());
         const enabled = routes.filter(route => !isTrue(route.disabled));
         const defaults = enabled.filter(isMullvadDefaultRoute);
         const endpointRoutes = enabled.filter(route => !isTrue(route.dynamic)
             && (isDirectMullvadEndpointRoute(route)
+                || (route['routing-table'] === 'main' && relayPrefixes.has(normPrefix(route['dst-address']))
+                    && route.comment === 'Exitflow endpoint via modem ' + ipOnly(route['dst-address']))
                 || (uplinks.has(route.gateway) && normPrefix(route['dst-address']).endsWith('/32')
                     && ((route['routing-table'] === 'mv2tr' && (/^MVIP via /i.test(route.comment || '')
                             || relayPrefixes.has(normPrefix(route['dst-address']))))
@@ -11017,16 +10637,18 @@
         }
         const moved = new Set(endpointRoutes);
         const endpointKeys = new Set(endpointRoutes.map(route => route['routing-table'] + ':' + normPrefix(route['dst-address'])));
-        if (enabled.some(route => !moved.has(route) && route.gateway !== name
-            && endpointKeys.has(route['routing-table'] + ':' + normPrefix(route['dst-address'])))) {
-            throw new Error('یک مسیر دیگر برای Endpoint مولواد با این انتخاب تداخل دارد.');
-        }
+        for (const prefix of relayPrefixes) endpointKeys.add('main:' + prefix);
+        const conflict = enabled.find(route => !moved.has(route) && route.gateway !== name
+            && endpointKeys.has(route['routing-table'] + ':' + normPrefix(route['dst-address'])));
+        if (conflict) throw new Error(`مسیر ${conflict['dst-address']} از ${conflict.gateway} با خروجی انتخاب‌شده تداخل دارد.`);
         if (defaults.some(route => !uplinks.has(route.gateway) && route.comment !== upstreamRouteTag
+            && route.comment !== 'Exitflow mv2tr via modem'
             && !/^(default|Mullvad Route) via (exit|totr)$/i.test(route.comment || ''))) {
             throw new Error('جدول mv2tr مسیر پیش‌فرض دیگری دارد. تداخل مسیر را روی روتر بررسی کنید.');
         }
 
         const updated = [];
+        const createdPaths = [];
         try {
             if (!nats.some(row => row.chain === 'srcnat' && row.action === 'masquerade'
                 && row['out-interface'] === name && !isTrue(row.disabled)
@@ -11040,16 +10662,32 @@
                 || defaults.find(route => route.gateway === name) || defaults[0];
             async function changeRoute(route, patch) {
                 const path = uplinkRoutePath + '/' + assertId(route['.id']);
-                const original = { gateway: route.gateway, comment: route.comment || '', disabled: isTrue(route.disabled) ? 'yes' : 'no' };
+                const original = { gateway: route.gateway, comment: route.comment || '', disabled: isTrue(route.disabled) ? 'yes' : 'no', 'pref-src': route['pref-src'] || '' };
                 updated.push({ path, ...Object.fromEntries(Object.keys(patch).map(key => [key, original[key]])) });
                 await apiFetch(path, 'PATCH', patch);
             }
             for (const route of endpointRoutes) {
-                if (route.gateway !== name) await changeRoute(route, { gateway: name });
+                if (route.gateway === name) continue;
+                const patch = { gateway: name };
+                if (String(route.comment || '').startsWith('Exitflow endpoint via modem ')) {
+                    patch.comment = relayEndpointRouteTag + relayOwners.get(normPrefix(route['dst-address']));
+                    if (route['pref-src']) patch['pref-src'] = '';
+                }
+                await changeRoute(route, patch);
+            }
+            for (const [prefix, owner] of relayOwners) {
+                if (enabled.some(row => row['routing-table'] === 'main' && normPrefix(row['dst-address']) === prefix)) continue;
+                const created = await apiFetch(uplinkRoutePath, 'PUT', {
+                    'dst-address': prefix, 'routing-table': 'main', gateway: name, comment: relayEndpointRouteTag + owner
+                });
+                const id = asId(created);
+                if (id) createdPaths.push(uplinkRoutePath + '/' + assertId(id));
             }
             if (primary) {
                 if (primary.gateway !== name || primary.comment !== upstreamRouteTag) {
-                    await changeRoute(primary, { gateway: name, comment: upstreamRouteTag });
+                    const patch = { gateway: name, comment: upstreamRouteTag };
+                    if (primary['pref-src'] && primary.comment === 'Exitflow mv2tr via modem') patch['pref-src'] = '';
+                    await changeRoute(primary, patch);
                 }
                 for (const route of defaults.filter(route => route !== primary)) {
                     await changeRoute(route, { disabled: 'yes' });
@@ -11059,8 +10697,12 @@
                     'dst-address': '0.0.0.0/0', 'routing-table': 'mv2tr', gateway: name, comment: upstreamRouteTag
                 });
             }
+            await disableLegacyRelayFailover();
         } catch (error) {
             let restoreFailed = false;
+            for (const path of createdPaths.reverse()) {
+                try { await apiFetch(path, 'DELETE'); } catch { restoreFailed = true; }
+            }
             for (const { path, ...patch } of updated.reverse()) {
                 try {
                     await apiFetch(path, 'PATCH', patch);

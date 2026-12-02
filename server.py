@@ -1,3 +1,4 @@
+import hmac
 import json
 import re
 import sqlite3
@@ -9,6 +10,7 @@ import urllib.request
 import urllib.error
 import os
 
+ASSET_ROOT = os.path.dirname(os.path.abspath(__file__))
 START_PORT = 8080
 HTML_CANDIDATES = [
     "index.html",
@@ -41,6 +43,17 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        token = getattr(self.server, "desktop_token", None)
+        if token is not None and not hmac.compare_digest(
+            self.headers.get("X-Exitflow-Desktop", "").encode("utf-8"), token
+        ):
+            self.send_error(403)
+            return False
+        return True
+
     def log_message(self, format, *args):
         pass
 
@@ -53,7 +66,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/" or self.path == "/index.html":
-            html_file = next((f for f in HTML_CANDIDATES if os.path.exists(f)), None)
+            candidates = (os.path.join(ASSET_ROOT, name) for name in HTML_CANDIDATES)
+            html_file = next((path for path in candidates if os.path.isfile(path)), None)
             if not html_file:
                 self.send_response(404)
                 self.send_header("Content-Type", "text/html; charset=utf-8")

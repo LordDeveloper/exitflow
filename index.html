@@ -2168,7 +2168,7 @@
         }
     }
 
-    async function moveItem(resourcePath, id) {
+    async function moveItem(resourcePath, id, session = null) {
         const safeId = assertId(id);
         const variants = [
             { numbers: safeId, destination: '0' },
@@ -2178,7 +2178,7 @@
         let lastError = null;
         for (const body of variants) {
             try {
-                await apiFetch(`${resourcePath}/move`, 'POST', body);
+                await apiFetch(`${resourcePath}/move`, 'POST', body, 12000, session);
                 return;
             } catch (err) {
                 if (/before itself/i.test(err.message)) return;
@@ -5008,6 +5008,8 @@
         return 'اینترنت کلاینت‌های ' + cidr.subnet + ' از مودم ' + current.gateway + ' خارج می‌شود. DHCP مشترک روشن می‌ماند.';
     }
 
+    const activeModemPingSources = new Set();
+
     async function pingModemInternet(modem) {
         const heading = 'پینگ اینترنت · ' + modemDisplayName(modem);
         const target = '8.8.8.8';
@@ -5019,21 +5021,61 @@
         const session = { base: getBaseUrl(), headers: getAuthHeaders(false) };
         const router = (path, method, body, timeout) => apiFetch(path, method, body, timeout, session);
         const table = 'ef-ping-' + Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16)).join('');
+        const source = session.base + ':' + modem.chrAddress;
+        if (activeModemPingSources.has(source)) {
+            showRelayToast(heading, 'تست دیگری با همین آدرس CHR در حال اجراست.', true);
+            return;
+        }
+        activeModemPingSources.add(source);
         let tableId;
         let routeId;
+        let ruleId;
         let routeAttempted = false;
+        let ruleAttempted = false;
         let message;
         let failed;
         try {
             tableId = asId(await router('/routing/table', 'PUT', { name: table, fib: 'yes' }));
+            for (let attempt = 0; attempt < 5; attempt++) {
+                const entry = asList(await router('/routing/table?name=' + table))
+                    .find(row => row.name === table && isTrue(row.fib) && !isTrue(row.disabled));
+                if (entry) {
+                    tableId ||= entry['.id'];
+                    break;
+                }
+                if (attempt === 4) throw new Error('جدول موقت روی CHR آماده نشد.');
+                await new Promise(resolve => setTimeout(resolve, 300));
+            }
             routeAttempted = true;
             routeId = asId(await router('/ip/route', 'PUT', {
                 'dst-address': target + '/32', gateway: modem.gateway + '%' + modem.iface,
                 'routing-table': table, comment: table
             }));
-            const response = await router('/ping', 'POST', {
-                address: target, count: String(count), 'src-address': modem.chrAddress, 'routing-table': table
-            }, 15000);
+            const ping = { address: target, count: String(count), 'src-address': modem.chrAddress };
+            const tableRejected = /unknown routing table|(?:unknown|invalid) (?:argument|parameter).*routing-table|does not match any value of routing-table/i;
+            let response;
+            try {
+                response = await router('/ping', 'POST', { ...ping, 'routing-table': table }, 15000);
+                const rejected = asList(response).find(row => tableRejected.test(String(row.status || '')));
+                if (rejected) throw new Error(rejected.status);
+            } catch (error) {
+                if (!tableRejected.test(error.message)) throw error;
+                // Some RouterOS builds reject custom tables in /ping even when the FIB table exists.
+                ruleAttempted = true;
+                ruleId = asId(await router('/routing/rule', 'PUT', {
+                    'src-address': modem.chrAddress + '/32', 'dst-address': target + '/32',
+                    action: 'lookup-only-in-table', table, comment: table
+                }));
+                let rules = asList(await router('/routing/rule'));
+                ruleId ||= rules.find(row => row.comment === table && row.table === table)?.['.id'];
+                if (!ruleId) throw new Error('قانون موقت پینگ روی CHR پیدا نشد.');
+                if (rules[0]?.['.id'] !== ruleId) {
+                    await moveItem('/routing/rule', ruleId, session);
+                    rules = asList(await router('/routing/rule'));
+                }
+                if (rules[0]?.['.id'] !== ruleId) throw new Error('اولویت قانون موقت پینگ تأیید نشد.');
+                response = await router('/ping', 'POST', ping, 15000);
+            }
             const summary = summarizePing(response);
             failed = summary.received === 0;
             message = failed
@@ -5046,6 +5088,7 @@
             // Use the original router session even if the dashboard has switched routers.
             let cleanupFailed = false;
             for (const [path, filter, field, id, attempted] of [
+                ['/routing/rule', 'comment', 'comment', ruleId, ruleAttempted],
                 ['/ip/route', 'routing-table', 'routing-table', routeId, routeAttempted],
                 ['/routing/table', 'name', 'name', tableId, true]
             ]) {
@@ -5063,6 +5106,7 @@
                 failed = true;
                 message += ' · پاک کردن مسیر موقت روی CHR تأیید نشد.';
             }
+            activeModemPingSources.delete(source);
             showRelayToast(heading, message, failed);
         }
     }

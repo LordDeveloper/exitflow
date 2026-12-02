@@ -126,7 +126,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     self.send_error(403)
                     return
                 length = int(self.headers.get("Content-Length", "0"))
-                max_size = 2 * 1024 * 1024 if self.path == "/dashboard/relays" else 8192
+                limits = {"/dashboard/relays": 2 * 1024 * 1024, "/dashboard/backup/restore": 24 * 1024 * 1024}
+                max_size = limits.get(self.path, 8192)
                 if not 0 < length <= max_size:
                     raise ValueError("Invalid request size")
                 payload = json.loads(self.rfile.read(length))

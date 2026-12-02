@@ -1,7 +1,10 @@
 import base64
 import binascii
 from contextlib import closing
+import gzip
 import hashlib
+import io
+import math
 import ipaddress
 import json
 import os
@@ -11,6 +14,7 @@ import re
 import sqlite3
 import time
 import urllib.request
+import zlib
 
 from generator import URL
 
@@ -359,6 +363,104 @@ def pick_credential(connection, usage=None, credential_id=None):
     return random.choice(available)
 
 
+BACKUP_FORMAT = "exitflow-panel"
+BACKUP_LIMIT = 16 * 1024 * 1024
+BACKUP_BROWSER_FIELDS = {"routerIp", "username", "showWired", "groupByInterface"}
+BACKUP_CREDENTIAL_FIELDS = ("id", "name", "private_key", "address", "dns", "created_at", "updated_at")
+
+
+def backup_browser_settings(value):
+    if not isinstance(value, dict) or any(
+        key not in BACKUP_BROWSER_FIELDS or not isinstance(item, str) or len(item) > 1024
+        for key, item in value.items()
+    ):
+        raise ValueError("تنظیمات مرورگر در بکاپ نامعتبر است.")
+    return value
+
+
+def export_panel_backup(connection, settings, browser):
+    credentials = [
+        dict(zip(BACKUP_CREDENTIAL_FIELDS, row))
+        for row in connection.execute(
+            "SELECT id, name, private_key, address, dns, created_at, updated_at FROM credentials ORDER BY id"
+        )
+    ]
+    sequence = connection.execute("SELECT seq FROM sqlite_sequence WHERE name='credentials'").fetchone()
+    document = {
+        "format": BACKUP_FORMAT, "version": 1, "created_at": int(time.time()),
+        "settings": settings, "credentials": credentials, "credential_sequence": sequence[0] if sequence else 0,
+        "browser": backup_browser_settings(browser),
+    }
+    raw = json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if len(raw) > BACKUP_LIMIT:
+        raise ValueError("حجم تنظیمات برای ساخت بکاپ بیش از حد مجاز است.")
+    compressed = gzip.compress(raw, mtime=0)
+    if len(compressed) > BACKUP_LIMIT:
+        raise ValueError("حجم تنظیمات برای ساخت بکاپ بیش از حد مجاز است.")
+    return {"archive": base64.b64encode(compressed).decode("ascii")}
+
+
+def restore_panel_backup(connection, archive):
+    if not isinstance(archive, str):
+        raise ValueError("فایل بکاپ را انتخاب کنید.")
+    try:
+        compressed = base64.b64decode(archive, validate=True)
+        if len(compressed) > BACKUP_LIMIT:
+            raise ValueError
+        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
+            raw = stream.read(BACKUP_LIMIT + 1)
+        if len(raw) > BACKUP_LIMIT:
+            raise ValueError
+        document = json.loads(raw)
+    except (ValueError, EOFError, OSError, RecursionError, zlib.error):
+        raise ValueError("فایل بکاپ خراب است یا حجم مجاز نمی‌باشد.") from None
+    if not isinstance(document, dict) or document.get("format") != BACKUP_FORMAT or document.get("version") != 1:
+        raise ValueError("نسخه یا قالب فایل بکاپ Exitflow معتبر نیست.")
+    settings, credentials = document.get("settings"), document.get("credentials")
+    if not isinstance(settings, dict) or not isinstance(credentials, list):
+        raise ValueError("ساختار تنظیمات بکاپ معتبر نیست.")
+    browser = backup_browser_settings(document.get("browser", {}))
+    sequence = document.get("credential_sequence", 0)
+    if type(sequence) is not int or not 0 <= sequence < 2**63 - 1:
+        raise ValueError("شناسه‌های بکاپ معتبر نیستند.")
+    rows = []
+    for row in credentials:
+        if not isinstance(row, dict) or set(row) != set(BACKUP_CREDENTIAL_FIELDS):
+            raise ValueError("ساختار کلیدهای Mullvad در بکاپ معتبر نیست.")
+        credential_id = row["id"]
+        if type(credential_id) is not int or not 0 < credential_id < 2**63 - 1:
+            raise ValueError("شناسهٔ کلید نامعتبر است.")
+        if any(not isinstance(row[key], str) for key in ("name", "private_key", "address", "dns")):
+            raise ValueError("دادهٔ کلید نامعتبر است.")
+        normalize_credential_fields(row["name"], row["private_key"], row["address"], row["dns"])
+        for key in ("created_at", "updated_at"):
+            if not isinstance(row[key], (int, float)) or not 0 <= row[key] <= 1e12 or not math.isfinite(row[key]):
+                raise ValueError("زمان ثبت کلید نامعتبر است.")
+        rows.append(tuple(row[key] for key in BACKUP_CREDENTIAL_FIELDS))
+    # Validate that all settings can be serialized before changing the database.
+    try:
+        json.dumps(settings, allow_nan=False)
+    except (ValueError, RecursionError):
+        raise ValueError("مقادیر تنظیمات در بکاپ معتبر نیستند.") from None
+    previous = connection.execute("SELECT seq FROM sqlite_sequence WHERE name='credentials'").fetchone()
+    connection.execute("DELETE FROM settings")
+    connection.execute("DELETE FROM credentials")
+    write_database(connection, settings)
+    try:
+        connection.executemany(
+            "INSERT INTO credentials (id, name, private_key, address, dns, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    except sqlite3.IntegrityError:
+        raise ValueError("فایل بکاپ کلید، آدرس یا شناسهٔ تکراری دارد.") from None
+    connection.execute("DELETE FROM sqlite_sequence WHERE name='credentials'")
+    connection.execute(
+        "INSERT INTO sqlite_sequence (name, seq) VALUES ('credentials', ?)",
+        (max(sequence, previous[0] if previous else 0, max((row[0] for row in rows), default=0)),),
+    )
+    return {"browser": browser, "settings": len(settings), "credentials": len(rows)}
+
+
 def dispatch(path, method, payload):
     if path == "/dashboard/relays" and method == "POST":
         catalog = normalize_catalog(payload["relays"]) if "relays" in payload else load_catalog()
@@ -369,6 +471,12 @@ def dispatch(path, method, payload):
         if method == "POST":
             connection.execute("BEGIN IMMEDIATE")
         db = read_database(connection)
+        if method == "POST" and path == "/dashboard/backup/export":
+            return export_panel_backup(connection, db, payload.get("browser", {}))
+        if method == "POST" and path == "/dashboard/backup/restore":
+            if payload.get("confirmation") != "CONFIRM":
+                raise ValueError("برای بازیابی، عبارت CONFIRM را وارد کنید.")
+            return restore_panel_backup(connection, payload.get("archive"))
         if path == "/dashboard/client-names":
             names = db.get("client_names", {})
             if method == "GET":

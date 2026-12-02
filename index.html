@@ -962,7 +962,15 @@
         .relay-toast { display: grid; gap: 5px; padding: 11px 14px; border: 1px solid #33795b; border-inline-start: 4px solid #50cf8c; border-radius: 10px; background: #142a24; color: #e1f8eb; box-shadow: 0 8px 24px #02080c88; overflow-wrap: anywhere; }
         .relay-toast[data-failed="true"] { border-color: #a94a55; border-inline-start-color: #f87171; }
         .relay-toast span { color: #afd2c1; font-size: 12px; }
-    </style>
+        .backup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 14px; }
+    .backup-card { display: grid; align-content: start; gap: 10px; padding: 18px; border: 1px solid var(--border); border-radius: 12px; }
+    .backup-card h3, .backup-card p { margin: 0; }
+    .backup-card button { justify-self: start; width: auto; }
+    .backup-card label { display: grid; gap: 6px; }
+    .backup-card input { min-width: 0; width: 100%; }
+    .backup-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: #19304a; color: #7dd3fc; font-size: 19px; }
+    .backup-card form { display: grid; gap: 10px; }
+</style>
 </head>
 <body>
 <div id="relayToasts" class="relay-toasts" role="status" aria-live="polite" aria-atomic="false"></div>
@@ -1022,6 +1030,7 @@
             <button type="button" class="tab" data-tab="chr" role="tab" aria-selected="false" aria-controls="tabChr">تنظیمات DHCP</button>
             <button type="button" class="tab" data-tab="wireguard" role="tab" aria-selected="false" aria-controls="tabWireguard">اینترفیس‌های WireGuard <span class="tab-count" id="wgTabCount">0</span></button>
             <button type="button" class="tab" data-tab="interfaces" role="tab" aria-selected="false" aria-controls="tabInterfaces">مدیریت اینترفیس‌ها</button>
+            <button type="button" class="tab" data-tab="backup" role="tab" aria-selected="false" aria-controls="tabBackup">پشتیبان‌گیری</button>
             <button type="button" class="tab" data-tab="credentials" role="tab" aria-selected="false" aria-controls="tabCredentials">کلیدهای Mullvad <span class="tab-count" id="credentialsTabCount">0</span></button>
         </div>
         <div class="tab-live">
@@ -1167,6 +1176,58 @@
             <button type="button" id="applyConsoleDnsBtn">اعمال تنظیمات DNS کنسول</button>
             <p id="mullvadUpstreamStatus" role="status"></p>
             <div id="interfaceCards" class="client-cards"></div>
+        </section>
+    </div>
+
+    <div id="tabBackup" class="tab-panel" role="tabpanel" hidden>
+        <section class="card">
+            <h2>پشتیبان‌گیری Exitflow</h2>
+            <div class="backup-grid">
+                <article class="backup-card">
+                    <span class="backup-icon" aria-hidden="true">↓</span>
+                    <h3>دانلود بکاپ</h3>
+                    <p class="muted">تنظیمات ذخیره‌شدهٔ پنل و کلیدهای Mullvad در فایل JSON فشرده قرار می‌گیرند. فایل را محرمانه نگه دارید.</p>
+                    <button id="panelBackupDownload" type="button">دانلود <bdi>.json.gz</bdi></button>
+                </article>
+                <article class="backup-card">
+                    <span class="backup-icon" aria-hidden="true">↑</span>
+                    <h3>بازیابی بکاپ</h3>
+                    <p class="muted">بازیابی، تنظیمات محلی فعلی پنل را با محتوای فایل جایگزین می‌کند.</p>
+                    <form id="panelBackupRestore">
+                        <label>فایل بکاپ<input type="file" id="panelBackupFile" accept=".gz,application/gzip" required></label>
+                        <label>عبارت <bdi>CONFIRM</bdi> را وارد کنید
+                            <input id="panelBackupConfirm" dir="ltr" autocomplete="off" required>
+                        </label>
+                        <button id="panelBackupApply" type="submit" class="danger" disabled>بازیابی تنظیمات</button>
+                    </form>
+                </article>
+            </div>
+            <p id="panelBackupStatus" role="status"></p>
+            <details>
+                <summary>بکاپ تنظیمات خود CHR</summary>
+                <p class="muted">بکاپ بومی شامل DHCP، مسیرها، فایروال و تونل‌های روتر است. برای انتقال فایل <bdi>.backup</bdi> بین CHR و کامپیوتر، از <bdi>Files</bdi> در WinBox استفاده کنید.</p>
+                <div class="backup-grid">
+                    <article class="backup-card">
+                        <h3>ساخت بکاپ روی CHR</h3>
+                        <form id="chrNativeBackupSave">
+                            <label>رمز فایل<input type="password" name="password" autocomplete="new-password" required></label>
+                            <button type="submit">ساخت بکاپ رمزدار</button>
+                        </form>
+                    </article>
+                    <article class="backup-card">
+                        <h3>بازیابی CHR</h3>
+                        <p class="muted">روتر با تنظیمات فایل جایگزین و راه‌اندازی مجدد می‌شود. دسترسی مدیریت ممکن است تغییر کند.</p>
+                        <button type="button" id="chrNativeBackupRefresh">خواندن فایل‌های روتر</button>
+                        <form id="chrNativeBackupRestore">
+                            <label>فایل روی CHR<select name="archive" required></select></label>
+                            <label>رمز فایل<input type="password" name="password" autocomplete="off"></label>
+                            <label>عبارت <bdi>CONFIRM</bdi><input name="confirmation" dir="ltr" autocomplete="off" required></label>
+                            <button type="submit" class="danger">بازیابی و راه‌اندازی مجدد</button>
+                        </form>
+                    </article>
+                </div>
+                <p id="chrNativeBackupStatus" role="status"></p>
+            </details>
         </section>
     </div>
 
@@ -3841,6 +3902,7 @@
         if (name === 'interfaces') void loadPanel('tabInterfaces', loadInterfacePanel);
         document.getElementById('tabWireguard').hidden = name !== 'wireguard';
         document.getElementById('tabCredentials').hidden = name !== 'credentials';
+        document.getElementById('tabBackup').hidden = name !== 'backup';
         document.getElementById('tabChr').hidden = name !== 'chr';
         if (name === 'chr') void loadPanel('tabChr', () => runChrDhcpAction());
         document.querySelectorAll('#mainTabs .tab').forEach((button) => {
@@ -7563,6 +7625,172 @@
         if (!response.ok) throw new Error(result.error || 'خطا در سرور محلی');
         return result;
     }
+
+    const backupBrowserFields = { routerIp: LS_IP, username: LS_USER, showWired: LS_WIRED, groupByInterface: LS_GROUP };
+    const panelBackupDownload = document.getElementById('panelBackupDownload');
+    const panelBackupFile = document.getElementById('panelBackupFile');
+    const panelBackupConfirm = document.getElementById('panelBackupConfirm');
+    const panelBackupApply = document.getElementById('panelBackupApply');
+    const panelBackupStatus = document.getElementById('panelBackupStatus');
+
+    function updatePanelBackupApply() {
+        panelBackupApply.disabled = panelBackupDownload.disabled || panelBackupConfirm.disabled || !panelBackupFile.files.length
+            || panelBackupConfirm.value !== 'CONFIRM';
+    }
+
+    panelBackupFile.addEventListener('change', updatePanelBackupApply);
+    panelBackupConfirm.addEventListener('input', updatePanelBackupApply);
+    panelBackupDownload.addEventListener('click', async () => {
+        panelBackupDownload.disabled = panelBackupApply.disabled = true;
+        panelBackupStatus.textContent = 'در حال ساخت بکاپ…';
+        try {
+            const browser = Object.fromEntries(Object.entries(backupBrowserFields).flatMap(([name, key]) => {
+                const value = localStorage.getItem(key);
+                return value === null ? [] : [[name, value]];
+            }));
+            const { archive } = await localDashboard('backup/export', { browser });
+            const bytes = Uint8Array.from(atob(archive), char => char.charCodeAt(0));
+            const url = URL.createObjectURL(new Blob([bytes], { type: 'application/gzip' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'exitflow-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json.gz';
+            document.body.append(link);
+            link.click();
+            link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            panelBackupStatus.textContent = 'فایل بکاپ آماده شد.';
+        } catch (error) {
+            panelBackupStatus.textContent = error.message;
+        } finally {
+            panelBackupDownload.disabled = false;
+            updatePanelBackupApply();
+        }
+    });
+    document.getElementById('panelBackupRestore').addEventListener('submit', async event => {
+        event.preventDefault();
+        const file = panelBackupFile.files[0];
+        if (!file || panelBackupConfirm.value !== 'CONFIRM' || panelBackupConfirm.disabled || panelBackupDownload.disabled) return;
+        if (file.size > 16 * 1024 * 1024) {
+            panelBackupStatus.textContent = 'حجم فایل بکاپ بیش از حد مجاز است.';
+            return;
+        }
+        panelBackupFile.disabled = panelBackupConfirm.disabled = panelBackupApply.disabled = panelBackupDownload.disabled = true;
+        panelBackupStatus.textContent = 'در حال بازیابی تنظیمات…';
+        try {
+            const archive = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.addEventListener('load', () => resolve(String(reader.result).split(',')[1]));
+                reader.addEventListener('error', () => reject(new Error('خواندن فایل بکاپ ناموفق بود.')));
+                reader.readAsDataURL(file);
+            });
+            const restored = await localDashboard('backup/restore', { archive, confirmation: 'CONFIRM' });
+            try {
+                for (const [name, key] of Object.entries(backupBrowserFields)) {
+                    if (Object.hasOwn(restored.browser, name)) localStorage.setItem(key, restored.browser[name]);
+                    else localStorage.removeItem(key);
+                }
+                localStorage.removeItem(LS_PASS);
+                localStorage.removeItem(LS_LOGGED_IN);
+            } catch {
+                panelBackupStatus.textContent = 'داده‌های پنل بازیابی شد، اما ذخیرهٔ ترجیحات مرورگر ممکن نبود. صفحه را تازه‌سازی کنید.';
+                return;
+            }
+            window.location.reload();
+        } catch (error) {
+            panelBackupStatus.textContent = error.message;
+        } finally {
+            panelBackupFile.disabled = panelBackupConfirm.disabled = panelBackupDownload.disabled = false;
+            updatePanelBackupApply();
+        }
+    });
+
+    const chrNativeBackupStatus = document.getElementById('chrNativeBackupStatus');
+    const chrNativeBackupRestore = document.getElementById('chrNativeBackupRestore');
+    let chrNativeBackupBusy = false;
+
+    async function runNativeBackupAction(action) {
+        if (chrNativeBackupBusy) return;
+        if (!monitoring) {
+            chrNativeBackupStatus.textContent = 'ابتدا به CHR متصل شوید.';
+            return;
+        }
+        chrNativeBackupBusy = true;
+        const buttons = [...document.querySelectorAll('#chrNativeBackupSave button, #chrNativeBackupRestore button, #chrNativeBackupRefresh')];
+        buttons.forEach(button => { button.disabled = true; });
+        try {
+            await action();
+        } catch {
+            chrNativeBackupStatus.textContent = 'درخواست بکاپ روی CHR تأیید نشد. اتصال، مجوز کاربر و وضعیت روتر را بررسی کنید.';
+        } finally {
+            buttons.forEach(button => { button.disabled = false; });
+            chrNativeBackupBusy = false;
+        }
+    }
+
+    async function readNativeBackupFiles() {
+        const rows = await apiList('/file?.proplist=name');
+        return rows.filter(row => typeof row.name === 'string' && /\.backup$/i.test(row.name));
+    }
+
+    document.getElementById('chrNativeBackupRefresh').addEventListener('click', () => void runNativeBackupAction(async () => {
+        const files = await readNativeBackupFiles();
+        const select = chrNativeBackupRestore.elements.archive;
+        select.replaceChildren(new Option('انتخاب فایل', ''), ...files.map(row => new Option(row.name, row.name)));
+        chrNativeBackupStatus.textContent = files.length ? 'فهرست فایل‌های بکاپ خوانده شد.' : 'فایل .backup روی CHR پیدا نشد.';
+    }));
+    document.getElementById('chrNativeBackupSave').addEventListener('submit', event => {
+        event.preventDefault();
+        const input = event.currentTarget.elements.password;
+        const password = input.value;
+        if (!password) return;
+        void runNativeBackupAction(async () => {
+            const name = 'exitflow-chr-' + new Date().toISOString().replace(/[:.]/g, '-');
+            chrNativeBackupStatus.textContent = 'در حال ساخت بکاپ روی CHR…';
+            try {
+                await apiFetch('/system/backup/save', 'POST', { name, password, encryption: 'aes-sha256' }, 60000);
+                const files = await readNativeBackupFiles();
+                if (!files.some(row => row.name === name + '.backup')) throw new Error('Backup not listed');
+                chrNativeBackupStatus.textContent = name + '.backup روی CHR ساخته شد. فایل را از WinBox دانلود کنید.';
+            } finally {
+                input.value = '';
+            }
+        });
+    });
+    chrNativeBackupRestore.addEventListener('submit', event => {
+        event.preventDefault();
+        const fields = event.currentTarget.elements;
+        const archive = fields.archive.value;
+        const password = fields.password.value;
+        if (!archive || fields.confirmation.value !== 'CONFIRM') {
+            chrNativeBackupStatus.textContent = 'فایل را انتخاب کنید و عبارت CONFIRM را کامل وارد کنید.';
+            return;
+        }
+        void runNativeBackupAction(async () => {
+            const router = getBaseUrl();
+            const files = await readNativeBackupFiles();
+            if (!monitoring || getBaseUrl() !== router) {
+                chrNativeBackupStatus.textContent = 'اتصال CHR تغییر کرد. دوباره فایل را انتخاب کنید.';
+                return;
+            }
+            if (!files.some(row => row.name === archive)) {
+                chrNativeBackupStatus.textContent = 'فایل انتخاب‌شده دیگر روی CHR نیست.';
+                return;
+            }
+            if (!window.confirm('تنظیمات فعلی CHR جایگزین و روتر راه‌اندازی مجدد شود؟')) return;
+            chrNativeBackupStatus.textContent = 'در حال ارسال درخواست بازیابی به CHR…';
+            const payload = { name: archive };
+            if (password) payload.password = password;
+            try {
+                await apiFetch('/system/backup/load', 'POST', payload, 60000);
+                chrNativeBackupStatus.textContent = 'درخواست بازیابی پذیرفته شد. پس از راه‌اندازی مجدد، وضعیت CHR را بررسی کنید.';
+            } catch {
+                chrNativeBackupStatus.textContent = 'پاسخ بازیابی تأیید نشد. ممکن است روتر در حال راه‌اندازی مجدد باشد. پیش از تلاش دوباره وضعیت روتر را در WinBox بررسی کنید.';
+            } finally {
+                fields.password.value = '';
+                fields.confirmation.value = '';
+            }
+        });
+    });
 
     async function loadInstalledRelays() {
         if (!monitoring) {

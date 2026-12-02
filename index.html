@@ -5034,25 +5034,28 @@
         let ruleAttempted = false;
         let message;
         let failed;
+        let stage = 'ساخت جدول موقت';
+        const tableRejected = /unknown routing table|(?:unknown|invalid) (?:argument|parameter).*routing-table|does not match any value of routing-table|routing table.*(?:not found|does not exist)/i;
         try {
             tableId = asId(await router('/routing/table', 'PUT', { name: table, fib: 'yes' }));
-            for (let attempt = 0; attempt < 5; attempt++) {
-                const entry = asList(await router('/routing/table?name=' + table))
-                    .find(row => row.name === table && isTrue(row.fib) && !isTrue(row.disabled));
-                if (entry) {
-                    tableId ||= entry['.id'];
-                    break;
-                }
-                if (attempt === 4) throw new Error('جدول موقت روی CHR آماده نشد.');
-                await new Promise(resolve => setTimeout(resolve, 300));
-            }
-            routeAttempted = true;
-            routeId = asId(await router('/ip/route', 'PUT', {
+            stage = 'ثبت مسیر موقت به مودم';
+            const route = {
                 'dst-address': target + '/32', gateway: modem.gateway + '%' + modem.iface,
                 'routing-table': table, comment: table
-            }));
+            };
+            routeAttempted = true;
+            // Registering the route is the readiness check. Some REST responses omit the FIB flag.
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    routeId = asId(await router('/ip/route', 'PUT', route));
+                    break;
+                } catch (error) {
+                    if (attempt === 4 || !tableRejected.test(error.message)) throw error;
+                    await new Promise(resolve => setTimeout(resolve, 300));
+                }
+            }
+            stage = 'پینگ اینترنت مودم';
             const ping = { address: target, count: String(count), 'src-address': modem.chrAddress };
-            const tableRejected = /unknown routing table|(?:unknown|invalid) (?:argument|parameter).*routing-table|does not match any value of routing-table/i;
             let response;
             try {
                 response = await router('/ping', 'POST', { ...ping, 'routing-table': table }, 15000);
@@ -5083,19 +5086,18 @@
                 : `${target} · ${summary.received} از ${summary.sent || count} پاسخ` + (summary.avg ? ' · ' + summary.avg : '');
         } catch (error) {
             failed = true;
-            message = 'تست اجرا نشد: ' + error.message;
+            message = 'تست اجرا نشد (' + stage + '): ' + error.message;
         } finally {
             // Use the original router session even if the dashboard has switched routers.
             let cleanupFailed = false;
-            for (const [path, filter, field, id, attempted] of [
-                ['/routing/rule', 'comment', 'comment', ruleId, ruleAttempted],
-                ['/ip/route', 'routing-table', 'routing-table', routeId, routeAttempted],
-                ['/routing/table', 'name', 'name', tableId, true]
+            for (const [path, field, id, attempted] of [
+                ['/routing/rule', 'comment', ruleId, ruleAttempted],
+                ['/ip/route', 'comment', routeId, routeAttempted],
+                ['/routing/table', 'name', tableId, true]
             ]) {
                 if (!attempted) continue;
                 try {
-                    const row = id ? null : asList(await router(path + '?' + filter + '=' + table))
-                        .find(item => item[field] === table);
+                    const row = id ? null : asList(await router(path)).find(item => item[field] === table);
                     const ownedId = id || row?.['.id'];
                     if (ownedId) await router(path + '/' + assertId(ownedId), 'DELETE');
                 } catch (error) {

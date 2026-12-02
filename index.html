@@ -1516,7 +1516,7 @@
     <p id="desktopUpdateStatus" role="status"></p>
     <div class="desktop-update-actions">
         <button type="button" id="desktopUpdateApply" hidden>دانلود و اعمال</button>
-        <a id="desktopUpdateInstaller" href="/dashboard/desktop-update/installer" download hidden>دانلود نصب‌کننده</a>
+        <button type="button" id="desktopUpdateInstaller" hidden>دانلود نصب‌کننده</button>
         <form method="dialog"><button class="compact">بستن</button></form>
     </div>
 </dialog>
@@ -7769,6 +7769,33 @@
                 status.textContent = 'به‌روزرسانی اعمال نشد. ' + error.message;
             } finally {
                 apply.disabled = false;
+                busy = false;
+            }
+        });
+
+        installer.addEventListener('click', async () => {
+            if (busy) return;
+            busy = true;
+            installer.disabled = true;
+            status.textContent = 'در حال دانلود نصب‌کننده…';
+            try {
+                const response = await fetch('/dashboard/desktop-update/installer', { cache: 'no-store' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const name = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1];
+                if (!name) throw new Error('نام فایل دریافت نشد.');
+                const url = URL.createObjectURL(await response.blob());
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = name;
+                document.body.append(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 30000);
+                status.textContent = 'دانلود آماده شد. بعد از ذخیره، Exitflow را ببند و بسته را نصب کن.';
+            } catch (error) {
+                status.textContent = 'دانلود نصب‌کننده انجام نشد. ' + error.message;
+            } finally {
+                installer.disabled = false;
                 busy = false;
             }
         });

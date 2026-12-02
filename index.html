@@ -5055,12 +5055,19 @@
                 }
             }
             stage = 'پینگ اینترنت مودم';
-            const ping = { address: target, count: String(count), 'src-address': modem.chrAddress };
+            const ping = { address: target, 'src-address': modem.chrAddress };
+            const measure = async (routing) => {
+                // Resolve the modem's next hop before counting any measured probes.
+                for (const probes of [1, count]) {
+                    const result = await router('/ping', 'POST', { ...ping, ...routing, count: String(probes) }, 15000);
+                    const rejected = asList(result).find(row => tableRejected.test(String(row.status || '')));
+                    if (rejected) throw new Error(rejected.status);
+                    if (probes === count) return result;
+                }
+            };
             let response;
             try {
-                response = await router('/ping', 'POST', { ...ping, 'routing-table': table }, 15000);
-                const rejected = asList(response).find(row => tableRejected.test(String(row.status || '')));
-                if (rejected) throw new Error(rejected.status);
+                response = await measure({ 'routing-table': table });
             } catch (error) {
                 if (!tableRejected.test(error.message)) throw error;
                 // Some RouterOS builds reject custom tables in /ping even when the FIB table exists.
@@ -5077,7 +5084,7 @@
                     rules = asList(await router('/routing/rule'));
                 }
                 if (rules[0]?.['.id'] !== ruleId) throw new Error('اولویت قانون موقت پینگ تأیید نشد.');
-                response = await router('/ping', 'POST', ping, 15000);
+                response = await measure({});
             }
             const summary = summarizePing(response);
             failed = summary.received === 0;

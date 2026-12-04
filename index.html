@@ -8138,6 +8138,7 @@
         const paths = {
             power: 'M12 2v10 M6 5a9 9 0 1 0 12 0',
             ping: 'M2 12h5l3-7 4 14 3-7h5',
+            publicIp: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M3 12h18 M12 3c5 5 5 13 0 18-5-5-5-13 0-18',
             trace: 'M5 6h14 M5 12h10 M5 18h6 M2 6h.01 M2 12h.01 M2 18h.01',
             restart: 'M20 7v5h-5 M20 12a8 8 0 1 0-2 5',
             remove: 'M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7',
@@ -10041,6 +10042,97 @@
         }
     });
 
+    const uplinkIpTests = new Set();
+
+    async function testUplinkPublicIp(name) {
+        if (!monitoring) return;
+        const heading = 'IP خروجی · ' + name;
+        const target = '1.1.1.1';
+        const destination = target + '/32';
+        const session = { base: getBaseUrl(), headers: getAuthHeaders(false) };
+        if (uplinkIpTests.has(session.base)) {
+            showRelayToast(heading, 'صبر کنید تا بررسی IP اینترفیس دیگر تمام شود.', true);
+            return;
+        }
+        uplinkIpTests.add(session.base);
+        const router = (path, method, body, timeout) => apiFetch(path, method, body, timeout, session);
+        const table = 'ef-ip-' + Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16)).join('');
+        const resources = [];
+        async function add(path, fields, key) {
+            const resource = { path, key, value: fields[key], id: null };
+            resources.unshift(resource);
+            resource.id = asId(await router(path, 'PUT', fields));
+            return resource;
+        }
+        async function placeFirst(resource) {
+            let rows = asList(await router(resource.path));
+            resource.id ||= rows.find(row => row[resource.key] === resource.value)?.['.id'];
+            if (!resource.id) throw new Error('قانون موقت روی CHR پیدا نشد.');
+            if (rows[0]?.['.id'] !== resource.id) {
+                await moveItem(resource.path, resource.id, session);
+                rows = asList(await router(resource.path));
+            }
+            if (rows[0]?.['.id'] !== resource.id) throw new Error('اولویت قانون موقت تأیید نشد.');
+        }
+        let message;
+        let failed = false;
+        try {
+            const addresses = asList(await router('/ip/address?.proplist=address,interface,disabled,invalid'));
+            const local = addresses.filter(row => row.interface === name && !isTrue(row.disabled) && !isTrue(row.invalid))
+                .map(row => ipOnly(row.address)).find(ip => isIpv4(ip) && ip !== '0.0.0.0');
+            if (!local) throw new Error('اینترفیس آدرس IPv4 فعال ندارد.');
+            await add('/routing/table', { name: table, fib: 'yes' }, 'name');
+            const route = { 'dst-address': destination, gateway: name, 'routing-table': table, comment: table };
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    await add('/ip/route', route, 'comment');
+                    break;
+                } catch (error) {
+                    if (attempt === 4 || !/unknown routing table|does not match any value of routing-table/i.test(error.message)) throw error;
+                    resources.shift(); // The router explicitly rejected this route.
+                    await new Promise(resolve => setTimeout(resolve, 300));
+                }
+            }
+            const scope = { 'src-address': local + '/32', 'dst-address': destination };
+            const rule = await add('/routing/rule', {
+                ...scope, action: 'lookup-only-in-table', table, comment: table
+            }, 'comment');
+            await placeFirst(rule);
+            const mark = await add('/ip/firewall/mangle', {
+                ...scope, chain: 'output', protocol: 'tcp', 'dst-port': '443', action: 'mark-routing',
+                'new-routing-mark': table, passthrough: 'no', comment: table
+            }, 'comment');
+            await placeFirst(mark);
+            const result = await router('/tool/fetch', 'POST', {
+                url: 'https://' + target + '/cdn-cgi/trace', 'src-address': local, output: 'user',
+                'check-certificate': 'yes-without-crl', 'http-max-redirect-count': '0', duration: '8s'
+            }, 14000);
+            const data = asList(result).find(row => typeof row?.data === 'string')?.data || '';
+            const ip = /^ip=([^\r\n]+)/m.exec(data)?.[1]?.trim();
+            if (!isIpv4(ip)) throw new Error('سرویس بررسی، IPv4 معتبری برنگرداند.');
+            message = ip;
+        } catch (error) {
+            failed = true;
+            message = 'بررسی IP خروجی ناموفق بود. ' + error.message;
+        } finally {
+            let cleanupFailed = false;
+            for (const { path, key, value, id } of resources) {
+                try {
+                    const owned = id || asList(await router(path)).find(row => row[key] === value)?.['.id'];
+                    if (owned) await router(path + '/' + assertId(owned), 'DELETE');
+                } catch (error) {
+                    if (!/404|no such|not found/i.test(error.message)) cleanupFailed = true;
+                }
+            }
+            uplinkIpTests.delete(session.base);
+            if (cleanupFailed) {
+                message += ' · پاک‌سازی تنظیمات موقت روی CHR تأیید نشد.';
+                failed = true;
+            }
+            if (monitoring && getBaseUrl() === session.base) showRelayToast(heading, message, failed);
+        }
+    }
+
     async function testUplinkEndpoint(name, quiet = false) {
         const router = getBaseUrl();
         try {
@@ -10530,7 +10622,9 @@
                 () => testUplinkEndpoint(iface.name), disabled, iface.name);
             const traffic = relayIcon('تست ترافیک', 'traffic', 'info',
                 () => testPeerTraffic(iface.name), disabled, iface.name);
-            card.querySelector('footer').append(route, power, restart, ping, traffic, edit, remove);
+            const publicIp = relayIcon('بررسی IP خروجی', 'publicIp', 'info',
+                () => testUplinkPublicIp(iface.name), disabled, iface.name);
+            card.querySelector('footer').append(route, power, restart, ping, publicIp, traffic, edit, remove);
             paintUplinkDns(card, interfaceDnsByName.get(iface.name));
             return card;
         });

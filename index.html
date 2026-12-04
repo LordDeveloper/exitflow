@@ -3722,7 +3722,7 @@
         const iface = installedRelays?.get(name.startsWith('mv-wg-') ? name.slice(6) : name);
         const target = endpoint
             ? (relayPingAddress(iface) || ipOnly(options && options.endpointAddress))
-            : normalizePingTarget(customTarget);
+            : options.uplinkEndpoint ? customTarget : normalizePingTarget(customTarget);
         if (!target) {
             tell('آدرس مقصد پینگ در دسترس نیست.', true);
             return;
@@ -3737,7 +3737,8 @@
         const pending = { state: 'running', target, endpoint, avg: previousAvg, checkedAt: previous?.checkedAt, text: endpoint ? '' : `در حال فرستادن ${countNum} بسته به ${target}…` };
         peerTests.set(name, pending);
         paintPeerTest(name);
-        const routed = { address: target, count: String(countNum), interface: name };
+        const routed = { address: target, count: String(countNum) };
+        if (!options.uplinkEndpoint) routed.interface = name;
         if (srcAddress) routed['src-address'] = srcAddress;
         try {
             const result = await apiFetch('/ping', 'POST', routed, 25000);
@@ -9831,36 +9832,53 @@
             const tags = new Set(consoleDnsComments(iface.name));
             const ips = addresses.filter(row => tags.has(row.comment) && !isTrue(row.disabled))
                 .map(row => ipOnly(row.address)).filter(isIpv4);
-            return [iface.name, { ips, ip: ips[0], state: isTrue(iface.disabled) ? 'off' : ips.length ? 'ready' : 'pending' }];
+            return [iface.name, { ips, ip: ips[0], state: isTrue(iface.disabled) ? 'off' : ips.length ? 'ready' : 'missing' }];
         }));
         for (const card of interfaceCards.querySelectorAll('[data-uplink-interface]')) {
             paintUplinkDns(card, interfaceDnsByName.get(card.dataset.uplinkInterface));
         }
     }
 
-    function provisionConsoleDns(interfaces, router) {
-        const signature = 'dns4|' + interfaces
-            .filter(iface => iface.name && !/^mv-wg-/i.test(iface.name))
-            .map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1'))
-            .sort()
-            .join('|');
-        if (signature === consoleDnsSignature) return;
+    async function provisionConsoleDns(interfaces, router) {
+        const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name));
+        const signature = 'dns4|' + uplinks.map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1')).sort().join('|');
+        if (signature === consoleDnsSignature) return true;
         const ticket = ++consoleDnsTicket;
-        void ensureConsoleDns(interfaces).then(map => {
-            if (ticket !== consoleDnsTicket || !monitoring || getBaseUrl() !== router) return;
-            interfaceDnsByName = map;
+        const current = () => ticket === consoleDnsTicket && monitoring && getBaseUrl() === router;
+        const paint = () => {
             for (const card of interfaceCards.querySelectorAll('[data-uplink-interface]')) {
-                paintUplinkDns(card, map.get(card.dataset.uplinkInterface));
+                paintUplinkDns(card, interfaceDnsByName.get(card.dataset.uplinkInterface));
             }
+        };
+        for (const iface of uplinks) {
+            if (!interfaceDnsByName.get(iface.name)?.ips?.length) {
+                interfaceDnsByName.set(iface.name, { state: 'pending' });
+            }
+        }
+        paint();
+        try {
+            const map = await ensureConsoleDns(interfaces);
+            if (!current()) return false;
+            interfaceDnsByName = map;
+            paint();
             if ([...map.values()].some(info => info.state === 'error')) {
                 uplinkStatus.textContent = 'ساخت DNS بعضی اینترفیس‌ها کامل نشد. کارت همان اینترفیس جزئیات را نشان می‌دهد.';
-                return;
+                return false;
             }
             consoleDnsSignature = signature;
-        }).catch(error => {
-            if (ticket !== consoleDnsTicket || !monitoring || getBaseUrl() !== router) return;
+            return true;
+        } catch (error) {
+            if (!current()) return false;
+            for (const iface of uplinks) {
+                const previous = interfaceDnsByName.get(iface.name);
+                if (previous?.state === 'pending') {
+                    interfaceDnsByName.set(iface.name, { state: 'error', detail: error.message });
+                }
+            }
+            paint();
             uplinkStatus.textContent = 'DNS کنسول: ' + error.message;
-        });
+            return false;
+        }
     }
 
     function paintUplinkDns(card, info) {
@@ -9906,7 +9924,7 @@
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'ghost compact';
-            button.textContent = 'در حال ساخت…';
+            button.textContent = info?.state === 'pending' ? 'در حال ساخت…' : 'ساخته نشده';
             button.disabled = true;
             addresses.append(button);
             note.textContent = 'فقط برای کلاینت با اینترنت عادی';
@@ -10023,7 +10041,26 @@
         }
     });
 
-    const interfacePingTarget = '1.1.1.1';
+    async function testUplinkEndpoint(name, quiet = false) {
+        const router = getBaseUrl();
+        try {
+            const peers = await apiList(wireguardPeersPath + '?.proplist=interface,disabled,current-endpoint-address,endpoint-address');
+            if (!monitoring || getBaseUrl() !== router) return;
+            const configured = peers.filter(peer => peer.interface === name && !isTrue(peer.disabled));
+            const candidates = configured.flatMap(peer => [peer['current-endpoint-address'], peer['endpoint-address']]);
+            const target = candidates.map(value => String(value || '').trim())
+                .find(value => value !== '0.0.0.0' && value !== '::' &&
+                    (/^[a-zA-Z0-9.-]+$/.test(value) || (/^[a-fA-F0-9:.]+$/.test(value) && value.includes(':'))));
+            if (!target) throw new Error('آدرس سرور در Peer فعال اینترفیس پیدا نشد.');
+            // The public WireGuard endpoint is reached by the router outside the tunnel.
+            await testPeerPath(name, null, target, null, { quiet, uplinkEndpoint: true });
+        } catch (error) {
+            if (!monitoring || getBaseUrl() !== router) return;
+            if (quiet) uplinkStatus.textContent = error.message;
+            else showRelayToast('تست پینگ · ' + name, error.message, true);
+        }
+    }
+
     let interfacePingAllBusy = false;
     const uplinkStatus = document.getElementById('mullvadUpstreamStatus');
     const wireguardPath = '/interface/wireguard';
@@ -10033,7 +10070,9 @@
     document.getElementById('applyConsoleDnsBtn').addEventListener('click', () => {
         void runInterfaceAction(async () => {
             const [interfaces] = await readUplinks();
-            provisionConsoleDns(interfaces, getBaseUrl());
+            consoleDnsSignature = '';
+            const done = await provisionConsoleDns(interfaces, getBaseUrl());
+            if (!done) throw new Error(uplinkStatus.textContent);
         });
     });
 
@@ -10488,7 +10527,7 @@
                     void runInterfaceAction(() => removeUplink(iface), 'اینترفیس حذف شد.');
                 });
             const ping = relayIcon('تست پینگ از اینترفیس', 'ping', 'info',
-                () => testPeerPath(iface.name, null, interfacePingTarget), disabled, iface.name);
+                () => testUplinkEndpoint(iface.name), disabled, iface.name);
             const traffic = relayIcon('تست ترافیک', 'traffic', 'info',
                 () => testPeerTraffic(iface.name), disabled, iface.name);
             card.querySelector('footer').append(route, power, restart, ping, traffic, edit, remove);
@@ -10528,8 +10567,7 @@
     function updateInterfaceCardStats() {
         const cards = interfaceCards.querySelectorAll('[data-uplink-interface]');
         const models = new Map(wgCatalog.map(model => [model.name, model]));
-        const targetBusy = peerPingTargetBusy(interfacePingTarget);
-        const testing = interfacePingAllBusy || targetBusy;
+        const testing = interfacePingAllBusy;
         interfacePingAllBtn.disabled = !monitoring || testing
             || ![...cards].some(card => card.dataset.disabled === 'false');
         for (const card of cards) {
@@ -10566,7 +10604,7 @@
     }
 
     interfacePingAllBtn.addEventListener('click', async () => {
-        if (!monitoring || interfacePingAllBusy || interfaceBusy || relayBusy || peerPingTargetBusy(interfacePingTarget)) return;
+        if (!monitoring || interfacePingAllBusy || interfaceBusy || relayBusy) return;
         const cards = [...interfaceCards.querySelectorAll('[data-uplink-interface][data-disabled="false"]')];
         if (!cards.length) return;
         const router = getBaseUrl();
@@ -10579,7 +10617,7 @@
                 const name = card.dataset.uplinkInterface;
                 uplinkStatus.textContent = `پینگ همگانی · ${index + 1} از ${cards.length} · ${name}`;
                 const previous = peerTests.get(name);
-                await testPeerPath(name, null, interfacePingTarget, null, { quiet: true });
+                await testUplinkEndpoint(name, true);
                 if (peerTests.get(name) !== previous) done += 1;
             }
             if (monitoring && getBaseUrl() === router) {
@@ -10991,7 +11029,7 @@
         return portsChanged;
     }
 
-    async function loadInterfacePanel() {
+    async function loadInterfacePanel({ provisionDns = false } = {}) {
         if (!monitoring) {
             interfaceCards.replaceChildren();
             uplinkStatus.textContent = 'ابتدا به روتر متصل شوید.';
@@ -11025,6 +11063,8 @@
             const current = interfaces.find(iface => iface.name === mullvadUpstream && !isTrue(iface.disabled));
             uplinkStatus.textContent = current ? 'مسیر پیش‌فرض مولواد · ' + current.name : 'مسیر پیش‌فرض مولواد را از روی کارت اینترفیس انتخاب کنید.';
             await loadSavedConsoleDns(interfaces, router);
+            if (!monitoring || getBaseUrl() !== router) return false;
+            return provisionDns ? await provisionConsoleDns(interfaces, router) : true;
         } catch (error) {
             uplinkStatus.textContent = error.message;
             return false;
@@ -11614,8 +11654,8 @@
             if (name !== target.name) moveInterfacePing(target.name, name);
             peerTrafficTests.delete(target.name);
             interfaceEditor.close();
-            await loadInterfacePanel();
-            uplinkStatus.textContent = 'تغییرات ' + name + ' ذخیره شد.';
+            consoleDnsSignature = '';
+            if (await loadInterfacePanel({ provisionDns: true })) uplinkStatus.textContent = 'تغییرات ' + name + ' ذخیره شد.';
             void loadWireguardSection();
         } catch (error) {
             interfaceEditStatus.textContent = error.message;
@@ -11689,8 +11729,9 @@
                 status.textContent = '';
                 return;
             }
-            status.textContent = 'کانفیگ روی ' + name + ' اعمال شد.';
-            await loadInterfacePanel();
+            status.textContent = 'کانفیگ روی ' + name + ' اعمال شد. در حال ساخت DNS…';
+            const dnsReady = await loadInterfacePanel({ provisionDns: true });
+            status.textContent = 'کانفیگ روی ' + name + ' اعمال شد.' + (dnsReady ? '' : ' وضعیت DNS روی کارت اینترفیس آمده است.');
             field.value = '';
             paintExitFile();
             void loadWireguardSection();

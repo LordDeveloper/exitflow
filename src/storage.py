@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import random
 import re
+import socket
 import sqlite3
 import time
 import urllib.request
@@ -461,7 +462,29 @@ def restore_panel_backup(connection, archive):
     return {"browser": browser, "settings": len(settings), "credentials": len(rows)}
 
 
+def resolve_wireguard_endpoint(hostname):
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if (not isinstance(hostname, str) or len(hostname) > 254
+            or not re.fullmatch(rf"{label}(?:\.{label})*\.?", hostname, re.ASCII | re.IGNORECASE)):
+        raise ValueError("نام دامنهٔ Endpoint نامعتبر است.")
+    try:
+        records = socket.getaddrinfo(hostname, None, type=socket.SOCK_DGRAM)
+    except socket.gaierror:
+        raise ValueError("DNS سیستم اجراکنندهٔ Exitflow هم نتوانست نام سرور را حل کند.") from None
+    addresses = []
+    for family, _, _, _, address in records:
+        if family in (socket.AF_INET, socket.AF_INET6):
+            ip = ipaddress.ip_address(address[0])
+            if not ip.is_unspecified and not ip.is_multicast:
+                addresses.append(ip)
+    if not addresses:
+        raise ValueError("DNS سیستم هیچ IP قابل استفاده‌ای برای سرور برنگرداند.")
+    return {"address": str(next((ip for ip in addresses if ip.version == 4), addresses[0]))}
+
+
 def dispatch(path, method, payload):
+    if path == "/dashboard/resolve-endpoint" and method == "POST":
+        return resolve_wireguard_endpoint(payload.get("hostname"))
     if path == "/dashboard/relays" and method == "POST":
         catalog = normalize_catalog(payload["relays"]) if "relays" in payload else load_catalog()
         with closing(connect_database()) as connection, connection:

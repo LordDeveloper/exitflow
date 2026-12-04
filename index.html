@@ -11431,6 +11431,23 @@
         }
     }
 
+    async function resolveExitEndpoint(hostname) {
+        try {
+            const response = await apiFetch('/resolve', 'POST', { 'domain-name': hostname });
+            const address = asList(response)[0]?.ret;
+            if (address && (isIpv4(address) || address.includes(':'))) return { address, useIp: false };
+        } catch (error) {
+            if (!/dns|could not resolve|cannot resolve|no such host|HTTP 404/i.test(error.message)) throw error;
+        }
+        try {
+            const { address } = await localDashboard('resolve-endpoint', { hostname });
+            return { address, useIp: true };
+        } catch (error) {
+            throw new Error('حل نام سرور WireGuard ناموفق بود (' + hostname + '). ' + error.message
+                + ' می‌توانید Endpoint را با IP سرور و همان پورت وارد کنید.');
+        }
+    }
+
     async function applyExitConfig(config, name, target = null) {
         const interfaces = await apiList(wireguardPath + '?.proplist=.id,name,listen-port,disabled');
         const iface = target ? interfaces.find(row => row['.id'] === target['.id'])
@@ -11469,9 +11486,9 @@
             const oldEndpoint = currentPeers.find(peer => peer['.id'] === id)?.['endpoint-address'];
             if (!endpointIp || (config.peers && endpointIp === oldEndpoint)) continue;
             if (!isIpv4(endpointIp) && !endpointIp.includes(':')) {
-                const resolved = await apiFetch('/resolve', 'POST', { 'domain-name': endpointIp });
-                endpointIp = (Array.isArray(resolved) ? resolved[0]?.ret : resolved?.ret) || '';
-                if (!endpointIp) throw new Error('روتر نتوانست دامنهٔ Endpoint را به IP تبدیل کند.');
+                const resolved = await resolveExitEndpoint(endpointIp);
+                endpointIp = resolved.address;
+                if (resolved.useIp) fields['endpoint-address'] = endpointIp;
             }
             if (routes.some(route => route['dst-address'] === endpointIp + '/32'
                 && route.gateway === ifaceName && !isTrue(route.disabled))) {

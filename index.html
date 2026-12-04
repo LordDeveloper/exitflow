@@ -10094,15 +10094,24 @@
             resource.id = asId(await router(path, 'PUT', fields));
             return resource;
         }
-        async function placeFirst(resource) {
-            let rows = asList(await router(resource.path));
-            resource.id ||= rows.find(row => row[resource.key] === resource.value)?.['.id'];
-            if (!resource.id) throw new Error('قانون موقت روی CHR پیدا نشد.');
-            if (rows[0]?.['.id'] !== resource.id) {
-                await moveItem(resource.path, resource.id, session);
-                rows = asList(await router(resource.path));
+        async function placeFirst(resource, chain = '') {
+            const readRules = async () => asList(await router(resource.path))
+                .filter(row => !isTrue(row.disabled) && (!chain || row.chain === chain));
+            let rules = await readRules();
+            resource.id ||= rules.find(row => row[resource.key] === resource.value)?.['.id'];
+            if (!resource.id || !rules.some(row => row['.id'] === resource.id)) {
+                throw new Error('قانون موقت فعال در ' + resource.path + ' پیدا نشد.');
             }
-            if (rows[0]?.['.id'] !== resource.id) throw new Error('اولویت قانون موقت تأیید نشد.');
+            if (rules[0]?.['.id'] !== resource.id) {
+                // REST move uses RouterOS item IDs. The first entry in another chain is irrelevant.
+                await router(resource.path + '/move', 'POST', {
+                    numbers: assertId(resource.id), destination: assertId(rules[0]?.['.id'])
+                });
+                rules = await readRules();
+            }
+            if (rules[0]?.['.id'] !== resource.id) {
+                throw new Error('اولویت قانون موقت در ' + resource.path + ' تأیید نشد.');
+            }
         }
         let message;
         let measuredIp;
@@ -10133,7 +10142,7 @@
                 ...scope, chain: 'output', protocol: 'tcp', 'dst-port': '443', action: 'mark-routing',
                 'new-routing-mark': table, passthrough: 'no', comment: table
             }, 'comment');
-            await placeFirst(mark);
+            await placeFirst(mark, 'output');
             const result = await router('/tool/fetch', 'POST', {
                 url: 'https://' + target + '/cdn-cgi/trace', 'src-address': local, output: 'user',
                 'check-certificate': 'yes-without-crl', 'http-max-redirect-count': '0', duration: '8s'

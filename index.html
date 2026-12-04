@@ -1637,6 +1637,7 @@
     const peerTests = new Map();
     const peerTrafficTests = new Map();
     const interfacePings = new Map();
+    const interfacePublicIps = new Map();
     let relayPingOrderDirty = false;
     let relayPingPaintPending = false;
     const LIVE_TEST_DISPLAY_MS = 60_000;
@@ -2087,6 +2088,7 @@
         peerTrafficTests.clear();
         peerTests.clear();
         interfacePings.clear();
+        interfacePublicIps.clear();
         document.getElementById('clientsTabCount').textContent = '0';
         document.getElementById('wgTabCount').textContent = '0';
         renderRelayManagement();
@@ -3623,6 +3625,25 @@
 
     function interfacePingStorageKey() {
         return 'mullvadDash.ifacePing:' + getBaseUrl();
+    }
+
+    function interfacePublicIpStorageKey() {
+        return 'mullvadDash.ifacePublicIp:' + getBaseUrl();
+    }
+
+    function restoreInterfacePublicIps() {
+        interfacePublicIps.clear();
+        for (const entry of readPingEntries(interfacePublicIpStorageKey())) {
+            if (Array.isArray(entry) && typeof entry[0] === 'string' && isIpv4(entry[1])) {
+                interfacePublicIps.set(entry[0], entry[1]);
+            }
+        }
+    }
+
+    function saveInterfacePublicIps() {
+        try {
+            localStorage.setItem(interfacePublicIpStorageKey(), JSON.stringify([...interfacePublicIps]));
+        } catch { /* The in-memory result remains visible until reload. */ }
     }
 
     function readPingEntries(key) {
@@ -6583,6 +6604,7 @@
             monitoring = true;
             restorePeerPings();
             restoreInterfacePings();
+            restoreInterfacePublicIps();
 
             const info = Array.isArray(resource) ? (resource[0] || {}) : (resource || {});
             const version = info.version ? ('RouterOS ' + info.version) : 'RouterOS';
@@ -10088,6 +10110,7 @@
             if (rows[0]?.['.id'] !== resource.id) throw new Error('اولویت قانون موقت تأیید نشد.');
         }
         let message;
+        let measuredIp;
         let failed = false;
         try {
             const addresses = asList(await router('/ip/address?.proplist=address,interface,disabled,invalid'));
@@ -10123,7 +10146,7 @@
             const data = asList(result).find(row => typeof row?.data === 'string')?.data || '';
             const ip = /^ip=([^\r\n]+)/m.exec(data)?.[1]?.trim();
             if (!isIpv4(ip)) throw new Error('سرویس بررسی، IPv4 معتبری برنگرداند.');
-            message = ip;
+            measuredIp = message = ip;
         } catch (error) {
             failed = true;
             message = 'بررسی IP خروجی ناموفق بود. ' + error.message;
@@ -10142,7 +10165,14 @@
                 message += ' · پاک‌سازی تنظیمات موقت روی CHR تأیید نشد.';
                 failed = true;
             }
-            if (monitoring && getBaseUrl() === session.base) showRelayToast(heading, message, failed);
+            if (monitoring && getBaseUrl() === session.base) {
+                if (measuredIp && interfacePublicIps.get(name) !== measuredIp) {
+                    interfacePublicIps.set(name, measuredIp);
+                    saveInterfacePublicIps();
+                    updateInterfaceCardStats();
+                }
+                showRelayToast(heading, message, failed);
+            }
         }
     }
 
@@ -10591,7 +10621,8 @@
                 </header>
                 <div class="relay-meta" dir="ltr"></div>
                 <div class="relay-metrics">
-                    <div class="relay-metric-wide"><strong data-uplink-metric="ping">—</strong><span>آخرین پینگ</span></div>
+                    <div><strong data-uplink-metric="ping">—</strong><span>آخرین پینگ</span></div>
+                    <div><strong dir="ltr" data-uplink-metric="publicIp">—</strong><span>آخرین IP خروجی</span></div>
                 </div>
                 <div class="relay-traffic">
                     <div class="relay-rx"><span>↓ دریافت</span><strong data-uplink-metric="rxSpeed">—</strong><small data-uplink-metric="rx"></small></div>
@@ -10685,6 +10716,7 @@
             const stats = model?.stats;
             const values = {
                 ping: interfacePingText(ping),
+                publicIp: interfacePublicIps.get(name) || '—',
                 rxSpeed: stats ? formatSpeed(stats.rxSpeed) : '—',
                 txSpeed: stats ? formatSpeed(stats.txSpeed) : '—',
                 rx: stats ? formatBytes(stats.rx) : '',
@@ -11670,6 +11702,7 @@
             for (const route of dependentRoutes) await deleteById(uplinkRoutePath, route['.id']);
             forgetPeerPing(iface.name);
             forgetInterfacePing(iface.name);
+            if (interfacePublicIps.delete(iface.name)) saveInterfacePublicIps();
             peerTrafficTests.delete(iface.name);
             for (const peer of peers.filter(row => row.interface === iface.name)) await deleteById(wireguardPeersPath, peer['.id']);
             for (const address of addresses) await deleteById(address.path, address['.id']);
@@ -11813,7 +11846,15 @@
             const config = fromFile ? parseExitConfig(await file.text()) : readManualInterfaceConfig();
             const target = interfaceEditTarget;
             await applyExitConfig(config, name, target);
-            if (name !== target.name) moveInterfacePing(target.name, name);
+            if (name !== target.name) {
+                moveInterfacePing(target.name, name);
+                const previousIp = interfacePublicIps.get(target.name);
+                if (previousIp) {
+                    interfacePublicIps.delete(target.name);
+                    interfacePublicIps.set(name, previousIp);
+                    saveInterfacePublicIps();
+                }
+            }
             peerTrafficTests.delete(target.name);
             interfaceEditor.close();
             consoleDnsSignature = '';

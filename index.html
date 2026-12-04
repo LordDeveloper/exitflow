@@ -553,10 +553,10 @@
         .relay-management > h2 { margin: 0; font-size: 17px; }
         .relay-body { display: grid; gap: 14px; margin-top: 16px; min-width: 0; }
         .relay-settings-panel { border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; background: #181b20; }
-        .exit-config { display: flex; align-items: stretch; gap: 10px; margin-top: 12px; }
+        .exit-config { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 280px) auto; align-items: center; gap: 10px; margin-top: 12px; }
         .exit-drop {
-            position: relative; flex: 1; display: grid; align-content: center; gap: 4px; min-height: 72px;
-            padding: 14px 16px; border: 1px dashed #4a525b; border-radius: 16px; background: #121417; cursor: pointer;
+            position: relative; min-width: 0; display: grid; align-content: center; gap: 4px; min-height: 60px;
+            padding: 8px 14px; border: 1px dashed #4a525b; border-radius: 16px; background: #121417; cursor: pointer;
         }
         .exit-drop:hover, .exit-drop:focus-within, .exit-drop.is-drag { border-color: var(--accent); background: #1a2420; }
         .exit-drop.is-filled { border-style: solid; border-color: #3e524a; }
@@ -568,8 +568,17 @@
         .exit-drop-hint { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
         #exitConfigStatus { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
         #exitConfigStatus:empty { display: none; }
-        .exit-config button { align-self: end; white-space: nowrap; }
-        @media (max-width: 680px) { .exit-config { flex-direction: column; } .exit-config button { align-self: stretch; } }
+        .exit-config-name { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; }
+        .exit-config-name input { width: 100%; min-width: 0; }
+        .exit-config-name input, .exit-config > button { height: 40px; }
+        .exit-config > button { white-space: nowrap; }
+        @media (max-width: 680px) {
+            .exit-config { grid-template-columns: minmax(0, 1fr) auto; }
+            .exit-drop { grid-column: 1 / -1; }
+        }
+        @media (max-width: 440px) {
+            .exit-config { grid-template-columns: minmax(0, 1fr); }
+        }
         .relay-settings, .relay-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: end; }
         .relay-settings { margin: 12px 0; }
         .dhcp-board { display: grid; gap: 16px; }
@@ -1164,7 +1173,7 @@
                         <span class="exit-drop-hint" id="exitConfigName">فایل ‎.conf را اینجا رها کنید یا برای انتخاب کلیک کنید</span>
                         <input type="file" id="exitConfigFile" accept=".conf,.ini,text/plain" required>
                     </label>
-                    <label>نام اینترفیس
+                    <label class="exit-config-name"><span>نام اینترفیس</span>
                         <input id="exitInterfaceName" dir="ltr" required maxlength="63" autocomplete="off">
                     </label>
                     <button type="submit">اعمال کانفیگ</button>

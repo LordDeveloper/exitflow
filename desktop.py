@@ -71,9 +71,6 @@ class ExitflowWindow(QMainWindow):
         self.view.setPage(self.page)
         self.setCentralWidget(self.view)
 
-        menu = self.menuBar().addMenu("برنامه")
-        menu.addAction("خروج", self.close)
-
         if smoke_test:
             self.view.loadFinished.connect(self.finish_smoke_test)
             QTimer.singleShot(25000, lambda: QApplication.exit(1))

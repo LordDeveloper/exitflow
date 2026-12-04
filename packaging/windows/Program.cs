@@ -78,13 +78,7 @@ internal sealed class Dashboard : Form
         Text = "Exitflow";
         Size = new Size(1320, 900);
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        var menu = new MenuStrip();
-        var app = new ToolStripMenuItem("برنامه");
-        app.DropDownItems.Add(new ToolStripMenuItem("خروج", null, (_, _) => Close()));
-        menu.Items.Add(app);
-        MainMenuStrip = menu;
         Controls.Add(view);
-        Controls.Add(menu);
         Result = smoke ? 1 : 0;
         Shown += async (_, _) =>
         {

@@ -566,12 +566,9 @@
         }
         .exit-drop-title { font-weight: 700; font-size: 13px; }
         .exit-drop-hint { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-        #exitConfigStatus { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
-        #exitConfigStatus:empty { display: none; }
         .exit-config-name { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; }
         .exit-config.is-batch { grid-template-columns: minmax(0, 1fr) auto; }
         .exit-config.is-batch .exit-config-name { display: none; }
-        #exitImportErrors { margin: 8px 0; padding-inline-start: 20px; font-size: 12px; overflow-wrap: anywhere; }
         .exit-config-name input { width: 100%; min-width: 0; }
         .exit-config-name input, .exit-config > button { height: 40px; }
         .exit-config > button { white-space: nowrap; }
@@ -1181,8 +1178,6 @@
                     </label>
                     <button type="submit">اعمال کانفیگ</button>
                 </form>
-                <p id="exitConfigStatus" role="status"></p>
-                <ul id="exitImportErrors" hidden></ul>
                 <form id="defaultModemForm" class="iface-modem-form">
                     <label>مودم پیش‌فرض
                         <select id="defaultModemSelect"></select>
@@ -11484,17 +11479,6 @@
         }
     }
 
-    function exitEndpointKey(address, port) {
-        const host = String(address || '').trim().toLowerCase().replace(/\.$/, '');
-        const number = Number(port);
-        if (!host || !Number.isInteger(number) || number < 1 || number > 65535) return '';
-        let normalized = host;
-        if (host.includes(':')) {
-            try { normalized = parseWireGuardAddress(host, false).address.split('/')[0]; } catch { /* Retain RouterOS's original form. */ }
-        }
-        return normalized + '|' + number;
-    }
-
     async function applyExitConfig(config, name, target = null, importOnly = false) {
         const interfaces = await apiList(wireguardPath + '?.proplist=.id,name,listen-port,disabled' + (importOnly ? ',private-key' : ''));
         if (importOnly) {
@@ -11515,21 +11499,10 @@
             throw new Error('این نام روی روتر وجود دارد. برای تغییر کانفیگ از ویرایش کارت استفاده کنید.');
         }
         const [peers, routes, currentAddresses] = await Promise.all([
-            apiList(wireguardPeersPath + '?.proplist=.id,interface,endpoint-address,disabled'
-                + (importOnly ? ',endpoint-port,current-endpoint-address,current-endpoint-port,public-key' : '')),
+            apiList(wireguardPeersPath + '?.proplist=.id,interface,endpoint-address,disabled'),
             apiList(uplinkRoutePath + uplinkRoutesQuery),
             iface ? readInterfaceAddresses(ifaceName, config.addresses.some(row => row.path === '/ipv6/address')) : []
         ]);
-        const existingEndpoints = new Set();
-        if (importOnly) {
-            if (peers.some(row => row['public-key'] === config.peer['public-key'])) {
-                throw new Error('PublicKey تکراری است.');
-            }
-            for (const row of peers) {
-                existingEndpoints.add(exitEndpointKey(row['endpoint-address'], row['endpoint-port']));
-                existingEndpoints.add(exitEndpointKey(row['current-endpoint-address'], row['current-endpoint-port']));
-            }
-        }
         const currentPeers = peers.filter(row => row.interface === ifaceName);
         if (ifaceName !== name) await ensureUplinkNameIsUnusedByClients(ifaceName);
         const newPort = config.settings['listen-port'];
@@ -11552,17 +11525,10 @@
             let endpointIp = fields['endpoint-address'];
             const oldEndpoint = currentPeers.find(peer => peer['.id'] === id)?.['endpoint-address'];
             if (!endpointIp || (config.peers && endpointIp === oldEndpoint)) continue;
-            const assertUniqueEndpoint = () => {
-                if (importOnly && existingEndpoints.has(exitEndpointKey(endpointIp, fields['endpoint-port']))) {
-                    throw new Error('Endpoint تکراری است.');
-                }
-            };
-            assertUniqueEndpoint();
             if (!isIpv4(endpointIp) && !endpointIp.includes(':')) {
                 const resolved = await resolveExitEndpoint(endpointIp);
                 endpointIp = resolved.address;
                 if (resolved.useIp) fields['endpoint-address'] = endpointIp;
-                assertUniqueEndpoint();
             }
             if (routes.some(route => route['dst-address'] === endpointIp + '/32'
                 && route.gateway === ifaceName && !isTrue(route.disabled))) {
@@ -11909,22 +11875,20 @@
         event.preventDefault();
         const form = event.currentTarget;
         const field = document.getElementById('exitConfigFile');
-        const status = document.getElementById('exitConfigStatus');
+        const heading = 'وارد کردن کانفیگ WireGuard';
         const button = form.querySelector('button');
         if (button.disabled) return;
         if (interfaceBusy || relayBusy || interfacePingAllBusy) {
-            status.textContent = 'پس از پایان تغییر مسیر دوباره تلاش کنید.';
+            showRelayToast(heading, 'پس از پایان عملیات جاری دوباره تلاش کنید.', true);
             return;
         }
         if (!monitoring) {
-            status.textContent = 'ابتدا به روتر متصل شوید.';
+            showRelayToast(heading, 'ابتدا به روتر متصل شوید.', true);
             return;
         }
         const files = [...field.files];
         if (!files.length) return;
-        const errors = document.getElementById('exitImportErrors');
-        errors.replaceChildren();
-        errors.hidden = true;
+        const idleLabel = button.textContent;
         const singleName = exitInterfaceName.value.trim();
         const router = getBaseUrl();
         button.disabled = field.disabled = exitInterfaceName.disabled = true;
@@ -11932,10 +11896,11 @@
         interfaceCards.inert = true;
         let applied = 0;
         const rejectedFiles = [];
+        const errors = [];
         try {
             for (const [index, file] of files.entries()) {
                 if (!monitoring || getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد. ورود فایل‌ها متوقف شد.');
-                status.textContent = `در حال بررسی فایل ${index + 1} از ${files.length}…`;
+                button.textContent = `در حال بررسی ${index + 1} از ${files.length}…`;
                 try {
                     if (file.size > 65536) throw new Error('حجم کانفیگ باید حداکثر ۶۴ کیلوبایت باشد.');
                     const config = parseExitConfig(await file.text());
@@ -11944,23 +11909,21 @@
                     applied += 1;
                 } catch (error) {
                     rejectedFiles.push(file);
-                    const item = document.createElement('li');
-                    item.textContent = file.name + ' · ' + error.message;
-                    errors.append(item);
-                    errors.hidden = false;
+                    errors.push(file.name + ' · ' + error.message);
                 }
             }
             let dnsReady = true;
             const skipped = rejectedFiles.length;
             const summary = `${applied} کانفیگ اعمال شد · ${skipped} فایل اعمال نشد`;
             if (applied) {
-                status.textContent = summary + ' · در حال ساخت DNS…';
+                button.textContent = 'در حال ساخت DNS…';
                 dnsReady = await loadInterfacePanel({ provisionDns: true });
                 void loadWireguardSection();
             } else if (skipped) {
                 await loadInterfacePanel();
             }
-            status.textContent = summary + (dnsReady ? '' : ' · وضعیت DNS روی کارت اینترفیس آمده است.');
+            if (!dnsReady) errors.push('ساخت DNS کامل نشد. جزئیات روی کارت اینترفیس آمده است.');
+            showRelayToast(summary, errors.join(' | '), errors.length > 0, errors.length ? 12000 : 5000);
             if (applied) {
                 const remaining = new DataTransfer();
                 rejectedFiles.forEach(file => remaining.items.add(file));
@@ -11968,11 +11931,12 @@
                 paintExitFile();
             }
         } catch (error) {
-            status.textContent = error.message;
+            showRelayToast(heading, [...errors, error.message].join(' | '), true, 12000);
         } finally {
             interfaceCards.inert = false;
             interfaceBusy = false;
             relayBusy = false;
+            button.textContent = idleLabel;
             button.disabled = field.disabled = false;
             exitInterfaceName.disabled = field.files.length > 1;
         }

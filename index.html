@@ -880,14 +880,10 @@
             padding: 6px;
         }
         #addClientSelect option { padding: 6px 8px; }
-        .iface-modem-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 14px; }
-        .iface-modem-form label { display: grid; gap: 6px; flex: 1 1 240px; color: var(--muted); font-size: 12px; }
-        .iface-modem-form select, .uplink-modem select { width: 100%; min-width: 0; }
+        .uplink-modem select { width: 100%; min-width: 0; }
         .uplink-modem { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
         .uplink-modem small { line-height: 1.5; }
         .relay-peer .uplink-modem { margin-top: 2px; }
-        #defaultModemStatus { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
-        #defaultModemStatus:empty { display: none; }
         #interfaceCards { margin-top: 12px; }
         #interfaceCards .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         .uplink-dns { display: grid; gap: 4px; margin-top: 8px; }
@@ -1327,16 +1323,6 @@
             </div>
             <p id="modemTabStatus" role="status"></p>
             <div id="chrDhcpServers" class="client-cards"></div>
-        </section>
-        <section class="card dhcp-board">
-            <h2>مودم پیش‌فرض</h2>
-                <form id="defaultModemForm" class="iface-modem-form">
-                    <label>مودم پیش‌فرض
-                        <select id="defaultModemSelect"></select>
-                    </label>
-                    <button type="submit">ذخیرهٔ مودم پیش‌فرض</button>
-                </form>
-                <p id="defaultModemStatus" role="status"></p>
         </section>
     </div>
 </div>
@@ -2068,10 +2054,6 @@
         mvExitSignature = '';
         mvExitFailedAt = 0;
         modemNameRows = new Map();
-        const defaultModemSelect = document.getElementById('defaultModemSelect');
-        if (defaultModemSelect) defaultModemSelect.replaceChildren();
-        const defaultModemStatus = document.getElementById('defaultModemStatus');
-        if (defaultModemStatus) defaultModemStatus.textContent = '';
         isLive = false;
         paintLiveButton();
         document.getElementById('liveToggleBtn').style.display = 'none';
@@ -4317,7 +4299,7 @@
         try {
             await writeModemName(modem, next);
             renderChrDhcp(chrDhcpState);
-            for (const select of document.querySelectorAll('#defaultModemSelect, [data-iface-modem]')) {
+            for (const select of document.querySelectorAll('[data-iface-modem]')) {
                 for (const option of select.options) {
                     const parsed = parseModemKey(option.value);
                     const named = parsed && ifaceModems.find(item => item.gateway === parsed.gateway && item.iface === parsed.iface);
@@ -5045,13 +5027,17 @@
         return 'DHCP مشترک روی ' + iface + ' و رنج ' + cidr.subnet + ' روشن است. هر دستگاه با همان MAC روی هر مودم همان آیپی را می‌گیرد و Gateway آن‌ها ' + cidr.host + ' است.' + where;
     }
 
-    async function useModemForLan(state, modem) {
+    async function useDefaultModem(state, modem) {
         const current = discoverModems(state).find(item => item.gateway === modem.gateway && item.iface === modem.iface);
         if (!current) throw new Error('این مودم دیگر در فهرست نیست.');
+        const failed = await setDefaultModemFromCard(current);
         const cidr = lanCidrOf(state);
-        if (!cidr) throw new Error('اول DHCP مشترک را ذخیره کنید تا اینترنت کلاینت‌ها از این مودم خارج شود.');
-        await ensureModemInternet(cidr.subnet, current);
-        return 'اینترنت کلاینت‌های ' + cidr.subnet + ' از مودم ' + current.gateway + ' خارج می‌شود. DHCP مشترک روشن می‌ماند.';
+        if (cidr && lanServer(state)) {
+            try { await ensureModemInternet(cidr.subnet, current); }
+            catch (error) { failed.push('به‌روزرسانی خروجی DHCP: ' + error.message); }
+        }
+        if (failed.length) throw new Error('مودم پیش‌فرض ذخیره شد. ' + failed.join(' | '));
+        return 'مودم پیش‌فرض: ' + modemDisplayName(current) + '.';
     }
 
     const activeModemPingSources = new Set();
@@ -5187,7 +5173,8 @@
     function buildModemCard(modem, modems, state) {
         const cidr = lanCidrOf(state);
         const egress = cidr ? egressModemFor(state, modems, cidr.subnet) : null;
-        const selected = Boolean(egress && egress.gateway === modem.gateway && egress.iface === modem.iface);
+        const dhcpEgress = Boolean(egress && modemKey(egress) === modemKey(modem));
+        const selected = ifaceModemPolicy.fallback === modemKey(modem);
         const down = state.running.get(modem.port || modem.iface) === false;
         const card = document.createElement('article');
         card.className = 'client-card' + (down ? ' is-offline' : '');
@@ -5205,7 +5192,7 @@
         titleWrap.append(title);
         const badge = document.createElement('span');
         badge.className = 'badge';
-        badge.textContent = selected ? 'خروجی اینترنت' : down ? 'قطع' : modem.seen ? 'آماده' : 'بدون همسایه';
+        badge.textContent = selected ? 'مودم پیش‌فرض' : down ? 'قطع' : modem.seen ? 'آماده' : 'بدون همسایه';
         header.append(titleWrap, badge);
         const meta = document.createElement('div');
         meta.className = 'relay-meta';
@@ -5216,7 +5203,7 @@
             [modemPortName(modem) || modem.iface, 'پورت مودم'],
             [modem.gateway, 'گیت‌وی'],
             [modem.chrAddress, 'آدرس CHR'],
-            [selected ? 'فعال' : '—', 'خروجی']
+            [dhcpEgress ? 'فعال' : '—', 'خروجی DHCP']
         ]) {
             const cell = document.createElement('div');
             const strong = document.createElement('strong');
@@ -5240,7 +5227,10 @@
         const footer = document.createElement('footer');
         footer.className = 'relay-actions';
         const route = relayIcon('خروجی اینترنت از این مودم', 'route', '',
-            () => void runChrDhcpAction(current => useModemForLan(current, modem), true));
+            () => runInterfaceAction(
+                () => loadModemPanel(current => useDefaultModem(current, modem)),
+                '', document.getElementById('modemTabStatus')
+            ), false, 'modem:' + modemNameKey(modem));
         route.setAttribute('aria-pressed', String(selected));
         const remove = relayIcon('حذف مودم', 'remove', '',
             () => void loadModemPanel(current => deleteModemSetup(current, modem)));
@@ -6123,7 +6113,9 @@
     renderLanDhcp(null);
     async function loadModemPanel(action) {
         if (!monitoring || !await runChrDhcpAction(action, true)) return false;
-        return loadInterfacePanel();
+        const loaded = await loadInterfacePanel();
+        if (loaded) renderChrDhcp(chrDhcpState);
+        return loaded;
     }
 
     document.getElementById('chrModemRefresh').addEventListener('click', () => void loadModemPanel());
@@ -10029,45 +10021,35 @@
         box.append(head, addresses, note);
     }
 
-    document.getElementById('defaultModemForm').addEventListener('submit', event => {
-        event.preventDefault();
-        const select = document.getElementById('defaultModemSelect');
-        const key = select.value;
-        const previous = ifaceModemPolicy.fallback || '';
-        if (!monitoring || interfaceBusy || relayBusy || interfacePingAllBusy) {
-            select.value = previous;
+    async function setDefaultModemFromCard(modem) {
+        const router = getBaseUrl();
+        const [[interfaces], policy] = await Promise.all([readUplinks(), readIfaceModemPolicy()]);
+        if (!monitoring || getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
+        ifaceModemPolicy = policy;
+        const key = modemKey(modem);
+        if (!modemByKey(ifaceModems, key)) ifaceModems = [...ifaceModems, modem];
+        const session = { base: router, headers: getAuthHeaders(false) };
+        const oldPaths = new Map(interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)).map(iface => {
+            const { modem } = resolvedIfaceModem(iface.name);
+            const port = iface['listen-port'];
+            return [iface.name, { key: modem ? modemKey(modem) : '',
+                port: interfaces.some(item => item !== iface && item['listen-port'] === port) ? '' : port }];
+        }));
+        await writeIfaceModemEntry('default', '', key);
+        ifaceModemPolicy = await readIfaceModemPolicy();
+        await reconcileIfaceModems(interfaces);
+        const failed = [];
+        for (const iface of interfaces) {
+            if (!monitoring || getBaseUrl() !== router) break;
+            const old = oldPaths.get(iface.name);
+            const { modem } = resolvedIfaceModem(iface.name);
+            if (old && old.key !== (modem ? modemKey(modem) : '')) {
+                try { await restartAfterModemChange(iface, session, old.port || ''); }
+                catch (error) { failed.push(iface.name + ' · ' + error.message); }
+            }
         }
-        void runInterfaceAction(async () => {
-            if (key && !modemByKey(ifaceModems, key)) {
-                select.value = previous;
-                throw new Error('این مودم الان در دسترس نیست.');
-            }
-            const [interfaces] = await readUplinks();
-            const router = getBaseUrl();
-            const session = { base: router, headers: getAuthHeaders(false) };
-            const oldPaths = new Map(interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)).map(iface => {
-                const { modem } = resolvedIfaceModem(iface.name);
-                const port = iface['listen-port'];
-                return [iface.name, { key: modem ? modemKey(modem) : '',
-                    port: interfaces.some(item => item !== iface && item['listen-port'] === port) ? '' : port }];
-            }));
-            await writeIfaceModemEntry('default', '', key);
-            ifaceModemPolicy = await readIfaceModemPolicy();
-            await reconcileIfaceModems(interfaces);
-            const failed = [];
-            for (const iface of interfaces) {
-                if (!monitoring || getBaseUrl() !== router) break;
-                const old = oldPaths.get(iface.name);
-                const { modem } = resolvedIfaceModem(iface.name);
-                if (old && old.key !== (modem ? modemKey(modem) : '')) {
-                    try { await restartAfterModemChange(iface, session, old.port || ''); }
-                    catch (error) { failed.push(iface.name + ' · ' + error.message); }
-                }
-            }
-            if (failed.length) throw new Error('مودم پیش‌فرض ذخیره شد، اما ری‌استارت کامل نشد. ' + failed.join(' | '));
-            return true;
-        }, key ? 'مودم پیش‌فرض ذخیره شد.' : 'مودم پیش‌فرض برداشته شد.', document.getElementById('modemTabStatus'));
-    });
+        return failed;
+    }
 
     document.getElementById('relayCatalogRows').addEventListener('change', event => {
         const select = event.target.closest('[data-mv-exit]');
@@ -11057,41 +11039,6 @@
         select.value = storedOption;
     }
 
-    function paintDefaultModem() {
-        const select = document.getElementById('defaultModemSelect');
-        const status = document.getElementById('defaultModemStatus');
-        select.replaceChildren();
-        const empty = document.createElement('option');
-        empty.value = '';
-        empty.textContent = 'انتخاب نشده';
-        select.append(empty);
-        let known = !ifaceModemPolicy.fallback;
-        for (const modem of ifaceModems) {
-            const option = document.createElement('option');
-            option.value = modemKey(modem);
-            option.textContent = modemDisplayName(modem);
-            if (option.value === ifaceModemPolicy.fallback) known = true;
-            select.append(option);
-        }
-        if (ifaceModemPolicy.fallback && !known) {
-            const missing = document.createElement('option');
-            missing.value = ifaceModemPolicy.fallback;
-            missing.textContent = ifaceModemPolicy.fallback.replace('%', ' · ') + ' (در دسترس نیست)';
-            select.append(missing);
-        }
-        select.value = ifaceModemPolicy.fallback || '';
-        const active = modemByKey(ifaceModems, ifaceModemPolicy.fallback);
-        if (!ifaceModemPolicy.fallback) {
-            status.textContent = ifaceModems.length
-                ? 'اینترفیسی که مودم جدا نداشته باشد از این مودم خارج می‌شود.'
-                : 'مودمی روی مسیر پیش‌فرض روتر دیده نشد.';
-        } else if (active) {
-            status.textContent = 'خود CHR و اینترفیس‌های بدون مودم از ' + active.gateway + ' روی ' + active.iface + ' خارج می‌شوند.';
-        } else {
-            status.textContent = 'مودم پیش‌فرض ذخیره‌شده الان در دسترس نیست.';
-        }
-    }
-
     async function readIfaceModems() {
         const [addresses, interfaces, arp, routes] = await Promise.all([
             apiList('/ip/address?.proplist=.id,address,interface,dynamic,disabled,invalid,comment'),
@@ -11400,7 +11347,6 @@
         try {
             const [interfaces, routes] = await readUplinks();
             if (!monitoring || getBaseUrl() !== router) return false;
-            let modemCatalogReady = false;
             try {
                 const [modems, policy] = await Promise.all([
                     readIfaceModems(),
@@ -11410,17 +11356,15 @@
                 if (!monitoring || getBaseUrl() !== router) return false;
                 ifaceModems = modems;
                 ifaceModemPolicy = policy;
-                modemCatalogReady = true;
             } catch (error) {
                 ifaceModems = [];
                 ifaceModemPolicy = { mine: [], fallback: '', byIface: new Map() };
-                document.getElementById('defaultModemStatus').textContent = error.message;
+                document.getElementById('modemTabStatus').textContent = error.message;
             }
             mullvadUpstream = getMullvadUpstream(interfaces, routes);
             upstreamInterfaces = new Set(interfaces.filter(iface => iface.comment === upstreamInterfaceTag
                 || iface.name === mullvadUpstream).map(iface => iface.name));
             renderInterfaceCards(interfaces);
-            if (modemCatalogReady) paintDefaultModem();
             const current = interfaces.find(iface => iface.name === mullvadUpstream && !isTrue(iface.disabled));
             uplinkStatus.textContent = current ? 'مسیر پیش‌فرض مولواد · ' + current.name : 'مسیر پیش‌فرض مولواد را از روی کارت اینترفیس انتخاب کنید.';
             await loadSavedConsoleDns(interfaces, router);

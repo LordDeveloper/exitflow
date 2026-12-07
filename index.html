@@ -1189,7 +1189,7 @@
                     </label>
                     <button type="submit">اعمال کانفیگ</button>
                     <label class="exit-keepalive">Persistent Keepalive (ثانیه)
-                        <input id="exitKeepalive" type="number" min="0" max="65535" step="1" dir="ltr" placeholder="مقدار فایل">
+                        <input id="exitKeepalive" type="number" min="0" max="65535" step="1" dir="ltr" value="1" placeholder="۱ ثانیه">
                     </label>
                 </form>
 
@@ -2097,6 +2097,7 @@
         peerTests.clear();
         interfacePings.clear();
         interfacePublicIps.clear();
+        smartModemChecks.clear();
         document.getElementById('clientsTabCount').textContent = '0';
         document.getElementById('wgTabCount').textContent = '0';
         renderRelayManagement();
@@ -6722,6 +6723,7 @@
         pollInFlight = true;
         try {
             await refreshAll();
+            void monitorSmartIfaceModems().catch(error => setPollStatus('انتخاب هوشمند: ' + error.message));
             failStreak = 0;
             setPollStatus('');
         } catch (err) {
@@ -9022,7 +9024,7 @@
         if (!existingPeers.length) {
             await apiFetch('/interface/wireguard/peers', 'PUT', {
                 interface: iface, 'public-key': relay.publicKey, 'endpoint-address': relay.ip,
-                'endpoint-port': '51820', 'allowed-address': '0.0.0.0/0', 'persistent-keepalive': '25s'
+                'endpoint-port': '51820', 'allowed-address': '0.0.0.0/0', 'persistent-keepalive': '1s'
             });
         }
         if (!tables.some(table => table.name === iface)) {
@@ -10070,40 +10072,21 @@
         const router = getBaseUrl();
         void runInterfaceAction(async () => {
             const heading = 'مودم خروجی · ' + name;
-            let written = false;
-            let key = choice;
             try {
-                const [interfaces] = await readUplinks();
-                if (!interfaces.some(iface => iface.name === name)) throw new Error('اینترفیس در روتر پیدا نشد.');
+                let key = choice;
                 if (choice === SMART_MODEM_OPTION) {
-                    uplinkStatus.textContent = 'در حال پینگ اینترنت مودم‌ها…';
-                    const modem = await chooseSmartIfaceModem(router);
-                    if (!modem) throw new Error('هیچ مودمی به پینگ اینترنت پاسخ نداد.');
-                    key = SMART_MODEM_PREFIX + modemKey(modem);
+                    const { modem } = resolvedIfaceModem(name);
+                    key = SMART_MODEM_PREFIX + (modem ? modemKey(modem) : SMART_MODEM_DEFAULT);
                 } else if (choice && !modemByKey(ifaceModems, choice)) {
                     throw new Error('این مودم الان در دسترس نیست.');
                 }
                 if (!monitoring || getBaseUrl() !== router) return false;
-                await writeIfaceModemEntry('iface', name, key);
-                written = true;
-                ifaceModemPolicy = await readIfaceModemPolicy();
-                await reconcileIfaceModems(interfaces, { updateDefault: false });
+                await saveIfaceModemChoice(name, key, previous, router, choice !== SMART_MODEM_OPTION);
+                smartModemChecks.delete(name);
                 await loadInterfacePanel();
                 showRelayToast(heading, ifaceModemNote(name));
             } catch (error) {
-                let reason = error.message;
-                if (written && monitoring && getBaseUrl() === router) {
-                    try {
-                        await writeIfaceModemEntry('iface', name, previous);
-                        ifaceModemPolicy = await readIfaceModemPolicy();
-                        const [interfaces] = await readUplinks();
-                        await reconcileIfaceModems(interfaces, { updateDefault: false });
-                    } catch (rollback) {
-                        reason += ' · بازگردانی مسیر قبلی ناموفق بود: ' + rollback.message;
-                    }
-                    await loadInterfacePanel();
-                }
-                showRelayToast(heading, reason, true);
+                showRelayToast(heading, error.message, true);
             }
         });
     });
@@ -10130,14 +10113,14 @@
 
     const uplinkIpTests = new Set();
 
-    async function testUplinkPublicIp(name) {
+    async function testUplinkPublicIp(name, quiet = false) {
         if (!monitoring) return;
         const heading = 'IP خروجی · ' + name;
         const target = '1.1.1.1';
         const destination = target + '/32';
         const session = { base: getBaseUrl(), headers: getAuthHeaders(false) };
         if (uplinkIpTests.has(session.base)) {
-            showRelayToast(heading, 'صبر کنید تا بررسی IP اینترفیس دیگر تمام شود.', true);
+            if (!quiet) showRelayToast(heading, 'صبر کنید تا بررسی IP اینترفیس دیگر تمام شود.', true);
             return;
         }
         uplinkIpTests.add(session.base);
@@ -10171,6 +10154,8 @@
         }
         let message;
         let measuredIp;
+        let fetchStarted = false;
+        let offline = false;
         let failed = false;
         try {
             const addresses = asList(await router('/ip/address?.proplist=address,interface,disabled,invalid'));
@@ -10199,6 +10184,7 @@
                 'new-routing-mark': table, passthrough: 'no', comment: table
             }, 'comment');
             await placeFirst(mark, 'output');
+            fetchStarted = true;
             const result = await router('/tool/fetch', 'POST', {
                 url: 'https://' + target + '/cdn-cgi/trace', 'src-address': local, output: 'user',
                 'check-certificate': 'yes-without-crl', 'http-max-redirect-count': '0', duration: '8s'
@@ -10209,6 +10195,8 @@
             measuredIp = message = ip;
         } catch (error) {
             failed = true;
+            offline = fetchStarted && /^HTTP 400:/i.test(error.message) &&
+                /timed?\s*out|timeout|no route|network (?:is )?unreachable|connection refused/i.test(error.message);
             message = 'بررسی IP خروجی ناموفق بود. ' + error.message;
         } finally {
             let cleanupFailed = false;
@@ -10222,10 +10210,11 @@
             }
             uplinkIpTests.delete(session.base);
             if (cleanupFailed) {
+                offline = false;
                 message += ' · پاک‌سازی تنظیمات موقت روی CHR تأیید نشد.';
                 failed = true;
             }
-            if (monitoring && getBaseUrl() === session.base) {
+            if (!quiet && monitoring && getBaseUrl() === session.base) {
                 if (measuredIp && interfacePublicIps.get(name) !== measuredIp) {
                     interfacePublicIps.set(name, measuredIp);
                     saveInterfacePublicIps();
@@ -10234,6 +10223,7 @@
                 showRelayToast(heading, message, failed);
             }
         }
+        return measuredIp ? true : offline ? false : null;
     }
 
     async function testUplinkEndpoint(name, quiet = false) {
@@ -10870,14 +10860,18 @@
 
     const SMART_MODEM_OPTION = 'smart';
     const SMART_MODEM_PREFIX = 'smart:';
+    const SMART_MODEM_DEFAULT = 'default';
+    const smartModemChecks = new Map();
+    let smartModemMonitorBusy = false;
 
     function selectedModemKey(key) {
         return key.startsWith(SMART_MODEM_PREFIX) ? key.slice(SMART_MODEM_PREFIX.length) : key;
     }
 
-    async function chooseSmartIfaceModem(router) {
+    async function chooseSmartIfaceModem(router, excluded) {
         let best;
         for (const modem of [...ifaceModems]) {
+            if (excluded.has(modemKey(modem))) continue;
             if (!monitoring || getBaseUrl() !== router) return null;
             const result = await pingModemInternet(modem, true);
             if (!result?.received) continue;
@@ -10889,11 +10883,80 @@
         return best?.modem || null;
     }
 
+    async function saveIfaceModemChoice(name, key, previous, router, changeRoute = true) {
+        const [interfaces] = await readUplinks();
+        if (!monitoring || getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
+        if (!interfaces.some(iface => iface.name === name)) throw new Error('اینترفیس در روتر پیدا نشد.');
+        const policy = await readIfaceModemPolicy();
+        if ((policy.byIface.get(name) || '') !== previous) throw new Error('انتخاب مودم قبلاً تغییر کرده است.');
+        if (!monitoring || getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
+        await writeIfaceModemEntry('iface', name, key);
+        try {
+            ifaceModemPolicy = await readIfaceModemPolicy();
+            if (changeRoute) await reconcileIfaceModems(interfaces, { updateDefault: false });
+        } catch (error) {
+            if (!monitoring || getBaseUrl() !== router) throw error;
+            try {
+                await writeIfaceModemEntry('iface', name, previous);
+                ifaceModemPolicy = await readIfaceModemPolicy();
+                if (changeRoute) await reconcileIfaceModems(interfaces, { updateDefault: false });
+            } catch (rollback) {
+                throw new Error(error.message + ' · بازگردانی مسیر قبلی ناموفق بود: ' + rollback.message);
+            }
+            throw error;
+        }
+    }
+
+    async function monitorSmartIfaceModems(now = Date.now()) {
+        if (!monitoring || !isLive || smartModemMonitorBusy || interfaceBusy || relayBusy || chrDhcpBusy || interfacePingAllBusy) return;
+        const candidate = wgCatalog.find(model => !model.disabled && !/^mv-wg-/i.test(model.name)
+            && ifaceModemPolicy.byIface.get(model.name)?.startsWith(SMART_MODEM_PREFIX)
+            && now >= (smartModemChecks.get(model.name)?.next || 0));
+        if (!candidate) return;
+        const name = candidate.name;
+        const router = getBaseUrl();
+        const previous = ifaceModemPolicy.byIface.get(name);
+        const state = smartModemChecks.get(name) || { failures: 0, tried: new Set() };
+        state.next = now + 60000;
+        smartModemChecks.set(name, state);
+        const current = () => monitoring && isLive && getBaseUrl() === router
+            && smartModemChecks.get(name) === state && ifaceModemPolicy.byIface.get(name) === previous;
+        smartModemMonitorBusy = true;
+        try {
+            const result = await testUplinkPublicIp(name, true);
+            if (!current()) return;
+            if (result !== false) {
+                state.failures = 0;
+                if (result === true) state.tried.clear();
+                return;
+            }
+            state.failures += 1;
+            if (state.failures < 2) {
+                state.next = Date.now() + 15000;
+                return;
+            }
+            const { modem } = resolvedIfaceModem(name);
+            if (modem) state.tried.add(modemKey(modem));
+            if (!ifaceModems.some(item => !state.tried.has(modemKey(item)))) return;
+            const alternative = await chooseSmartIfaceModem(router, state.tried);
+            if (!alternative || !current() || interfaceBusy || relayBusy || chrDhcpBusy || interfacePingAllBusy) return;
+            await runInterfaceAction(async () => {
+                await saveIfaceModemChoice(name, SMART_MODEM_PREFIX + modemKey(alternative), previous, router);
+                state.failures = 0;
+                state.next = Date.now() + 60000;
+                await loadInterfacePanel();
+                showRelayToast('مودم خروجی · ' + name, 'پس از قطع اینترنت، مسیر به ' + modemDisplayName(alternative) + ' تغییر کرد.');
+            });
+        } finally {
+            smartModemMonitorBusy = false;
+        }
+    }
+
     function resolvedIfaceModem(name) {
         const chosen = ifaceModemPolicy.byIface.get(name) || '';
         const explicit = modemByKey(ifaceModems, selectedModemKey(chosen));
         const fallback = modemByKey(ifaceModems, ifaceModemPolicy.fallback);
-        if (chosen && !explicit) return { modem: fallback, missing: true };
+        if (chosen && chosen !== SMART_MODEM_PREFIX + SMART_MODEM_DEFAULT && !explicit) return { modem: fallback, missing: true };
         return { modem: explicit || fallback, missing: false };
     }
 
@@ -10905,6 +10968,7 @@
                 ? 'مودم ذخیره‌شده در دسترس نیست؛ ترافیک از مودم پیش‌فرض ' + modem.gateway + ' می‌رود'
                 : 'مودم ذخیره‌شده در دسترس نیست و مودم پیش‌فرض هم انتخاب نشده';
         }
+        if (!modem && chosen.startsWith(SMART_MODEM_PREFIX)) return 'انتخاب هوشمند: مسیر اصلی روتر تا زمان قطع اینترنت';
         if (!modem) return 'مودم پیش‌فرض انتخاب نشده؛ ترافیک از مسیر اصلی روتر می‌رود';
         if (chosen.startsWith(SMART_MODEM_PREFIX)) return 'انتخاب هوشمند: ' + modemDisplayName(modem);
         return chosen
@@ -10921,7 +10985,7 @@
         const smart = document.createElement('option');
         smart.value = SMART_MODEM_OPTION;
         smart.textContent = 'انتخاب هوشمند';
-        smart.title = 'پینگ اینترنت مودم‌ها و انتخاب بهترین پاسخ';
+        smart.title = 'مودم فعلی حفظ می‌شود و فقط پس از قطع اینترنت تونل تغییر می‌کند';
         select.append(smart);
         const storedOption = saved.startsWith(SMART_MODEM_PREFIX) ? SMART_MODEM_OPTION : saved;
         let known = !saved || storedOption === SMART_MODEM_OPTION;
@@ -11027,7 +11091,7 @@
             return;
         }
         const parsed = parseModemKey(kind === 'iface' ? selectedModemKey(key) : key);
-        if (!parsed) throw new Error('مودم انتخاب‌شده معتبر نیست.');
+        if (!parsed && !(kind === 'iface' && key === SMART_MODEM_PREFIX + SMART_MODEM_DEFAULT)) throw new Error('مودم انتخاب‌شده معتبر نیست.');
         const body = { list: IFACE_MODEM_LIST, address: ifacePolicyAddress(kind === 'default' ? '' : name), comment, disabled: 'yes' };
         if (!row) await apiFetch('/ip/firewall/address-list', 'PUT', body);
         else await apiFetch('/ip/firewall/address-list/' + assertId(row['.id']), 'PATCH', body);
@@ -12016,7 +12080,7 @@
                 try {
                     if (file.size > 65536) throw new Error('حجم کانفیگ باید حداکثر ۶۴ کیلوبایت باشد.');
                     const config = parseExitConfig(await file.text());
-                    if (keepalive !== '') config.peer['persistent-keepalive'] = keepalive + 's';
+                    config.peer['persistent-keepalive'] = (keepalive || '1') + 's';
                     const name = validateInterfaceName(files.length > 1 ? exitNameFromFile(file) : singleName);
                     await applyExitConfig(config, name, null, true);
                     applied += 1;

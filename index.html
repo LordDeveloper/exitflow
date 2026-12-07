@@ -904,13 +904,66 @@
         @media (prefers-reduced-motion: reduce) {
             .uplink-dns.is-live .uplink-dns-live { animation: none; }
         }
-        #interfaceEditor { width: min(650px, 94vw); max-height: 90vh; overflow: auto; }
-        #interfaceEditor fieldset { min-width: 0; margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+        #interfaceEditor {
+            width: min(720px, calc(100% - 24px));
+            max-height: calc(100% - 24px);
+            padding: 0;
+            overflow: hidden;
+            background: var(--card);
+            box-shadow: var(--shadow);
+            color-scheme: dark;
+        }
+        #interfaceEditForm { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
+        #interfaceEditor header, .interface-edit-footer { padding: 12px 20px; background: var(--bg-elev); }
+        #interfaceEditor header { border-bottom: 1px solid var(--border); }
+        #interfaceEditor h2 { margin: 0; font-size: 17px; }
+        .interface-edit-body { display: grid; gap: 14px; min-height: 0; padding: 16px 20px; overflow: auto; }
+        #interfaceEditor fieldset {
+            min-width: 0;
+            margin: 0;
+            padding: 10px 12px 12px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+        }
+        #interfaceEditor legend { padding-inline: 6px; color: var(--text); font-size: 13px; font-weight: 700; }
+        #interfaceEditor #interfaceEditManualFields { padding: 0; border: 0; }
+        #interfacePeerEditors { display: grid; gap: 12px; margin-top: 12px; }
+        #interfacePeerEditors:empty { display: none; }
         #interfaceEditor [hidden] { display: none; }
-        #interfaceEditor .interface-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; }
+        #interfaceEditor .interface-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        #interfacePeerEditors .interface-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 150px); }
         #interfaceEditor .interface-wide { grid-column: 1 / -1; }
-        #interfaceEditor input:not([type="checkbox"]), #interfaceEditor textarea { display: block; width: 100%; }
-        #interfaceEditor input[type="checkbox"] { width: auto; }
+        #interfaceEditor label { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
+        #interfaceEditor input:not([type="checkbox"]), #interfaceEditor select, #interfaceEditor textarea {
+            width: 100%;
+            min-width: 0;
+            min-height: 40px;
+            padding: 8px 10px;
+            border: 1px solid #3a4048;
+            border-radius: 8px;
+            background-color: var(--card-inner);
+            color: var(--text);
+            font: inherit;
+        }
+        #interfaceEditor select { padding-inline-end: 32px; }
+        #interfaceEditor label[dir="ltr"] { text-align: right; }
+        #interfaceEditor input[type="number"] { max-width: 150px; }
+        #interfaceEditor label[dir="ltr"] input[type="number"] { justify-self: end; }
+        #interfaceEditor input[dir="ltr"], #interfaceEditor textarea { font-family: ui-monospace, monospace; }
+        #interfaceEditor textarea { resize: vertical; }
+        #interfaceEditor textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+        #interfaceEditor label.interface-checkbox { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+        #interfaceEditor input[type="checkbox"] { margin: 0; width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
+        #interfaceEditor small { color: var(--muted); font-size: 11px; }
+        .interface-edit-footer { border-top: 1px solid var(--border); }
+        .interface-edit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .interface-edit-actions button[type="submit"] { background: var(--accent); color: var(--bg); font-weight: 700; }
+        #interfaceEditStatus { margin: 0 0 8px; max-height: 20vh; overflow: auto; font-size: 13px; }
+        #interfaceEditStatus:empty { display: none; }
+        @media (max-width: 500px) {
+            #interfaceEditor header, .interface-edit-footer, .interface-edit-body { padding-inline: 12px; }
+            #interfaceEditor .interface-edit-general, #interfacePeerEditors .interface-fields { grid-template-columns: minmax(0, 1fr); }
+        }
         .client-cards > .empty { grid-column: 1 / -1; }
         .client-card { display: flex; flex-direction: column; gap: 10px; padding: 13px; min-width: 0; background: #142032; border: 1px solid var(--border); border-radius: 12px; }
         .client-card.is-self { border-color: #317999; }
@@ -1539,36 +1592,48 @@
 <dialog id="interfaceEditor" aria-labelledby="interfaceEditorTitle">
     <form id="interfaceEditForm">
         <header><h2 id="interfaceEditorTitle">ویرایش اینترفیس</h2></header>
-        <label class="field" for="interfaceEditMode">روش ویرایش</label>
-        <select id="interfaceEditMode">
-            <option value="manual">ویرایش دستی</option>
-            <option value="file">جایگزینی کانفیگ از فایل</option>
-        </select>
-        <label class="field" for="interfaceEditName">نام اینترفیس</label>
-        <input id="interfaceEditName" name="name" dir="ltr" maxlength="63" required>
-        <fieldset id="interfaceEditFileFields" hidden disabled>
-            <legend>فایل WireGuard</legend>
-            <input id="interfaceEditFile" type="file" accept=".conf,.ini,text/plain" aria-label="فایل کانفیگ" required>
-        </fieldset>
-        <fieldset id="interfaceEditManualFields">
-            <legend>اینترفیس</legend>
-            <div class="interface-fields">
-                <label>MTU<input name="mtu" type="number" min="68" max="65535" required></label>
-                <label>Listen port<input name="listen-port" type="number" min="1" max="65535" required></label>
-                <label class="interface-wide">Private key
-                    <input name="private-key" type="password" dir="ltr" autocomplete="new-password" placeholder="برای حفظ کلید فعلی خالی بگذارید">
+        <div class="interface-edit-body">
+            <div class="interface-fields interface-edit-general">
+                <label>نام اینترفیس
+                    <input id="interfaceEditName" name="name" dir="ltr" maxlength="63" required autofocus>
                 </label>
-                <label class="interface-wide">آدرس‌های IPv4 و IPv6
-                    <textarea name="addresses" dir="ltr" rows="3" placeholder="هر آدرس با پیشوند در یک خط"></textarea>
+                <label>روش ویرایش
+                    <select id="interfaceEditMode">
+                        <option value="manual">ویرایش دستی</option>
+                        <option value="file">جایگزینی کانفیگ از فایل</option>
+                    </select>
                 </label>
-                <label><input name="disabled" type="checkbox"> اینترفیس غیرفعال</label>
             </div>
-            <div id="interfacePeerEditors"></div>
-        </fieldset>
-        <p id="interfaceEditStatus" role="status"></p>
-        <footer class="relay-actions">
-            <button type="submit">ذخیره تغییرات</button>
-            <button id="interfaceEditCancel" type="button">انصراف</button>
+            <fieldset id="interfaceEditFileFields" hidden disabled>
+                <legend>فایل WireGuard</legend>
+                <input id="interfaceEditFile" type="file" accept=".conf,.ini,text/plain" aria-label="فایل کانفیگ" required>
+            </fieldset>
+            <fieldset id="interfaceEditManualFields" aria-label="تنظیمات دستی">
+                <fieldset>
+                    <legend>تنظیمات اینترفیس</legend>
+                    <div class="interface-fields">
+                        <label dir="ltr">MTU<input name="mtu" type="number" min="68" max="65535" required></label>
+                        <label dir="ltr">Listen port<input name="listen-port" type="number" min="1" max="65535" required></label>
+                        <label class="interface-wide"><span dir="ltr">Private key</span>
+                            <input name="private-key" type="password" dir="ltr" autocomplete="new-password" aria-describedby="interfacePrivateKeyHint">
+                        </label>
+                        <small class="interface-wide" id="interfacePrivateKeyHint">برای حفظ کلید فعلی، فیلد را خالی بگذارید.</small>
+                        <label class="interface-wide">آدرس‌های IPv4 و IPv6
+                            <textarea name="addresses" dir="ltr" rows="2" aria-describedby="interfaceAddressHint"></textarea>
+                        </label>
+                        <small class="interface-wide" id="interfaceAddressHint">هر آدرس را با پیشوند در یک خط وارد کنید.</small>
+                        <label class="interface-wide interface-checkbox"><input name="interface-disabled" type="checkbox"> اینترفیس غیرفعال</label>
+                    </div>
+                </fieldset>
+                <div id="interfacePeerEditors"></div>
+            </fieldset>
+        </div>
+        <footer class="interface-edit-footer">
+            <p id="interfaceEditStatus" role="status"></p>
+            <div class="interface-edit-actions">
+                <button type="submit">ذخیره تغییرات</button>
+                <button id="interfaceEditCancel" type="button">انصراف</button>
+            </div>
         </footer>
     </form>
 </dialog>
@@ -11968,22 +12033,26 @@
         interfaceEditStatus.textContent = '';
     }
 
-    function makePeerEditor(peer) {
+    function makePeerEditor(peer, index) {
         const group = document.createElement('fieldset');
         group.dataset.peerId = peer['.id'];
         group.innerHTML = `
-            <legend>Peer</legend>
+            <legend>پیر ${index + 1}</legend>
             <div class="interface-fields">
-                <label class="interface-wide">Public key<input name="public-key" dir="ltr" required></label>
-                <label class="interface-wide">Preshared key
-                    <input name="preshared-key" type="password" dir="ltr" autocomplete="new-password" placeholder="برای حفظ کلید فعلی خالی بگذارید">
+                <label class="interface-wide" dir="ltr">Public key<input name="public-key" dir="ltr" required></label>
+                <label class="interface-wide" dir="ltr">Preshared key
+                    <input name="preshared-key" type="password" dir="ltr" autocomplete="new-password" aria-describedby="peerKeyHint-${index}">
                 </label>
-                <label class="interface-wide"><input name="clear-preshared-key" type="checkbox"> حذف کلید مشترک</label>
-                <label>Endpoint<input name="endpoint-address" dir="ltr"></label>
-                <label>Endpoint port<input name="endpoint-port" type="number" min="0" max="65535"></label>
-                <label class="interface-wide">Allowed IPs<textarea name="allowed-address" dir="ltr" rows="2" required></textarea></label>
-                <label>Persistent Keepalive (ثانیه، ۰ = خاموش)<input name="persistent-keepalive" type="number" min="0" max="65535" required></label>
-                <label><input name="disabled" type="checkbox"> پیر غیرفعال</label>
+                <small class="interface-wide" id="peerKeyHint-${index}">برای حفظ کلید مشترک فعلی، فیلد را خالی بگذارید.</small>
+                <label class="interface-wide interface-checkbox"><input name="clear-preshared-key" type="checkbox"> حذف کلید مشترک</label>
+                <label dir="ltr">Endpoint<input name="endpoint-address" dir="ltr"></label>
+                <label dir="ltr">Endpoint port<input name="endpoint-port" type="number" min="0" max="65535"></label>
+                <label class="interface-wide" dir="ltr">Allowed IPs<textarea name="allowed-address" dir="ltr" rows="2" required></textarea></label>
+                <label><span dir="ltr">Persistent Keepalive</span>
+                    <input name="persistent-keepalive" type="number" dir="ltr" min="0" max="65535" required aria-describedby="peerKeepaliveHint-${index}">
+                    <small id="peerKeepaliveHint-${index}">ثانیه، ۰ برای خاموش</small>
+                </label>
+                <label class="interface-checkbox"><input name="disabled" type="checkbox"> پیر غیرفعال</label>
             </div>`;
         for (const input of group.querySelectorAll('[name]')) {
             if (input.name === 'preshared-key' || input.name === 'clear-preshared-key') continue;
@@ -12011,7 +12080,7 @@
         fields.namedItem('name').value = iface.name;
         fields.namedItem('mtu').value = iface.mtu ?? '';
         fields.namedItem('listen-port').value = iface['listen-port'] ?? '';
-        fields.namedItem('disabled').checked = isTrue(iface.disabled);
+        fields.namedItem('interface-disabled').checked = isTrue(iface.disabled);
         fields.namedItem('addresses').value = addresses.map(row => row.address).join('\n');
         interfacePeerEditors.replaceChildren(...peers.filter(peer => peer.interface === iface.name).map(makePeerEditor));
         paintInterfaceEditMode();
@@ -12020,7 +12089,7 @@
 
     function readManualInterfaceConfig() {
         const fields = new FormData(interfaceEditForm);
-        const settings = { mtu: fields.get('mtu'), 'listen-port': fields.get('listen-port'), disabled: fields.has('disabled') ? 'yes' : 'no' };
+        const settings = { mtu: fields.get('mtu'), 'listen-port': fields.get('listen-port'), disabled: fields.has('interface-disabled') ? 'yes' : 'no' };
         const key = value => {
             if (!/^[A-Za-z0-9+/]{43}=$/.test(value)) throw new Error('فرمت یکی از کلیدهای WireGuard نامعتبر است.');
             return value;

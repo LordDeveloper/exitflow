@@ -919,6 +919,11 @@
         .client-card { display: flex; flex-direction: column; gap: 10px; padding: 13px; min-width: 0; background: #142032; border: 1px solid var(--border); border-radius: 12px; }
         .client-card.is-self { border-color: #317999; }
         .client-card.is-offline { border-inline-start: 3px solid #a84f55; }
+        .client-card[data-uplink-interface].is-offline,
+        [data-relay-interface][data-health="problem"] { border-color: #a84f55; background: #281c24; }
+        .client-card[data-uplink-interface].is-offline [data-uplink-state],
+        [data-relay-interface][data-health="problem"] [data-relay-state] { color: #ffd1d5; background: #522b35; }
+        .modem-rate-note { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
         .client-card-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
         .client-card-header > div { flex: 1 1 105px; display: grid; min-width: 0; overflow-wrap: anywhere; }
         .client-card .client-name { width: auto; min-width: 0; padding: 0; background: transparent; border: 0; color: var(--text); text-align: start; font: inherit; font-weight: 700; overflow-wrap: anywhere; }
@@ -5165,7 +5170,13 @@
 
     function paintModemSpeeds(root = document.getElementById('chrDhcpServers')) {
         for (const row of root.querySelectorAll('[data-modem-rate-port]')) {
-            const rates = modemPortRates.get(row.dataset.modemRatePort);
+            const { modemRatePort: port, modemRateFallback: fallback, modemRateShared: shared } = row.dataset;
+            const source = modemPortRates.has(port) ? port : fallback;
+            const rates = modemPortRates.get(source);
+            const note = row.querySelector('.modem-rate-note');
+            const aggregate = shared === 'true' || source !== port;
+            setText(note, rates && aggregate ? 'ترافیک مجموع روی ' + source : rates ? '' : 'در انتظار نمونهٔ ترافیک');
+            note.hidden = Boolean(rates && !aggregate);
             for (const field of row.querySelectorAll('[data-modem-rate]')) {
                 const speed = rates?.[field.dataset.modemRate];
                 setText(field, Number.isFinite(speed) ? formatSpeed(speed) : '—');
@@ -5219,11 +5230,13 @@
         const traffic = document.createElement('div');
         traffic.className = 'relay-traffic';
         const port = modemPortName(modem);
-        const dedicated = port && modems.filter(item => modemPortName(item) === port).length === 1;
-        traffic.dataset.modemRatePort = dedicated ? port : '';
-        traffic.title = dedicated ? 'سرعت کل ترافیک پورت ' + port : 'روی پورت مشترک سرعت هر مودم جداگانه اندازه‌گیری نمی‌شود.';
+        traffic.dataset.modemRatePort = port;
+        traffic.dataset.modemRateFallback = modem.iface || '';
+        traffic.dataset.modemRateShared = String(!port || modems.some(item => item.gateway !== modem.gateway
+            && (modemPortName(item) || item.iface) === port));
         traffic.innerHTML = '<div class="relay-rx"><span>↓ دانلود</span><strong data-modem-rate="rxSpeed">—</strong></div>'
-            + '<div class="relay-tx"><span>↑ آپلود</span><strong data-modem-rate="txSpeed">—</strong></div>';
+            + '<div class="relay-tx"><span>↑ آپلود</span><strong data-modem-rate="txSpeed">—</strong></div>'
+            + '<small class="modem-rate-note"></small>';
         const footer = document.createElement('footer');
         footer.className = 'relay-actions';
         const route = relayIcon('خروجی اینترنت از این مودم', 'route', '',
@@ -8727,6 +8740,7 @@
 
     function relayHealthStatus(model, test, now) {
         if (model?.disabled) return { state: 'problem', text: 'آفلاین · خاموش' };
+        if (model && !model.health.ok) return { state: 'problem', text: model.health.text || 'آفلاین' };
         if (test?.state === 'running') return { state: 'checking', text: 'در حال تست…' };
         if (test?.checkedAt && test.state !== 'error' && now - test.checkedAt <= LIVE_TEST_DISPLAY_MS) {
             return test.state === 'ok' ? { state: 'ok', text: 'ارتباط برقرار' }
@@ -10636,7 +10650,7 @@
             card.innerHTML = `
                 <header class="client-card-header">
                     <div><strong dir="ltr"></strong></div>
-                    <span class="badge">${disabled ? 'غیرفعال' : isTrue(iface.running) ? 'فعال' : 'متوقف'}</span>
+                    <span class="badge" data-uplink-state>${disabled ? 'غیرفعال' : isTrue(iface.running) ? 'فعال' : 'متوقف'}</span>
                 </header>
                 <div class="relay-meta" dir="ltr"></div>
                 <div class="relay-metrics">
@@ -10724,6 +10738,13 @@
             const model = models.get(name);
             const ping = interfacePingRecord(name);
             const traffic = peerTrafficTests.get(name);
+            const disabled = card.dataset.disabled === 'true' || model?.disabled;
+            const offline = disabled || (model && !model.health.ok);
+            card.classList.toggle('is-offline', Boolean(offline));
+            if (model || disabled) {
+                setText(card.querySelector('[data-uplink-state]'), disabled ? 'غیرفعال'
+                    : offline ? model.health.text || 'آفلاین' : 'فعال');
+            }
             const stats = model?.stats;
             const values = {
                 ping: interfacePingText(ping),

@@ -1372,6 +1372,7 @@
             <div class="dhcp-head">
                 <h2>مودم‌ها</h2>
                 <div class="dhcp-tools">
+                    <button type="button" id="modemGatewayAccess">دسترسی به گیت‌وی همهٔ مودم‌ها</button>
                     <button type="button" id="modemAddOpen">افزودن مودم</button>
                     <button type="button" id="chrModemRefresh">بروزرسانی</button>
                 </div>
@@ -1681,7 +1682,7 @@
         for (const ip of dnsFlowFlushed) {
             if (!seen.has(ip)) dnsFlowFlushed.delete(ip);
         }
-        if (fresh.length) void flushClientConnections(new Set(fresh)).catch(() => {});
+        if (fresh.length) void flushClientConnections(new Set(fresh), { preserveGateways: true }).catch(() => {});
     }
     let gameSplitRoutes = new Map();
     let gameTestHostReady = false;
@@ -2812,20 +2813,68 @@
         }
     }
 
-    async function flushClientConnections(ip) {
-        const ips = ip instanceof Set ? ip : new Set([ip]);
-        if (!ips.size) return 0;
-        const connections = await apiList('/ip/firewall/connection?.proplist=.id,src-address,dst-address');
-        const mine = connections.filter((row) => row['.id'] && (ips.has(ipOnly(row['src-address'])) || ips.has(ipOnly(row['dst-address']))));
-        if (!mine.length) return 0;
+    function matchesGatewayFlow(rule, row) {
+        const source = ipOnly(row['src-address']);
+        if (!isIpv4(source) || ipOnly(row['dst-address']) !== ipOnly(rule['dst-address'])) return false;
+        try { return chrCidr(rule['src-address']).contains(source); }
+        catch { return false; }
+    }
+
+    async function deleteTrackedConnections(connections) {
         let removed = 0;
-        await mapPool(mine, 6, async (row) => {
+        await mapPool(connections, 6, async row => {
             try {
                 await deleteById('/ip/firewall/connection', row['.id']);
                 removed += 1;
-            } catch (err) { /* a connection may close before delete */ }
+            } catch { /* a connection may close before delete */ }
         });
         return removed;
+    }
+
+    async function flushClientConnections(ip, { preserveGateways = false } = {}) {
+        const ips = ip instanceof Set ? ip : new Set([ip]);
+        if (!ips.size) return 0;
+        const [connections, nat] = await Promise.all([
+            apiList('/ip/firewall/connection?.proplist=.id,src-address,dst-address,reply-dst-address'),
+            preserveGateways ? apiList('/ip/firewall/nat?.proplist=src-address,dst-address,to-addresses,comment,disabled') : []
+        ]);
+        const gatewayRules = nat.filter(row => !isTrue(row.disabled) && String(row.comment || '').startsWith(MODEM_GATEWAY_TAG + 'nat '));
+        return deleteTrackedConnections(connections.filter(row => {
+            if (!row['.id'] || (!ips.has(ipOnly(row['src-address'])) && !ips.has(ipOnly(row['dst-address'])))) return false;
+            return !gatewayRules.some(rule => matchesGatewayFlow(rule, row) && ipOnly(row['reply-dst-address']) === rule['to-addresses']);
+        }));
+    }
+
+    async function ensureOwnedRouterRow(path, comment, fields, before) {
+        const body = { ...fields, comment, disabled: 'no' };
+        let rows = await apiList(path);
+        const row = rows.find(item => item.comment === comment && item['.id']);
+        const changed = !row || isTrue(row.disabled)
+            || Object.entries(fields).some(([field, value]) => {
+                if (field === 'passthrough') return row[field] == null || isTrue(row[field]) !== isTrue(value);
+                if (field === 'dst-address' || field === 'src-address') {
+                    const prefix = address => normPrefix(address).replace(/\/32$/, '');
+                    return prefix(row[field]) !== prefix(value);
+                }
+                return String(row[field] ?? '') !== String(value);
+            });
+        if (!row) await apiFetch(path, 'PUT', body);
+        else if (changed) await apiFetch(path + '/' + assertId(row['.id']), 'PATCH', body);
+        if (!before) return changed;
+        if (changed) rows = await apiList(path);
+        const index = rows.findIndex(item => item.comment === comment && item['.id'] && !isTrue(item.disabled));
+        if (index < 0) throw new Error('قانون مودم روی CHR تأیید نشد.');
+        const anchor = rows.findIndex((item, position) => position !== index && !isTrue(item.disabled) && before(item));
+        if (anchor < 0 || index < anchor) return changed;
+        await apiFetch(path + '/move', 'POST', {
+            numbers: assertId(rows[index]['.id']), destination: assertId(rows[anchor]['.id'])
+        });
+        rows = await apiList(path);
+        const placed = rows.findIndex(item => item.comment === comment && !isTrue(item.disabled));
+        if (placed < 0 || rows.slice(0, placed).some(item => !isTrue(item.disabled) && before(item))) {
+            throw new Error('اولویت قانون مودم روی CHR تأیید نشد.');
+        }
+        return true;
     }
 
     async function ensureClientModemPath(list, modem) {
@@ -2836,31 +2885,8 @@
         await ensureFibTable(table);
         await ensureAddressPrefixes(GAME_LAN_LIST, GAME_LAN_PREFIXES, 'Exitflow game lan');
 
-        async function ensure(path, part, fields, before) {
-            const comment = 'Exitflow client modem ' + part + ' ' + key;
-            const body = { ...fields, comment, disabled: 'no' };
-            let rows = await apiList(path);
-            let row = rows.find(item => item.comment === comment && item['.id']);
-            if (!row) {
-                await apiFetch(path, 'PUT', body);
-            } else if (isTrue(row.disabled) || Object.entries(fields).some(([field, value]) => String(row[field] ?? '') !== String(value))) {
-                await apiFetch(path + '/' + assertId(row['.id']), 'PATCH', body);
-            }
-            if (!before) return;
-            rows = await apiList(path);
-            const index = rows.findIndex(item => item.comment === comment && item['.id'] && !isTrue(item.disabled));
-            if (index < 0) throw new Error('قانون مودم روی CHR تأیید نشد.');
-            const anchor = rows.findIndex((item, position) => position !== index && !isTrue(item.disabled) && before(item));
-            if (anchor < 0 || index < anchor) return;
-            await apiFetch(path + '/move', 'POST', {
-                numbers: assertId(rows[index]['.id']), destination: assertId(rows[anchor]['.id'])
-            });
-            rows = await apiList(path);
-            const placed = rows.findIndex(item => item.comment === comment && !isTrue(item.disabled));
-            if (placed < 0 || rows.slice(0, placed).some(item => !isTrue(item.disabled) && before(item))) {
-                throw new Error('اولویت قانون مودم روی CHR تأیید نشد.');
-            }
-        }
+        const ensure = (path, part, fields, before) =>
+            ensureOwnedRouterRow(path, 'Exitflow client modem ' + part + ' ' + key, fields, before);
 
         await ensure('/ip/route', 'route', {
             'dst-address': '0.0.0.0/0', gateway: modem.gateway + '%' + modem.iface, 'routing-table': table
@@ -2900,7 +2926,8 @@
             chain: 'prerouting', action: 'mark-routing', 'src-address-list': list,
             'dst-address-type': '!local', 'new-routing-mark': table, passthrough: 'no'
         };
-        const beforeOtherRoutes = rule => rule.chain === 'prerouting' && rule['src-address-list'] !== list;
+        const beforeOtherRoutes = rule => rule.chain === 'prerouting' && rule['src-address-list'] !== list
+            && !String(rule.comment || '').startsWith(MODEM_GATEWAY_TAG);
         await ensure('/ip/firewall/mangle', 'mark', {
             ...routing, 'dst-address-list': '!' + GAME_LAN_LIST
         }, beforeOtherRoutes);
@@ -2978,7 +3005,7 @@
 
         let removed = 0;
         try {
-            removed = await flushClientConnections(ip);
+            removed = await flushClientConnections(ip, { preserveGateways: true });
         } catch (error) {
             warnings.push('تخصیص ثبت شد، اما بستن اتصال‌های قبلی ناموفق بود: ' + error.message);
         }
@@ -4171,7 +4198,7 @@
             apiList('/ip/arp?.proplist=address,interface'),
             apiList('/ip/dhcp-server/network?.proplist=.id,address,gateway,dns-server,comment'),
             apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment'),
-            apiList('/ip/firewall/nat?.proplist=.id,chain,action,disabled,out-interface,src-address,to-addresses,comment'),
+            apiList('/ip/firewall/nat?.proplist=.id,chain,action,disabled,out-interface,src-address,dst-address,to-addresses,comment'),
             apiList('/routing/rule?.proplist=.id,src-address,action,table,comment,disabled')
         ]);
         const eligible = new Set(interfaces.filter(row => ['ether', 'bridge', 'vlan'].includes(row.type)
@@ -4556,16 +4583,17 @@
         return [...new Set([modem.gateway, modem.chrAddress, ...state.routerIps.filter(ip => modem.cidr.contains(ip))])];
     }
 
-    async function runChrDhcpAction(action, modemAction = false) {
+    async function runChrDhcpAction(action, modemAction = false, enableGatewayAccess = false) {
         const refresh = document.getElementById('chrDhcpRefresh');
         const modemRefresh = document.getElementById('chrModemRefresh');
         const reset = document.getElementById('chrDhcpReset');
+        const gatewayAccess = document.getElementById('modemGatewayAccess');
         const detect = document.getElementById('chrModemDetect');
         const addOpen = document.getElementById('modemAddOpen');
         const lanSave = document.getElementById('chrLanSave');
         if (chrDhcpBusy) return;
         chrDhcpBusy = true;
-        refresh.disabled = modemRefresh.disabled = reset.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = true;
+        refresh.disabled = modemRefresh.disabled = reset.disabled = gatewayAccess.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = true;
         const status = document.getElementById(modemAction ? 'modemTabStatus' : 'chrDhcpStatus');
         const list = document.getElementById('chrDhcpServers');
         for (const button of list.querySelectorAll('button')) button.disabled = true;
@@ -4573,10 +4601,18 @@
         let state;
         try {
             state = await readChrDhcp();
-            const message = action ? await action(state) : '';
+            let message = action ? await action(state) : '';
             if (action) state = await readChrDhcp();
             chrDhcpState = state;
             let scriptError = '';
+            if (enableGatewayAccess || (action && state.routingRules.some(row => row.comment === MODEM_GATEWAY_TAG + 'lookup'))) {
+                try {
+                    const result = await syncModemGatewayAccess(state, enableGatewayAccess);
+                    if (enableGatewayAccess) message = result;
+                } catch (error) {
+                    scriptError = ' دسترسی به گیت‌وی مودم‌ها: ' + error.message;
+                }
+            }
             try { if (!modemAction) await ensureDhcpResetScript(); }
             catch (error) { scriptError = ' اسکریپت بازنشانی روی روتر ذخیره نشد: ' + error.message; }
             if (!modemAction && !scriptError && lanServer(state)) {
@@ -4599,7 +4635,7 @@
         } finally {
             try { await readModemNames(); } catch { /* cards keep the previous names */ }
             renderChrDhcp(chrDhcpState);
-            refresh.disabled = modemRefresh.disabled = reset.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = false;
+            refresh.disabled = modemRefresh.disabled = reset.disabled = gatewayAccess.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = false;
             chrDhcpBusy = false;
         }
     }
@@ -4627,6 +4663,8 @@
 
     const LAN_DHCP_NAME = 'exitflow-lan';
     const LAN_DHCP_COMMENT = 'Exitflow DHCP LAN';
+    const MODEM_GATEWAY_TAG = 'Exitflow LAN modem gateway: ';
+    const MODEM_GATEWAY_TABLE = 'ef-lan-modem-gw';
     const CLIENT_BRIDGE = 'ef-lan';
     let lanDnsField;
 
@@ -4643,6 +4681,90 @@
         if (!row) return null;
         try { return chrCidr(row.address); }
         catch { return null; }
+    }
+
+    async function syncModemGatewayAccess(state, enable) {
+        const lan = lanCidrOf(state);
+        const server = lanServer(state);
+        const activeLan = lan && server && !isTrue(server.disabled) && !isTrue(server.invalid);
+        if (enable && !activeLan) throw new Error('ابتدا DHCP مشترک Exitflow را فعال کنید.');
+        const modems = activeLan ? discoverModems(state) : [];
+        const byGateway = new Map();
+        for (const modem of modems) {
+            const owners = byGateway.get(modem.gateway) || new Map();
+            owners.set(modemKey(modem), modem);
+            byGateway.set(modem.gateway, owners);
+        }
+        const targets = [...byGateway.values()].filter(owners => owners.size === 1)
+            .map(owners => owners.values().next().value)
+            .filter(modem => !lan.contains(modem.gateway) && !state.routerIps.includes(modem.gateway));
+        if (enable && !targets.length) throw new Error('گیت‌وی قابل‌مسیریابی روی CHR پیدا نشد.');
+
+        const natPath = '/ip/firewall/nat';
+        const markPath = '/ip/firewall/mangle';
+        const filterPath = '/ip/firewall/filter';
+        const routePath = '/ip/route';
+        const wanted = new Set();
+        const owned = row => String(row.comment || '').startsWith(MODEM_GATEWAY_TAG);
+        if (targets.length && state.routes.some(row => row['routing-table'] === MODEM_GATEWAY_TABLE && !owned(row))) {
+            throw new Error('جدول گیت‌وی مودم‌ها مسیر خارج از مدیریت Exitflow دارد.');
+        }
+        const existingNats = state.nat.filter(owned);
+        const refreshFlows = [];
+        const keep = async (path, part, fields, before) => {
+            const comment = MODEM_GATEWAY_TAG + part;
+            wanted.add(comment);
+            return ensureOwnedRouterRow(path, comment, fields, before);
+        };
+        const beforeForeign = (chain) => row => row.chain === chain && !owned(row);
+        if (targets.length) {
+            await ensureFibTable(MODEM_GATEWAY_TABLE);
+            await keep('/routing/rule', 'lookup', {
+                'routing-mark': MODEM_GATEWAY_TABLE, action: 'lookup-only-in-table', table: MODEM_GATEWAY_TABLE
+            }, row => !row['routing-mark'] || row['routing-mark'] === MODEM_GATEWAY_TABLE);
+        }
+        const filters = targets.length ? await apiList(filterPath + '?.proplist=chain,action,disabled') : [];
+        const fastTrack = row => row.chain === 'forward' && row.action === 'fasttrack-connection';
+        for (const modem of targets) {
+            const gateway = modem.gateway;
+            const scope = { 'src-address': lan.subnet, 'dst-address': gateway + '/32' };
+            const routeChanged = await keep(routePath, 'route ' + gateway, {
+                'dst-address': scope['dst-address'], 'routing-table': MODEM_GATEWAY_TABLE, gateway: gateway + '%' + modem.iface
+            });
+            const natChanged = await keep(natPath, 'nat ' + gateway, {
+                ...scope, chain: 'srcnat', action: 'src-nat', 'out-interface': modem.iface, 'to-addresses': modem.chrAddress
+            }, beforeForeign('srcnat'));
+            if (filters.some(row => fastTrack(row) && !isTrue(row.disabled))) {
+                const stateful = { chain: 'forward', action: 'accept', 'connection-state': 'established,related' };
+                await keep(filterPath, 'out ' + gateway, {
+                    ...stateful, ...scope, 'out-interface': modem.iface
+                }, fastTrack);
+                await keep(filterPath, 'in ' + gateway, {
+                    ...stateful, 'src-address': scope['dst-address'], 'dst-address': scope['src-address'], 'in-interface': modem.iface
+                }, fastTrack);
+            }
+            const markChanged = await keep(markPath, 'mark ' + gateway, {
+                ...scope, chain: 'prerouting', action: 'mark-routing', 'dst-address-type': '!local',
+                'new-routing-mark': MODEM_GATEWAY_TABLE, passthrough: 'no'
+            }, beforeForeign('prerouting'));
+            if (routeChanged || natChanged || markChanged) refreshFlows.push(scope);
+        }
+        for (const path of [markPath, natPath, filterPath, routePath]) {
+            const rows = await apiList(path + '?.proplist=.id,comment');
+            for (const row of rows) {
+                if (row['.id'] && owned(row) && !wanted.has(row.comment)) await deleteById(path, row['.id']);
+            }
+        }
+        refreshFlows.push(...existingNats.filter(row => !wanted.has(row.comment)
+            || refreshFlows.some(scope => ipOnly(scope['dst-address']) === ipOnly(row['dst-address'])
+                && scope['src-address'] !== row['src-address'])));
+        if (refreshFlows.length) {
+            const connections = await apiList('/ip/firewall/connection?.proplist=.id,src-address,dst-address');
+            await deleteTrackedConnections(connections.filter(row => row['.id'] && refreshFlows.some(scope => matchesGatewayFlow(scope, row))));
+        }
+        const skipped = byGateway.size - targets.length;
+        return 'دسترسی LAN مشترک به ' + targets.length + ' گیت‌وی تنظیم شد.'
+            + (skipped ? ' ' + skipped + ' گیت‌وی به دلیل تداخل آدرس یا اینترفیس کنار گذاشته شد.' : '');
     }
 
     function egressModemFor(state, modems, subnet) {
@@ -5468,7 +5590,7 @@
             .map(row => String(row.address || '').replace(/\/32$/, '')).filter(isIpv4));
         if (assignedIps.size) {
             await ensureClientModemPath(clientList, current);
-            await flushClientConnections(assignedIps);
+            await flushClientConnections(assignedIps, { preserveGateways: true });
         }
         const result = await pingModemInternet(current, true);
         if (!result.received) throw new Error('مسیر و قوانین «' + label + '» بازسازی شد. ' + result.message);
@@ -6430,6 +6552,7 @@
         return loaded;
     }
 
+    document.getElementById('modemGatewayAccess').addEventListener('click', () => void runChrDhcpAction(null, true, true));
     document.getElementById('chrModemRefresh').addEventListener('click', () => void loadModemPanel());
     document.getElementById('chrDhcpRefresh').addEventListener('click', () => void runChrDhcpAction());
     document.getElementById('chrDhcpReset').addEventListener('click', () => void runChrDhcpAction(resetChrDhcpAccess));

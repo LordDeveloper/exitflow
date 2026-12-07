@@ -1279,30 +1279,6 @@
         <section class="card dhcp-board">
             <div class="dhcp-head">
                 <div>
-                    <h2>دسترسی مستقل به CHR</h2>
-                    <p>این آدرس روی اینترفیسی است که به مودم وصل نیست. داشبورد و تنظیمات از همین آدرس انجام می‌شود و DHCP مودم آن را عوض نمی‌کند.</p>
-                </div>
-            </div>
-            <p class="dhcp-reset-note">اگر بعد از ساخت بریج به CHR نمی‌رسید، در Winbox با MAC وصل شوید و پورت را از بریج خارج کنید تا آدرس قبلی دوباره روی همان پورت معتبر شود:</p>
-            <p class="dhcp-reset-note"><code>/interface bridge port remove [find where bridge=ef-lan]</code></p>
-            <p class="dhcp-reset-note">اگر آدرس در <code>/ip address print</code> نبود، همان آیپی قبلی را روی پورتی که به کامپیوتر وصل است برگردانید. <code>ether2</code> باید روشن بماند:</p>
-            <p class="dhcp-reset-note"><code>/ip address add address=192.168.48.2/24 interface=ether2 comment="CHR management access"</code></p>
-            <form id="chrAccessForm" class="dhcp-form">
-                <label>اینترفیس خارج از مودم
-                    <select id="chrAccessInterface" required></select>
-                </label>
-                <label>آدرس دسترسی
-                    <input id="chrAccessAddress" required dir="ltr" placeholder="192.168.48.2/24" autocomplete="off">
-                </label>
-                <div class="dhcp-actions">
-                    <button type="submit" id="chrAccessSave">ذخیرهٔ دسترسی</button>
-                </div>
-            </form>
-            <p id="chrAccessStatus" role="status"></p>
-        </section>
-        <section class="card dhcp-board">
-            <div class="dhcp-head">
-                <div>
                     <h2>تنظیمات DHCP</h2>
                     <p>یک DHCP برای همهٔ مودم‌ها ساخته می‌شود، روی رنجی جدا مثل <bdi dir="ltr">10.48.0.1/16</bdi>. کلاینت به هر مودمی که وصل شود از همین سرور آدرس می‌گیرد. خود مودم‌ها فقط اینترنت را بیرون می‌دهند.</p>
                 </div>
@@ -1950,10 +1926,13 @@
 
     function endpointOf(peer) {
         if (!peer) return '';
-        const addr = peer['current-endpoint-address'] || peer['endpoint-address'] || '';
-        const port = peer['current-endpoint-port'] || peer['endpoint-port'] || '';
-        if (!addr) return '';
-        return port ? `${addr}:${port}` : String(addr);
+        const current = peer['current-endpoint-address'];
+        const active = current && current !== '0.0.0.0' && current !== '::';
+        const addr = String(active ? current : peer['endpoint-address'] || '');
+        const port = Number((active && peer['current-endpoint-port']) || 0) || Number(peer['endpoint-port']) || 0;
+        if (!addr || addr === '0.0.0.0' || addr === '::') return '';
+        if (!port) return addr;
+        return addr.includes(':') && !addr.startsWith('[') ? `[${addr}]:${port}` : `${addr}:${port}`;
     }
 
     function describePeer(name, comment) {
@@ -2918,7 +2897,7 @@
             return { ok: false, text: 'بدون هندشیک', endpoint, rx };
         }
         if (rx <= 0) {
-            return { ok: false, text: 'Rx = 0', endpoint, rx };
+            return { ok: false, text: 'Rx = 0', ageText: formatAge(best.age), endpoint, rx };
         }
         if (best.age > HANDSHAKE_FRESH_SEC) {
             return { ok: false, text: 'هندشیک منقضی ' + formatAge(best.age), ageText: formatAge(best.age) + ' · منقضی', endpoint, rx };
@@ -4405,13 +4384,12 @@
         const refresh = document.getElementById('chrDhcpRefresh');
         const modemRefresh = document.getElementById('chrModemRefresh');
         const reset = document.getElementById('chrDhcpReset');
-        const accessSave = document.getElementById('chrAccessSave');
         const detect = document.getElementById('chrModemDetect');
         const addOpen = document.getElementById('modemAddOpen');
         const lanSave = document.getElementById('chrLanSave');
         if (chrDhcpBusy) return;
         chrDhcpBusy = true;
-        refresh.disabled = modemRefresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = true;
+        refresh.disabled = modemRefresh.disabled = reset.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = true;
         const status = document.getElementById(modemAction ? 'modemTabStatus' : 'chrDhcpStatus');
         const list = document.getElementById('chrDhcpServers');
         for (const button of list.querySelectorAll('button')) button.disabled = true;
@@ -4445,8 +4423,7 @@
         } finally {
             try { await readModemNames(); } catch { /* cards keep the previous names */ }
             renderChrDhcp(chrDhcpState);
-            renderChrAccess(chrDhcpState);
-            refresh.disabled = modemRefresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = false;
+            refresh.disabled = modemRefresh.disabled = reset.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = false;
             chrDhcpBusy = false;
         }
     }
@@ -5797,67 +5774,10 @@
         return [...names].sort();
     }
 
-    function accessInterfaces(state) {
-        return hostInterfaces(state);
-    }
-
     function clientInterfaces(state) {
         const modemIfaces = new Set(discoverModems(state).map(modem => modem.iface));
         return [...state.eligible].filter(name => !modemIfaces.has(name)).sort();
     }
-
-    function renderChrAccess(state) {
-        const select = document.getElementById('chrAccessInterface');
-        const address = document.getElementById('chrAccessAddress');
-        const names = state ? accessInterfaces(state) : [];
-        const current = state?.allAddresses.find(row => row.comment === 'CHR management access');
-        const selected = current?.interface || select.value;
-        select.replaceChildren();
-        for (const name of names) {
-            const option = document.createElement('option');
-            option.value = name;
-            option.textContent = name;
-            select.append(option);
-        }
-        if (!names.length) {
-            const option = document.createElement('option');
-            option.value = '';
-            option.textContent = state ? 'اینترفیس خارج از مودم پیدا نشد' : 'بعد از اتصال به CHR';
-            select.append(option);
-        } else if (names.includes(selected)) select.value = selected;
-        if (current?.address) address.value = current.address;
-        else address.value = '';
-    }
-
-    async function saveChrAccess(state) {
-        const iface = document.getElementById('chrAccessInterface').value;
-        const raw = document.getElementById('chrAccessAddress').value.trim();
-        const cidr = chrCidr(raw.includes('/') ? raw : raw + '/24');
-        const modems = discoverModems(state);
-        if (!iface || !accessInterfaces(state).includes(iface)) throw new Error('اینترفیس دسترسی روی CHR پیدا نشد.');
-        if (modems.some(modem => modem.gateway === cidr.host)) throw new Error('آدرس دسترسی نباید خود گیت‌وی مودم باشد.');
-        const wanted = cidr.host + '/' + cidr.prefix;
-        for (const row of state.allAddresses) {
-            if (row.comment !== 'CHR management access' || !row['.id']) continue;
-            if (row.address === wanted && row.interface === iface) continue;
-            await deleteById('/ip/address', row['.id']);
-        }
-        const exists = state.allAddresses.some(row => row.address === wanted && row.interface === iface && !isTrue(row.disabled));
-        if (!exists) {
-            await apiFetch('/ip/address', 'PUT', { address: wanted, interface: iface, comment: 'CHR management access' });
-        }
-        return 'دسترسی CHR روی ' + wanted + ' ذخیره شد. در آدرس روتر داشبورد، ' + cidr.host + ' را بگذارید و دوباره وصل شوید.';
-    }
-
-    document.getElementById('chrAccessForm').addEventListener('submit', event => {
-        event.preventDefault();
-        const status = document.getElementById('chrAccessStatus');
-        void runChrDhcpAction(async state => {
-            const message = await saveChrAccess(state);
-            status.textContent = message;
-            return message;
-        });
-    });
 
     function pingAnswered(result) {
         return asList(result).some(row => {
@@ -6458,8 +6378,8 @@
                 const stats = ifaceStats.get(item.name) || { rx: 0, tx: 0, rxSpeed: 0, txSpeed: 0, running: isTrue(item.running) };
                 const disabled = isTrue(item.disabled) || isTrue(iface.disabled);
                 let health = handshakeInfo(peers);
-                if (disabled) health = { ok: false, text: 'غیرفعال', endpoint: health.endpoint, rx: health.rx };
-                else if (stats.running === false) health = { ok: false, text: 'اینترفیس خاموش', endpoint: health.endpoint, rx: health.rx };
+                if (disabled) health = { ...health, ok: false, text: 'غیرفعال' };
+                else if (stats.running === false) health = { ...health, ok: false, text: 'اینترفیس خاموش' };
                 const comment = String(iface.comment || item.comment || '').trim();
                 return {
                     name: item.name,
@@ -8718,6 +8638,7 @@
         endpoint.textContent = iface
             ? current?.ip || peer?.['endpoint-address'] || ''
             : choices[0]?.ip || '';
+        if (iface) endpoint.dataset.metric = 'endpoint';
         card.append(titleRow, endpoint);
         if (iface?.name?.startsWith('mv-wg-')) card.append(buildMvExitControl(iface.name));
         const actions = document.createElement('footer');
@@ -8727,7 +8648,7 @@
             const stats = document.createElement('div');
             stats.className = 'relay-metrics';
             stats.innerHTML = `
-                <div><span>Handshake</span><strong data-metric="health">—</strong></div>
+                <div><span>آخرین هندشیک</span><strong data-metric="health">—</strong></div>
                 <div><strong data-metric="clients">—</strong><span>کلاینت‌ها</span></div>
                 <div class="relay-metric-wide"><strong data-metric="latency">—</strong><span>آخرین پینگ</span></div>`;
             const traffic = document.createElement('div');
@@ -8842,7 +8763,8 @@
                 setText(badge, state.text);
             }
             const metrics = {
-                health: model?.health.ageText || model?.health.text || '—',
+                health: model ? model.health.ageText || 'بدون هندشیک' : '—',
+                endpoint: model?.health.endpoint || '—',
                 clients: model ? String(model.clients.length) : '—',
                 latency: model?.disabled ? 'خاموش' : ping?.avg
                     || (ping?.state === 'fail' ? 'بی‌پاسخ' : test?.state === 'running' ? (test.endpoint ? '—' : 'در حال تست…') : test?.state === 'error' ? 'خطای تست' : '—'),
@@ -10720,6 +10642,8 @@
                 <div class="relay-metrics">
                     <div><strong data-uplink-metric="ping">—</strong><span>آخرین پینگ</span></div>
                     <div><strong dir="ltr" data-uplink-metric="publicIp">—</strong><span>آخرین IP خروجی</span></div>
+                    <div class="relay-metric-wide"><strong data-uplink-metric="handshake">—</strong><span>آخرین هندشیک</span></div>
+                    <div class="relay-metric-wide"><strong dir="ltr" data-uplink-metric="endpoint">—</strong><span>Endpoint</span></div>
                 </div>
                 <div class="relay-traffic">
                     <div class="relay-rx"><span>↓ دریافت</span><strong data-uplink-metric="rxSpeed">—</strong><small data-uplink-metric="rx"></small></div>
@@ -10804,6 +10728,8 @@
             const values = {
                 ping: interfacePingText(ping),
                 publicIp: interfacePublicIps.get(name) || '—',
+                handshake: model ? model.health.ageText || 'بدون هندشیک' : '—',
+                endpoint: model?.health.endpoint || '—',
                 rxSpeed: stats ? formatSpeed(stats.rxSpeed) : '—',
                 txSpeed: stats ? formatSpeed(stats.txSpeed) : '—',
                 rx: stats ? formatBytes(stats.rx) : '',

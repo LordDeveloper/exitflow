@@ -1085,7 +1085,7 @@
                     </label>
                     <label>مسیر اینترنت
                         <select id="clientRouteFilter">
-                            <option value="">همه</option><option value="vpn">Mullvad</option><option value="direct">اینترنت عادی</option>
+                            <option value="">همه</option><option value="vpn">Mullvad</option><option value="modem">مودم</option><option value="direct">اینترنت عادی</option>
                         </select>
                     </label>
                     <label class="switch" for="showOffline">
@@ -1821,8 +1821,16 @@
         return /^mv-wg-[A-Za-z0-9._-]+$/.test(value) || isExitIfaceName(value);
     }
 
+    const CLIENT_MODEM_PREFIX = 'ef-client-modem:';
+
+    function clientModemKey(target) {
+        const name = String(target || '');
+        const key = name.startsWith(CLIENT_MODEM_PREFIX) ? name.slice(CLIENT_MODEM_PREFIX.length) : '';
+        return parseModemKey(key) ? key : '';
+    }
+
     function isClientAddressList(list) {
-        return isClientRouteTarget(list);
+        return isClientRouteTarget(list) || Boolean(clientModemKey(list));
     }
 
     const GAME_SERVER_LIST = 'game-servers';
@@ -1933,6 +1941,7 @@
     }
 
     function peerLabel(wg) {
+        if (wg.modem) return wg.comment;
         if (isExitIfaceName(wg?.name)) return wg.name;
         const comment = String(wg.comment || '').trim();
         if (!comment) return wg.name;
@@ -2750,20 +2759,85 @@
         return removed;
     }
 
-    async function assignClient(ip, targetList, host, leaseId, isDynamic, gameOnly = false) {
-        if (targetList && !isClientRouteTarget(targetList)) {
-            throw new Error('نام Peer نامعتبر است');
+    async function ensureClientModemPath(list, modem) {
+        const key = modemKey(modem);
+        let hash = 2166136261;
+        for (const char of key) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+        const table = 'ef-cm-' + modem.gateway.replaceAll('.', '-') + '-' + (hash >>> 0).toString(16);
+        await ensureFibTable(table);
+        await ensureAddressPrefixes(GAME_LAN_LIST, GAME_LAN_PREFIXES, 'Exitflow game lan');
+
+        async function ensure(path, part, fields, before) {
+            const comment = 'Exitflow client modem ' + part + ' ' + key;
+            const body = { ...fields, comment, disabled: 'no' };
+            let rows = await apiList(path);
+            let row = rows.find(item => item.comment === comment && item['.id']);
+            if (!row) {
+                await apiFetch(path, 'PUT', body);
+            } else if (isTrue(row.disabled) || Object.entries(fields).some(([field, value]) => String(row[field] ?? '') !== String(value))) {
+                await apiFetch(path + '/' + assertId(row['.id']), 'PATCH', body);
+            }
+            if (!before) return;
+            rows = await apiList(path);
+            const index = rows.findIndex(item => item.comment === comment && item['.id'] && !isTrue(item.disabled));
+            if (index < 0) throw new Error('قانون مودم روی CHR تأیید نشد.');
+            const anchor = rows.findIndex(item => !isTrue(item.disabled) && before(item));
+            if (anchor < 0 || index < anchor) return;
+            await apiFetch(path + '/move', 'POST', {
+                numbers: assertId(rows[index]['.id']), destination: assertId(rows[anchor]['.id'])
+            });
+            rows = await apiList(path);
+            const placed = rows.findIndex(item => item.comment === comment && !isTrue(item.disabled));
+            if (placed < 0 || rows.slice(0, placed).some(item => !isTrue(item.disabled) && before(item))) {
+                throw new Error('اولویت قانون مودم روی CHR تأیید نشد.');
+            }
         }
+
+        await ensure('/ip/route', 'route', {
+            'dst-address': '0.0.0.0/0', gateway: modem.gateway + '%' + modem.iface, 'routing-table': table
+        });
+        await ensure('/routing/rule', 'lookup', { 'routing-mark': table, action: 'lookup-only-in-table', table });
+        await ensure('/ip/firewall/nat', 'nat', {
+            chain: 'srcnat', action: 'src-nat', 'src-address-list': list,
+            'out-interface': modem.iface, 'routing-mark': table, 'to-addresses': modem.chrAddress
+        }, rule => rule.chain === 'srcnat' && rule['src-address-list'] !== list);
+        const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,disabled');
+        const fastTrack = rule => rule.chain === 'forward' && rule.action === 'fasttrack-connection';
+        if (filters.some(row => fastTrack(row) && !isTrue(row.disabled))) {
+            for (const direction of ['src', 'dst']) {
+                await ensure('/ip/firewall/filter', direction, { chain: 'forward', action: 'accept',
+                    'connection-state': 'established,related', [direction + '-address-list']: list }, fastTrack);
+            }
+        }
+        await ensure('/ip/firewall/mangle', 'mark', {
+            chain: 'prerouting', action: 'mark-routing', 'src-address-list': list,
+            'dst-address-type': '!local', 'dst-address-list': '!' + GAME_LAN_LIST,
+            'new-routing-mark': table, passthrough: 'no'
+        }, rule => rule.chain === 'prerouting' && rule['src-address-list'] !== list);
+    }
+
+    async function assignClient(ip, targetList, host, leaseId, isDynamic, gameOnly = false) {
+        const modemKeyValue = clientModemKey(targetList);
+        const modem = modemByKey(ifaceModems, modemKeyValue);
+        if (modemKeyValue && (!modem || !isIpv4(modem.chrAddress))) throw new Error('مودم انتخاب‌شده در دسترس نیست.');
+        if (targetList && !modem && !isClientRouteTarget(targetList)) {
+            throw new Error('مسیر خروجی نامعتبر است.');
+        }
+        if (gameOnly && modem) throw new Error('مسیر جداگانهٔ بازی برای این انتخاب در دسترس نیست.');
         if (gameOnly && !targetList) throw new Error('اول اینترفیس خروجی را انتخاب کن');
         const notes = [];
         const warnings = [];
         if (targetList) {
             try {
-                const prepared = gameOnly ? await ensureGamePath(targetList) : await ensurePeerDataPath(targetList);
-                notes.push(...prepared.notes);
-                warnings.push(...prepared.warnings);
+                if (modem) {
+                    await ensureClientModemPath(targetList, modem);
+                } else {
+                    const prepared = gameOnly ? await ensureGamePath(targetList) : await ensurePeerDataPath(targetList);
+                    notes.push(...prepared.notes);
+                    warnings.push(...prepared.warnings);
+                }
             } catch (error) {
-                throw new Error((gameOnly ? 'آماده‌سازی مسیر بازی: ' : 'آماده‌سازی مسیر Peer: ') + error.message);
+                throw new Error((modem ? 'آماده‌سازی مسیر مودم: ' : gameOnly ? 'آماده‌سازی مسیر بازی: ' : 'آماده‌سازی مسیر Peer: ') + error.message);
             }
             if (isDynamic) {
                 try {
@@ -2915,6 +2989,7 @@
     }
 
     function peerMeta(wg) {
+        if (wg?.modem) return 'مودم · ' + wg.endpoint;
         const handshake = (wg && wg.handshake) || 'بدون هندشیک';
         const base = wg && wg.disabled ? ('غیرفعال · ' + handshake) : handshake;
         const ping = wg && lastPeerPing(wg.name);
@@ -2922,7 +2997,7 @@
     }
 
     function peerStructureStamp() {
-        return wgInterfaces.map((wg) => [wg.name, wg.comment, wg.disabled ? '1' : '0', wg.endpoint, lastPeerPing(wg.name) ?? ''].join('|')).join('\n');
+        return pickerPeerOptions().map((wg) => [wg.name, wg.comment, wg.disabled ? '1' : '0', wg.endpoint, lastPeerPing(wg.name) ?? ''].join('|')).join('\n');
     }
 
     function pickerValue(picker) {
@@ -2942,6 +3017,10 @@
         if (wg) {
             setText(picker.querySelector('.peer-picker-name'), peerLabel(wg));
             setText(picker.querySelector('.peer-picker-meta'), peerMeta(wg));
+        } else if (clientModemKey(value)) {
+            setText(picker.querySelector('.peer-picker-name'), clientRouteLabel(value));
+            const modem = modemByKey(ifaceModems, clientModemKey(value));
+            setText(picker.querySelector('.peer-picker-meta'), modem ? 'مودم · ' + modem.gateway : 'مودم در دسترس نیست');
         } else if (isExitIfaceName(value)) {
             setText(picker.querySelector('.peer-picker-name'), value);
             setText(picker.querySelector('.peer-picker-meta'), 'تونل خروجی');
@@ -2962,7 +3041,11 @@
         const peers = wgInterfaces.filter(peer => !peer.disabled).slice().sort(comparePeersByPing);
         const exits = peers.filter((peer) => isExitIfaceName(peer.name));
         const relays = peers.filter((peer) => !isExitIfaceName(peer.name));
-        return exits.concat(relays);
+        const modems = ifaceModems.map(modem => ({
+            name: CLIENT_MODEM_PREFIX + modemKey(modem), comment: modemDisplayName(modem),
+            endpoint: modem.gateway, modem: true
+        }));
+        return modems.concat(exits, relays);
     }
 
     function fillPickerList(picker, current) {
@@ -3133,11 +3216,17 @@
 
     function clientRoutePrefix(key) {
         if (!key) return '';
+        if (clientModemKey(key)) return 'مودم';
         return isExitIfaceName(key) ? 'تونل خروجی' : 'رله';
     }
 
     function clientRouteLabel(key) {
         if (!key) return 'اینترنت عادی';
+        const modemId = clientModemKey(key);
+        if (modemId) {
+            const modem = modemByKey(ifaceModems, modemId);
+            return modem ? modemDisplayName(modem) : modemId.replace('%', ' · ');
+        }
         const wg = wgInterfaces.find((item) => item.name === key)
             || wgCatalog.find((item) => item.name === key);
         const comment = String(wg?.comment || '').trim();
@@ -3362,7 +3451,8 @@
             const lists = listsForIp(row.ip);
             const gameSplit = gameSplitRoutes.has(row.ip);
             if (!showWiredEnabled() && row.source === 'arp' && !lists.length && !gameSplit) return false;
-            if (route && ((lists.length || gameSplit) ? 'vpn' : 'direct') !== route) return false;
+            const kind = lists.some(clientModemKey) ? 'modem' : (lists.length || gameSplit) ? 'vpn' : 'direct';
+            if (route && kind !== route) return false;
             if (!showOffline && row.offline) return false;
             const dnsExit = dnsClientExits.get(row.ip);
             return matchesFilter([clientDisplayName(row), row.host, row.ip, row.mac, row.kind, row.iface, row.modem, gameSplit ? 'بازی' : '', dnsExit ? 'متصل به DNS ' + dnsExit : '', ...lists].join(' '), query);
@@ -3792,6 +3882,9 @@
         if (!lists.length) {
             if (dnsExit) return `<span class="badge badge-dns">متصل به DNS · <span dir="ltr">${esc(dnsExit)}</span></span>`;
             return '<span class="badge badge-direct">اینترنت عادی</span>';
+        }
+        if (lists.length === 1 && clientModemKey(lists[0])) {
+            return `<span class="badge badge-direct">مودم · ${esc(clientRouteLabel(lists[0]))}</span>`;
         }
         const labels = lists.map((name) => isExitIfaceName(name) ? ('تونل خروجی · ' + name) : name);
         if (labels.length === 1) return `<span class="badge badge-vpn">${esc(labels[0])}</span>`;
@@ -6736,7 +6829,7 @@
         const host = row.dataset.host || ip;
         const picker = row.querySelector('.peer-picker');
         const selected = selectedPeer(row) || picker?.dataset.assigned || gameSplitRoutes.get(ip) || '';
-        if (enabled && !selected) {
+        if (enabled && (!selected || clientModemKey(selected))) {
             setText(feedback, 'اول اینترفیس خروجی را انتخاب کن');
             setStatus('برای ترافیک بازی، اول خروجی این کنسول را از فهرست کارت انتخاب کن.', true);
             return;
@@ -6784,7 +6877,7 @@
         const host = row.dataset.host || ip;
         const leaseId = row.dataset.leaseId;
         const isDynamic = row.dataset.dynamic === 'true';
-        const gameOnly = gameSplitRoutes.has(ip) && Boolean(target);
+        const gameOnly = gameSplitRoutes.has(ip) && Boolean(target) && !clientModemKey(target);
         setBusy(true);
         setText(feedback, 'در حال تغییر مسیر…');
         try {
@@ -6796,7 +6889,7 @@
             await refreshAll();
             syncSelectValue(ip, target);
             setText(feedback, gameOnly ? 'ترافیک بازی از خروجی جدید می‌رود' : 'مسیر تغییر کرد');
-            const where = target || 'اینترنت عادی';
+            const where = clientRouteLabel(target);
             setHeal(result.notes.concat(result.warnings).join(' · '), result.warnings.length > 0);
             setStatus(gameOnly
                 ? `ترافیک بازی ${ip} از ${where} می‌رود و بقیه عادی ماند. ${result.removed} کانکشن بسته شد.`
@@ -7512,7 +7605,7 @@
             } else {
                 // پینگ از طرف کلاینت به مقصد اینترنتی با بررسی لیست VPN کلاینت
                 const lists = listsForIp(ip);
-                const assignedPeer = lists[0] || '';
+                const assignedPeer = lists.find(isClientRouteTarget) || '';
                 payload = { address: customTarget, 'src-address': ip, count: String(count), interval: '300ms' };
                 if (assignedPeer) payload.interface = assignedPeer;
                 desc = assignedPeer

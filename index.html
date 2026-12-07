@@ -572,6 +572,10 @@
         .exit-config-name input { width: 100%; min-width: 0; }
         .exit-config-name input, .exit-config > button { height: 40px; }
         .exit-config > button { white-space: nowrap; }
+        .exit-keepalive { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+        .exit-keepalive input { width: 120px; }
+        #ifaceModemSettings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 10px; }
+        #modemTabStatus:empty { display: none; }
         @media (max-width: 680px) {
             .exit-config { grid-template-columns: minmax(0, 1fr) auto; }
             .exit-drop { grid-column: 1 / -1; }
@@ -1043,6 +1047,7 @@
     <div class="tab-bar" id="mainTabs">
         <div class="tab-list" role="tablist">
             <button type="button" class="tab active" data-tab="clients" role="tab" aria-selected="true" aria-controls="tabClients">کلاینت‌ها <span class="tab-count" id="clientsTabCount">0</span></button>
+            <button type="button" class="tab" data-tab="modems" role="tab" aria-selected="false" aria-controls="tabModems">مودم‌ها</button>
             <button type="button" class="tab" data-tab="chr" role="tab" aria-selected="false" aria-controls="tabChr">تنظیمات DHCP</button>
             <button type="button" class="tab" data-tab="wireguard" role="tab" aria-selected="false" aria-controls="tabWireguard">اینترفیس‌های WireGuard <span class="tab-count" id="wgTabCount">0</span></button>
             <button type="button" class="tab" data-tab="interfaces" role="tab" aria-selected="false" aria-controls="tabInterfaces">مدیریت اینترفیس‌ها</button>
@@ -1179,14 +1184,11 @@
                         <input id="exitInterfaceName" dir="ltr" required maxlength="63" autocomplete="off">
                     </label>
                     <button type="submit">اعمال کانفیگ</button>
-                </form>
-                <form id="defaultModemForm" class="iface-modem-form">
-                    <label>مودم پیش‌فرض
-                        <select id="defaultModemSelect"></select>
+                    <label class="exit-keepalive">Persistent Keepalive (ثانیه)
+                        <input id="exitKeepalive" type="number" min="0" max="65535" step="1" dir="ltr" placeholder="مقدار فایل">
                     </label>
-                    <button type="submit">ذخیرهٔ مودم پیش‌فرض</button>
                 </form>
-                <p id="defaultModemStatus" role="status"></p>
+
             </section>
             <button type="button" id="applyConsoleDnsBtn">اعمال تنظیمات DNS کنسول</button>
             <p id="mullvadUpstreamStatus" role="status"></p>
@@ -1305,7 +1307,6 @@
                     <p>یک DHCP برای همهٔ مودم‌ها ساخته می‌شود، روی رنجی جدا مثل <bdi dir="ltr">10.48.0.1/16</bdi>. کلاینت به هر مودمی که وصل شود از همین سرور آدرس می‌گیرد. خود مودم‌ها فقط اینترنت را بیرون می‌دهند.</p>
                 </div>
                 <div class="dhcp-tools">
-                    <button type="button" id="modemAddOpen">افزودن مودم</button>
                     <button type="button" id="chrDhcpRefresh">بروزرسانی</button>
                     <button type="button" id="chrDhcpReset" class="warning">ریست DHCP</button>
                 </div>
@@ -1332,8 +1333,31 @@
                     <button type="submit" id="chrLanSave">ذخیره DHCP</button>
                 </div>
             </form>
-            <h3 class="dhcp-subhead">مودم‌ها</h3>
+        </section>
+    </div>
+
+    <div id="tabModems" class="tab-panel" role="tabpanel" hidden>
+        <section class="card dhcp-board">
+            <div class="dhcp-head">
+                <h2>مودم‌ها</h2>
+                <div class="dhcp-tools">
+                    <button type="button" id="modemAddOpen">افزودن مودم</button>
+                    <button type="button" id="chrModemRefresh">بروزرسانی</button>
+                </div>
+            </div>
+            <p id="modemTabStatus" role="status"></p>
             <div id="chrDhcpServers" class="client-cards"></div>
+        </section>
+        <section class="card dhcp-board">
+            <h2>مودم خروجی اینترفیس‌ها</h2>
+                <form id="defaultModemForm" class="iface-modem-form">
+                    <label>مودم پیش‌فرض
+                        <select id="defaultModemSelect"></select>
+                    </label>
+                    <button type="submit">ذخیرهٔ مودم پیش‌فرض</button>
+                </form>
+                <p id="defaultModemStatus" role="status"></p>
+            <div id="ifaceModemSettings"></div>
         </section>
     </div>
 </div>
@@ -2047,7 +2071,7 @@
         for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close('cancel');
         for (const backdrop of document.querySelectorAll('.modal-backdrop:not([hidden])')) backdrop.hidden = true;
         document.getElementById('relayToasts').replaceChildren();
-        for (const id of ['tabClients', 'tabWireguard', 'tabInterfaces', 'tabChr', 'tabCredentials']) {
+        for (const id of ['tabClients', 'tabWireguard', 'tabInterfaces', 'tabChr', 'tabModems', 'tabCredentials']) {
             loadedPanels.delete(id);
             loadingPanels.delete(id);
             document.getElementById(id).removeAttribute('aria-busy');
@@ -3958,6 +3982,8 @@
         document.getElementById('tabCredentials').hidden = name !== 'credentials';
         document.getElementById('tabBackup').hidden = name !== 'backup';
         document.getElementById('tabChr').hidden = name !== 'chr';
+        document.getElementById('tabModems').hidden = name !== 'modems';
+        if (name === 'modems') void loadPanel('tabModems', loadModemPanel);
         if (name === 'chr') void loadPanel('tabChr', () => runChrDhcpAction());
         document.querySelectorAll('#mainTabs .tab').forEach((button) => {
             const selected = button.dataset.tab === name;
@@ -4375,8 +4401,9 @@
         return [...new Set([modem.gateway, modem.chrAddress, ...state.routerIps.filter(ip => modem.cidr.contains(ip))])];
     }
 
-    async function runChrDhcpAction(action) {
+    async function runChrDhcpAction(action, modemAction = false) {
         const refresh = document.getElementById('chrDhcpRefresh');
+        const modemRefresh = document.getElementById('chrModemRefresh');
         const reset = document.getElementById('chrDhcpReset');
         const accessSave = document.getElementById('chrAccessSave');
         const detect = document.getElementById('chrModemDetect');
@@ -4384,11 +4411,11 @@
         const lanSave = document.getElementById('chrLanSave');
         if (chrDhcpBusy) return;
         chrDhcpBusy = true;
-        refresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = true;
-        const status = document.getElementById('chrDhcpStatus');
+        refresh.disabled = modemRefresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = true;
+        const status = document.getElementById(modemAction ? 'modemTabStatus' : 'chrDhcpStatus');
         const list = document.getElementById('chrDhcpServers');
         for (const button of list.querySelectorAll('button')) button.disabled = true;
-        status.textContent = 'در حال خواندن DHCP از CHR…';
+        status.textContent = modemAction ? 'در حال خواندن وضعیت مودم‌ها…' : 'در حال خواندن DHCP از CHR…';
         let state;
         try {
             state = await readChrDhcp();
@@ -4396,15 +4423,16 @@
             if (action) state = await readChrDhcp();
             chrDhcpState = state;
             let scriptError = '';
-            try { await ensureDhcpResetScript(); }
+            try { if (!modemAction) await ensureDhcpResetScript(); }
             catch (error) { scriptError = ' اسکریپت بازنشانی روی روتر ذخیره نشد: ' + error.message; }
-            if (!scriptError && lanServer(state)) {
+            if (!modemAction && !scriptError && lanServer(state)) {
                 try { await pinLanLeasesByMac(); }
                 catch (error) { scriptError = ' ثابت کردن آیپی دستگاه‌ها انجام نشد: ' + error.message; }
             }
             const text = ((message || '') + scriptError).trim();
             if (text) showDhcpToast(text, Boolean(scriptError));
-            status.textContent = text ? '' : 'وضعیت DHCP دریافت شد.';
+            status.textContent = text ? '' : modemAction ? 'وضعیت مودم‌ها دریافت شد.' : 'وضعیت DHCP دریافت شد.';
+            return true;
         } catch (error) {
             const moved = Boolean(error.accessMoved);
             if (!moved && action) chrDhcpState = await readChrDhcp().catch(() => chrDhcpState);
@@ -4413,11 +4441,12 @@
             const addStatus = document.getElementById('chrModemAddStatus');
             const addModal = document.getElementById('modemAddModal');
             if (addStatus && addModal && !addModal.hidden) addStatus.textContent = error.message;
+            return false;
         } finally {
             try { await readModemNames(); } catch { /* cards keep the previous names */ }
             renderChrDhcp(chrDhcpState);
             renderChrAccess(chrDhcpState);
-            refresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = false;
+            refresh.disabled = modemRefresh.disabled = reset.disabled = accessSave.disabled = detect.disabled = addOpen.disabled = lanSave.disabled = false;
             chrDhcpBusy = false;
         }
     }
@@ -5221,10 +5250,10 @@
         const footer = document.createElement('footer');
         footer.className = 'relay-actions';
         const route = relayIcon('خروجی اینترنت از این مودم', 'route', '',
-            () => void runChrDhcpAction(current => useModemForLan(current, modem)));
+            () => void runChrDhcpAction(current => useModemForLan(current, modem), true));
         route.setAttribute('aria-pressed', String(selected));
         const remove = relayIcon('حذف مودم', 'remove', '',
-            () => void runChrDhcpAction(current => deleteModemSetup(current, modem)));
+            () => void loadModemPanel(current => deleteModemSetup(current, modem)));
         const ping = relayIcon('پینگ اینترنت این مودم (8.8.8.8)', 'ping', '',
             () => pingModemInternet(modem), false, 'modem:' + modemNameKey(modem));
         footer.append(ping, route, remove);
@@ -6159,6 +6188,12 @@
     });
     bindLanDhcpForm();
     renderLanDhcp(null);
+    async function loadModemPanel(action) {
+        if (!monitoring || !await runChrDhcpAction(action, true)) return false;
+        return loadInterfacePanel();
+    }
+
+    document.getElementById('chrModemRefresh').addEventListener('click', () => void loadModemPanel());
     document.getElementById('chrDhcpRefresh').addEventListener('click', () => void runChrDhcpAction());
     document.getElementById('chrDhcpReset').addEventListener('click', () => void runChrDhcpAction(resetChrDhcpAccess));
     document.getElementById('modemAddOpen').addEventListener('click', openModemAddModal);
@@ -6173,7 +6208,7 @@
     });
     document.getElementById('chrModemDetectForm').addEventListener('submit', event => {
         event.preventDefault();
-        void runChrDhcpAction(async state => {
+        void loadModemPanel(async state => {
             const message = await detectNewModem(state, document.getElementById('chrModemGateway').value.trim());
             closeModemAddModal();
             document.getElementById('chrModemGateway').value = '';
@@ -10039,7 +10074,7 @@
             const [interfaces] = await readUplinks();
             await reconcileIfaceModems(interfaces);
             return true;
-        }, key ? 'مودم پیش‌فرض ذخیره شد.' : 'مودم پیش‌فرض برداشته شد.');
+        }, key ? 'مودم پیش‌فرض ذخیره شد.' : 'مودم پیش‌فرض برداشته شد.', document.getElementById('modemTabStatus'));
     });
 
     document.getElementById('relayCatalogRows').addEventListener('change', event => {
@@ -10087,11 +10122,10 @@
         });
     });
 
-    interfaceCards.addEventListener('change', event => {
+    document.getElementById('ifaceModemSettings').addEventListener('change', event => {
         const select = event.target.closest('[data-iface-modem]');
         if (!select) return;
-        const card = select.closest('[data-uplink-interface]');
-        const name = card?.dataset.uplinkInterface;
+        const name = select.dataset.ifaceModem;
         if (!name) return;
         const key = select.value;
         const previous = ifaceModemPolicy.byIface.get(name) || '';
@@ -10108,7 +10142,7 @@
             const [interfaces] = await readUplinks();
             await reconcileIfaceModems(interfaces);
             return true;
-        }, key ? 'مودم ' + name + ' ذخیره شد.' : 'ترافیک ' + name + ' از مودم پیش‌فرض خارج می‌شود.');
+        }, key ? 'مودم ' + name + ' ذخیره شد.' : 'ترافیک ' + name + ' از مودم پیش‌فرض خارج می‌شود.', document.getElementById('modemTabStatus'));
     });
 
     interfaceCards.addEventListener('click', async event => {
@@ -10696,16 +10730,6 @@
                 <footer class="relay-actions"></footer>`;
             card.querySelector('strong').textContent = iface.name;
             card.querySelector('.relay-meta').textContent = 'MTU ' + (iface.mtu || '—') + ' · UDP ' + (iface['listen-port'] || '—');
-            const modemLabel = document.createElement('label');
-            modemLabel.className = 'uplink-modem';
-            modemLabel.append('مودم خروجی');
-            const modemSelect = document.createElement('select');
-            modemSelect.dataset.ifaceModem = iface.name;
-            fillIfaceModemSelect(modemSelect, iface.name);
-            const modemNote = document.createElement('small');
-            modemNote.textContent = ifaceModemNote(iface.name);
-            modemLabel.append(modemSelect, modemNote);
-            card.querySelector('.uplink-dns').before(modemLabel);
             const route = relayIcon(selected ? 'مسیر پیش‌فرض مولواد' : 'تنظیم به عنوان مسیر پیش‌فرض مولواد', 'route', '',
                 () => void runInterfaceAction(() => saveMullvadUpstream(iface.name), 'مسیر پیش‌فرض مولواد ذخیره شد.'), disabled);
             route.setAttribute('aria-pressed', String(selected));
@@ -10902,6 +10926,23 @@
             select.append(option);
         }
         select.value = saved;
+    }
+
+    function renderIfaceModemSettings(interfaces) {
+        const panel = document.getElementById('ifaceModemSettings');
+        panel.replaceChildren(...interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)).map(iface => {
+            const modemLabel = document.createElement('label');
+            modemLabel.className = 'uplink-modem';
+            modemLabel.append(iface.name);
+            const modemSelect = document.createElement('select');
+            modemSelect.dataset.ifaceModem = iface.name;
+            modemSelect.setAttribute('aria-label', 'مودم خروجی ' + iface.name);
+            fillIfaceModemSelect(modemSelect, iface.name);
+            const modemNote = document.createElement('small');
+            modemNote.textContent = ifaceModemNote(iface.name);
+            modemLabel.append(modemSelect, modemNote);
+            return modemLabel;
+        }));
     }
 
     function paintDefaultModem() {
@@ -11262,6 +11303,7 @@
                 || iface.name === mullvadUpstream).map(iface => iface.name));
             renderInterfaceCards(interfaces);
             if (modemCatalogReady) paintDefaultModem();
+            renderIfaceModemSettings(interfaces);
             const current = interfaces.find(iface => iface.name === mullvadUpstream && !isTrue(iface.disabled));
             uplinkStatus.textContent = current ? 'مسیر پیش‌فرض مولواد · ' + current.name : 'مسیر پیش‌فرض مولواد را از روی کارت اینترفیس انتخاب کنید.';
             await loadSavedConsoleDns(interfaces, router);
@@ -11273,12 +11315,12 @@
         }
     }
 
-    async function runInterfaceAction(action, successMessage) {
+    async function runInterfaceAction(action, successMessage, status = uplinkStatus) {
         if (!monitoring || interfaceBusy || relayBusy || interfacePingAllBusy) {
-            uplinkStatus.textContent = monitoring ? 'پس از پایان عملیات جاری دوباره تلاش کنید.' : 'ابتدا به روتر متصل شوید.';
+            status.textContent = monitoring ? 'پس از پایان عملیات جاری دوباره تلاش کنید.' : 'ابتدا به روتر متصل شوید.';
             return;
         }
-        uplinkStatus.textContent = 'در حال بررسی اطلاعات اینترفیس…';
+        status.textContent = 'در حال بررسی اطلاعات اینترفیس…';
         interfaceBusy = true;
         relayBusy = true;
         interfaceCards.inert = true;
@@ -11286,15 +11328,15 @@
             const result = await action();
             if (successMessage && result !== false) {
                 await loadInterfacePanel();
-                uplinkStatus.textContent = successMessage;
+                status.textContent = successMessage;
                 void loadWireguardSection().catch(error => setPollStatus(error.message));
             } else if (result === false) {
-                uplinkStatus.textContent = 'عملیات لغو شد.';
+                status.textContent = 'عملیات لغو شد.';
             } else {
-                uplinkStatus.textContent = '';
+                status.textContent = '';
             }
         } catch (error) {
-            uplinkStatus.textContent = error.message;
+            status.textContent = error.message;
         } finally {
             interfaceCards.inert = false;
             interfaceBusy = false;
@@ -11785,7 +11827,7 @@
                 <label>Endpoint<input name="endpoint-address" dir="ltr"></label>
                 <label>Endpoint port<input name="endpoint-port" type="number" min="0" max="65535"></label>
                 <label class="interface-wide">Allowed IPs<textarea name="allowed-address" dir="ltr" rows="2" required></textarea></label>
-                <label>Persistent keepalive (ثانیه)<input name="persistent-keepalive" type="number" min="0" max="65535" required></label>
+                <label>Persistent Keepalive (ثانیه، ۰ = خاموش)<input name="persistent-keepalive" type="number" min="0" max="65535" required></label>
                 <label><input name="disabled" type="checkbox"> پیر غیرفعال</label>
             </div>`;
         for (const input of group.querySelectorAll('[name]')) {
@@ -11958,6 +12000,7 @@
         if (!files.length) return;
         const idleLabel = button.textContent;
         const singleName = exitInterfaceName.value.trim();
+        const keepalive = form.querySelector('#exitKeepalive').value;
         const router = getBaseUrl();
         button.disabled = field.disabled = exitInterfaceName.disabled = true;
         interfaceBusy = relayBusy = true;
@@ -11972,6 +12015,7 @@
                 try {
                     if (file.size > 65536) throw new Error('حجم کانفیگ باید حداکثر ۶۴ کیلوبایت باشد.');
                     const config = parseExitConfig(await file.text());
+                    if (keepalive !== '') config.peer['persistent-keepalive'] = keepalive + 's';
                     const name = validateInterfaceName(files.length > 1 ? exitNameFromFile(file) : singleName);
                     await applyExitConfig(config, name, null, true);
                     applied += 1;

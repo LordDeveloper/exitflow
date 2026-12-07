@@ -5214,28 +5214,50 @@
         return 'مودم پیش‌فرض: ' + modemDisplayName(current) + '.';
     }
 
+    async function placeFirstRouterRule(router, resource, matches = () => true) {
+        const readRules = async () => asList(await router(resource.path))
+            .filter(row => !isTrue(row.disabled) && matches(row));
+        let rules = await readRules();
+        resource.id ||= rules.find(row => row[resource.key] === resource.value)?.['.id'];
+        if (!resource.id || !rules.some(row => row['.id'] === resource.id)) {
+            throw new Error('قانون موقت فعال در ' + resource.path + ' پیدا نشد.');
+        }
+        if (rules[0]?.['.id'] !== resource.id) {
+            // RouterOS REST expects the destination item's internal ID, not its printed row number.
+            await router(resource.path + '/move', 'POST', {
+                numbers: assertId(resource.id), destination: assertId(rules[0]['.id'])
+            });
+            rules = await readRules();
+        }
+        if (rules[0]?.['.id'] !== resource.id) {
+            throw new Error('اولویت قانون موقت در ' + resource.path + ' تأیید نشد.');
+        }
+    }
+
     const activeModemPingSources = new Set();
 
     async function pingModemInternet(modem, quiet = false) {
         const heading = 'پینگ اینترنت · ' + modemDisplayName(modem);
         const target = '8.8.8.8';
         const count = 4;
+        const unavailable = message => {
+            if (!quiet) showRelayToast(heading, message, true);
+            return { received: 0, message };
+        };
         if (!monitoring || !modem.iface || !isIpv4(modem.gateway) || !isIpv4(modem.chrAddress)) {
-            if (!quiet) showRelayToast(heading, 'برای تست، آدرس CHR و گیت‌وی مودم باید در دسترس باشند.', true);
-            return;
+            return unavailable('برای تست، آدرس CHR و گیت‌وی مودم باید در دسترس باشند.');
         }
         const session = { base: getBaseUrl(), headers: getAuthHeaders(false) };
         const router = (path, method, body, timeout) => apiFetch(path, method, body, timeout, session);
         const table = 'ef-ping-' + Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16)).join('');
         const source = session.base + ':' + modem.chrAddress;
         if (activeModemPingSources.has(source)) {
-            if (!quiet) showRelayToast(heading, 'تست دیگری با همین آدرس CHR در حال اجراست.', true);
-            return;
+            return unavailable('تست دیگری با همین آدرس CHR در حال اجراست.');
         }
         activeModemPingSources.add(source);
         let tableId;
         let routeId;
-        let ruleId;
+        const rule = { path: '/routing/rule', key: 'comment', value: table, id: null };
         let routeAttempted = false;
         let ruleAttempted = false;
         let message;
@@ -5278,25 +5300,28 @@
             } catch (error) {
                 if (!tableRejected.test(error.message)) throw error;
                 // Some RouterOS builds reject custom tables in /ping even when the FIB table exists.
+                stage = 'آماده‌سازی قانون موقت پینگ';
+                const src = modem.chrAddress + '/32';
+                const dst = target + '/32';
                 ruleAttempted = true;
-                ruleId = asId(await router('/routing/rule', 'PUT', {
-                    'src-address': modem.chrAddress + '/32', 'dst-address': target + '/32',
+                rule.id = asId(await router(rule.path, 'PUT', {
+                    'src-address': src, 'dst-address': dst, disabled: 'no',
                     action: 'lookup-only-in-table', table, comment: table
                 }));
-                let rules = asList(await router('/routing/rule'));
-                ruleId ||= rules.find(row => row.comment === table && row.table === table)?.['.id'];
-                if (!ruleId) throw new Error('قانون موقت پینگ روی CHR پیدا نشد.');
-                if (rules[0]?.['.id'] !== ruleId) {
-                    await moveItem('/routing/rule', ruleId, session);
-                    rules = asList(await router('/routing/rule'));
-                }
-                if (rules[0]?.['.id'] !== ruleId) throw new Error('اولویت قانون موقت پینگ تأیید نشد.');
+                await placeFirstRouterRule(router, rule, row => {
+                    // Simultaneous tests from other source addresses cannot match these packets.
+                    if (!/^ef-ping-[0-9a-f]+$/.test(row.comment || '') || row['dst-address'] !== dst) return true;
+                    const from = String(row['src-address'] || '').match(/^(\d+\.\d+\.\d+\.\d+)(?:\/32)?$/);
+                    return !from || from[1] === modem.chrAddress;
+                });
+                stage = 'پینگ اینترنت مودم';
                 response = await measure({});
             }
             summary = summarizePing(response);
             failed = summary.received === 0;
+            const pingStatus = asList(response).find(row => row.status && !/^timeout$/i.test(row.status))?.status;
             message = failed
-                ? `از ${target} پاسخی دریافت نشد (${count} بسته).`
+                ? `از ${target} پاسخی دریافت نشد (${count} بسته).` + (pingStatus ? ' · ' + pingStatus : '')
                 : `${target} · ${summary.received} از ${summary.sent || count} پاسخ` + (summary.avg ? ' · ' + summary.avg : '');
         } catch (error) {
             failed = true;
@@ -5305,7 +5330,7 @@
             // Use the original router session even if the dashboard has switched routers.
             let cleanupFailed = false;
             for (const [path, field, id, attempted] of [
-                ['/routing/rule', 'comment', ruleId, ruleAttempted],
+                [rule.path, rule.key, rule.id, ruleAttempted],
                 ['/ip/route', 'comment', routeId, routeAttempted],
                 ['/routing/table', 'name', tableId, true]
             ]) {
@@ -5325,7 +5350,7 @@
             activeModemPingSources.delete(source);
             if (!quiet) showRelayToast(heading, message, failed);
         }
-        return failed ? null : summary;
+        return failed ? { received: 0, message } : { ...summary, message };
     }
 
     function sampleModemConnections(connections, now) {
@@ -5426,7 +5451,7 @@
             await ensureClientModemPath(clientList, current);
         }
         const result = await pingModemInternet(current, true);
-        if (!result?.received) throw new Error('مسیر و قوانین «' + label + '» بازسازی شد، اما پینگ اینترنت از این مودم تأیید نشد.');
+        if (!result.received) throw new Error('مسیر و قوانین «' + label + '» بازسازی شد. ' + result.message);
         return 'تنظیمات خروجی «' + label + '» بازسازی شد. پینگ اینترنت: ' + result.received + ' پاسخ.';
     }
 
@@ -10440,25 +10465,6 @@
             resource.id = asId(await router(path, 'PUT', fields));
             return resource;
         }
-        async function placeFirst(resource, chain = '') {
-            const readRules = async () => asList(await router(resource.path))
-                .filter(row => !isTrue(row.disabled) && (!chain || row.chain === chain));
-            let rules = await readRules();
-            resource.id ||= rules.find(row => row[resource.key] === resource.value)?.['.id'];
-            if (!resource.id || !rules.some(row => row['.id'] === resource.id)) {
-                throw new Error('قانون موقت فعال در ' + resource.path + ' پیدا نشد.');
-            }
-            if (rules[0]?.['.id'] !== resource.id) {
-                // REST move uses RouterOS item IDs. The first entry in another chain is irrelevant.
-                await router(resource.path + '/move', 'POST', {
-                    numbers: assertId(resource.id), destination: assertId(rules[0]?.['.id'])
-                });
-                rules = await readRules();
-            }
-            if (rules[0]?.['.id'] !== resource.id) {
-                throw new Error('اولویت قانون موقت در ' + resource.path + ' تأیید نشد.');
-            }
-        }
         let message;
         let measuredIp;
         let fetchStarted = false;
@@ -10485,12 +10491,12 @@
             const rule = await add('/routing/rule', {
                 ...scope, action: 'lookup-only-in-table', table, comment: table
             }, 'comment');
-            await placeFirst(rule);
+            await placeFirstRouterRule(router, rule);
             const mark = await add('/ip/firewall/mangle', {
                 ...scope, chain: 'output', protocol: 'tcp', 'dst-port': '443', action: 'mark-routing',
                 'new-routing-mark': table, passthrough: 'no', comment: table
             }, 'comment');
-            await placeFirst(mark, 'output');
+            await placeFirstRouterRule(router, mark, row => row.chain === 'output');
             fetchStarted = true;
             const result = await router('/tool/fetch', 'POST', {
                 url: 'https://' + target + '/cdn-cgi/trace', 'src-address': local, output: 'user',

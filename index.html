@@ -2850,7 +2850,7 @@
             rows = await apiList(path);
             const index = rows.findIndex(item => item.comment === comment && item['.id'] && !isTrue(item.disabled));
             if (index < 0) throw new Error('قانون مودم روی CHR تأیید نشد.');
-            const anchor = rows.findIndex(item => !isTrue(item.disabled) && before(item));
+            const anchor = rows.findIndex((item, position) => position !== index && !isTrue(item.disabled) && before(item));
             if (anchor < 0 || index < anchor) return;
             await apiFetch(path + '/move', 'POST', {
                 numbers: assertId(rows[index]['.id']), destination: assertId(rows[anchor]['.id'])
@@ -2865,11 +2865,29 @@
         await ensure('/ip/route', 'route', {
             'dst-address': '0.0.0.0/0', gateway: modem.gateway + '%' + modem.iface, 'routing-table': table
         });
-        await ensure('/routing/rule', 'lookup', { 'routing-mark': table, action: 'lookup-only-in-table', table });
-        await ensure('/ip/firewall/nat', 'nat', {
-            chain: 'srcnat', action: 'src-nat', 'src-address-list': list,
-            'out-interface': modem.iface, 'routing-mark': table, 'to-addresses': modem.chrAddress
-        }, rule => rule.chain === 'srcnat' && rule['src-address-list'] !== list);
+        const routeTag = 'Exitflow client modem route ' + key;
+        const routes = await apiList('/ip/route?.proplist=.id,comment,routing-table,active,disabled,immediate-gw');
+        const installed = routes.find(row => row.comment === routeTag && row['routing-table'] === table && !isTrue(row.disabled));
+        const nextHop = installed?.['immediate-gw'] && parseRouteGateway(installed);
+        if (!installed || (installed.active != null && !isTrue(installed.active))
+            || (nextHop && (nextHop.gateway !== modem.gateway || (nextHop.iface && nextHop.iface !== modem.iface)))) {
+            throw new Error('مسیر مودم ' + modem.gateway + ' از اینترفیس ' + modem.iface + ' روی CHR فعال نیست.');
+        }
+
+        await ensure('/routing/rule', 'lookup', { 'routing-mark': table, action: 'lookup-only-in-table', table },
+            rule => !rule['routing-mark'] || rule['routing-mark'] === table);
+
+        // Mark only forwarded connections that actually leave on the selected interface and routing table.
+        await ensure('/ip/firewall/mangle', 'connection', {
+            chain: 'forward', action: 'mark-connection', 'connection-state': 'new',
+            'src-address-list': list, 'out-interface': modem.iface, 'routing-mark': table,
+            'new-connection-mark': table, passthrough: 'yes'
+        }, rule => rule.chain === 'forward' && (rule.action === 'mark-connection' || rule.action === 'accept' || rule.action === 'jump'));
+        await ensure('/ip/firewall/nat', 'source-nat', {
+            chain: 'srcnat', action: 'src-nat', 'src-address-list': list, 'connection-mark': table,
+            'out-interface': modem.iface, 'to-addresses': modem.chrAddress
+        }, rule => rule.chain === 'srcnat');
+
         const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,disabled');
         const fastTrack = rule => rule.chain === 'forward' && rule.action === 'fasttrack-connection';
         if (filters.some(row => fastTrack(row) && !isTrue(row.disabled))) {
@@ -2878,11 +2896,22 @@
                     'connection-state': 'established,related', [direction + '-address-list']: list }, fastTrack);
             }
         }
-        await ensure('/ip/firewall/mangle', 'mark', {
+        const routing = {
             chain: 'prerouting', action: 'mark-routing', 'src-address-list': list,
-            'dst-address-type': '!local', 'dst-address-list': '!' + GAME_LAN_LIST,
-            'new-routing-mark': table, passthrough: 'no'
-        }, rule => rule.chain === 'prerouting' && rule['src-address-list'] !== list);
+            'dst-address-type': '!local', 'new-routing-mark': table, passthrough: 'no'
+        };
+        const beforeOtherRoutes = rule => rule.chain === 'prerouting' && rule['src-address-list'] !== list;
+        await ensure('/ip/firewall/mangle', 'mark', {
+            ...routing, 'dst-address-list': '!' + GAME_LAN_LIST
+        }, beforeOtherRoutes);
+        // Keep the LAN exclusion for ordinary traffic, but route the selected modem's gateway through the same NAT.
+        await ensure('/ip/firewall/mangle', 'gateway', {
+            ...routing, 'dst-address': modem.gateway + '/32'
+        }, beforeOtherRoutes);
+
+        const legacyNat = (await apiList('/ip/firewall/nat?.proplist=.id,comment'))
+            .find(row => row.comment === 'Exitflow client modem nat ' + key);
+        if (legacyNat?.['.id']) await deleteById('/ip/firewall/nat', legacyNat['.id']);
     }
 
     async function assignClient(ip, targetList, host, leaseId, isDynamic, gameOnly = false) {
@@ -5420,7 +5449,7 @@
             throw new Error('جدول مسیر این مودم دارای مسیر تکراری یا خارج از مدیریت Exitflow است.');
         }
         const [[interfaces], policy, clients] = await Promise.all([
-            readUplinks(), readIfaceModemPolicy(), apiList('/ip/firewall/address-list?.proplist=list,disabled')
+            readUplinks(), readIfaceModemPolicy(), apiList('/ip/firewall/address-list?.proplist=list,address,disabled')
         ]);
         await ensureModemEgress(current, { routes });
         if (policy.fallback === modemKey(current)) await ensureRouterDefaultViaModem(current, { repairOnly: true });
@@ -5435,8 +5464,11 @@
             }
         }
         const clientList = CLIENT_MODEM_PREFIX + modemKey(current);
-        if (clients.some(row => row.list === clientList && !isTrue(row.disabled))) {
+        const assignedIps = new Set(clients.filter(row => row.list === clientList && !isTrue(row.disabled))
+            .map(row => String(row.address || '').replace(/\/32$/, '')).filter(isIpv4));
+        if (assignedIps.size) {
             await ensureClientModemPath(clientList, current);
+            await flushClientConnections(assignedIps);
         }
         const result = await pingModemInternet(current, true);
         if (!result.received) throw new Error('مسیر و قوانین «' + label + '» بازسازی شد. ' + result.message);

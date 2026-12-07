@@ -1086,7 +1086,7 @@
                     <label class="switch" for="showOffline">
                         <input type="checkbox" id="showOffline">
                         <span class="switch-ui" aria-hidden="true"></span>
-                        <span>نمایش دستگاه‌های بدون کانکشن فعال</span>
+                        <span>نمایش دستگاه‌های آفلاین</span>
                     </label>
                     <label class="switch" for="showWired">
                         <input type="checkbox" id="showWired">
@@ -1642,6 +1642,8 @@
     let prevIfaceStats = new Map();
     let modemPortRates = new Map();
     let prevClientBytes = new Map();
+    let clientConnectionSample = null;
+    const clientLastUpload = new Map();
     let prevTimestamp = 0;
     let liveTimer = null;
     let isLive = true;
@@ -3896,7 +3898,7 @@
         setText(row.querySelector('[data-field="dl"]'), '⬇ ' + formatSpeed(model.dlSpeed));
         setText(row.querySelector('[data-field="ul"]'), '⬆ ' + formatSpeed(model.ulSpeed));
         setText(row.querySelector('[data-field="sess"]'), '⬇ ' + formatBytes(model.dl) + ' / ⬆ ' + formatBytes(model.ul));
-        setText(row.querySelector('[data-field="conns"]'), model.count + ' کانکشن فعال');
+        setText(row.querySelector('[data-field="conns"]'), model.count + ' کانکشن ثبت‌شده');
         const gameButton = row.querySelector('[data-action="game-split"]');
         if (gameButton) {
             const showGame = Boolean(model.gameLabeled || model.gameSplit);
@@ -6208,6 +6210,29 @@
         return map;
     }
 
+    function recentClientUploads(connections, now) {
+        const previous = clientConnectionSample;
+        if (!previous || now > previous.at) {
+            const counters = new Map();
+            const comparable = previous && now - previous.at <= SPEED_GAP_MAX * 1000;
+            for (const row of connections) {
+                const ip = ipOnly(row['src-address']);
+                const bytes = Number(row['orig-bytes']);
+                if (!row['.id'] || !isPrivateLan(ip) || !Number.isFinite(bytes) || bytes < 0) continue;
+                const id = JSON.stringify([row['.id'], row['src-address'], row['dst-address']]);
+                const older = previous?.counters.get(id);
+                if (comparable && bytes > (older ?? 0)) clientLastUpload.set(ip, now);
+                counters.set(id, bytes);
+            }
+            clientConnectionSample = { at: now, counters };
+        }
+        // Allow short idle periods without keeping old conntrack entries online indefinitely.
+        for (const [ip, at] of clientLastUpload) {
+            if (now - at > 12000) clientLastUpload.delete(ip);
+        }
+        return clientLastUpload;
+    }
+
     function speedsFromDelta(currentMap, now) {
         const speeds = new Map();
         currentMap.forEach((total, ip) => {
@@ -6479,6 +6504,7 @@
 
         const clientTotals = accumulateClients(connections);
         latestClientSpeeds = speedsFromDelta(clientTotals, now);
+        const recentUploads = recentClientUploads(connections, now);
 
         const routerIps = new Set(routerAddrs.filter(row => !isTrue(row.disabled)).map(row => ipOnly(row.address)).filter(isIpv4));
         const sessionPorts = dashboardPorts();
@@ -6507,7 +6533,7 @@
             arpByIp.set(ip, row);
         });
 
-        // Connected devices = private LAN IPs that currently have firewall connections.
+        // Build cards from tracked flows and saved assignments. Online status is evaluated separately.
         const lanClients = new Map();
         for (const [ip, totals] of clientTotals) {
             if (!totals?.count || !isPrivateLan(ip) || routerIps.has(ip)) continue;
@@ -6526,7 +6552,7 @@
                 source: lease ? 'dhcp' : (arp ? 'arp' : 'conn'),
                 dhcpServer: lease?.['active-server'] || lease?.server || '',
                 leaseBound: lease?.status === 'bound',
-                arpReachable: Boolean(arp && arp.status === 'reachable' && arp['mac-address']),
+                arpReachable: arp?.status === 'reachable' && arp['mac-address'],
                 iface,
                 connected: true
             });
@@ -6549,7 +6575,7 @@
                 source: lease ? 'dhcp' : (arp ? 'arp' : 'list'),
                 dhcpServer: lease?.['active-server'] || lease?.server || '',
                 leaseBound: lease?.status === 'bound',
-                arpReachable: Boolean(arp && arp.status === 'reachable' && arp['mac-address']),
+                arpReachable: arp?.status === 'reachable' && arp['mac-address'],
                 iface: String(arp?.interface || ''),
                 connected: false
             });
@@ -6557,10 +6583,11 @@
 
         const clientRows = Array.from(lanClients.values());
         clientRows.forEach((row) => {
-            row.here = sessionIps.has(row.ip);
+            const reachable = row.arpReachable && String(row.arpReachable).toLowerCase() === row.mac.toLowerCase();
             const hasConnections = Boolean(clientTotals.get(row.ip)?.count);
-            row.connected = hasConnections;
-            row.offline = !hasConnections;
+            row.connected = Boolean(reachable || recentUploads.has(row.ip));
+            row.offline = !row.connected;
+            row.here = row.connected && sessionIps.has(row.ip);
 
             if (!row.host) {
                 if (row.here) row.host = 'همین کامپیوتر';
@@ -6569,7 +6596,7 @@
             }
             const place = row.iface ? (' · ' + row.iface) : '';
             const connTag = hasConnections
-                ? (' · ' + (clientTotals.get(row.ip)?.count || 0) + ' کانکشن')
+                ? (' · ' + (clientTotals.get(row.ip)?.count || 0) + ' کانکشن ثبت‌شده')
                 : ' · بدون کانکشن';
             const modem = modemForClient(row.ip, row.dhcpServer);
             if (modem) row.modem = modemDisplayName(modem);
@@ -6698,6 +6725,8 @@
         modemPortRates.clear();
         paintModemSpeeds();
         prevClientBytes = new Map();
+        clientConnectionSample = null;
+        clientLastUpload.clear();
     }
 
     function syncSelectValue(ip, value) {

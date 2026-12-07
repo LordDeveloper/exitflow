@@ -3765,7 +3765,7 @@
         const iface = installedRelays?.get(name.startsWith('mv-wg-') ? name.slice(6) : name);
         const target = endpoint
             ? (relayPingAddress(iface) || ipOnly(options && options.endpointAddress))
-            : options.uplinkEndpoint ? customTarget : normalizePingTarget(customTarget);
+            : normalizePingTarget(customTarget);
         if (!target) {
             tell('آدرس مقصد پینگ در دسترس نیست.', true);
             return;
@@ -3780,8 +3780,7 @@
         const pending = { state: 'running', target, endpoint, avg: previousAvg, checkedAt: previous?.checkedAt, text: endpoint ? '' : `در حال فرستادن ${countNum} بسته به ${target}…` };
         peerTests.set(name, pending);
         paintPeerTest(name);
-        const routed = { address: target, count: String(countNum) };
-        if (!options.uplinkEndpoint) routed.interface = name;
+        const routed = { address: target, count: String(countNum), interface: name };
         if (srcAddress) routed['src-address'] = srcAddress;
         try {
             const result = await apiFetch('/ping', 'POST', routed, 25000);
@@ -7013,6 +7012,41 @@
         resetSpeedWindow();
     }
 
+    async function restartAfterModemChange(iface, session, portBefore = iface['listen-port']) {
+        if (isTrue(iface.disabled)) return;
+        const path = '/interface/wireguard/' + assertId(iface['.id']);
+        const router = (endpoint, method, body) => apiFetch(endpoint, method, body, 12000, session);
+        await router(path, 'PATCH', { disabled: 'true' });
+        try {
+            // Clear only UDP handshake records sourced from this router and this interface's ports.
+            const ports = new Set([String(portBefore || ''), String(iface['listen-port'] || '')]);
+            ports.delete('');
+            ports.delete('0');
+            if (ports.size) {
+                try {
+                    const [peers, addresses, connections] = await Promise.all([
+                        router(wireguardPeersPath + '?.proplist=interface,endpoint-address,current-endpoint-address'),
+                        router('/ip/address?.proplist=address'),
+                        router('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address')
+                    ]).then(results => results.map(asList));
+                    const endpoints = new Set(peers.filter(peer => peer.interface === iface.name)
+                        .flatMap(peer => [peer['endpoint-address'], peer['current-endpoint-address']]).filter(isIpv4));
+                    const local = new Set(addresses.map(row => ipOnly(row.address)));
+                    for (const row of connections) {
+                        const src = endpointParts(row['src-address']);
+                        if (row['.id'] && isUdpProtocol(row.protocol) && ports.has(src.port) && local.has(src.ip)
+                            && endpoints.has(ipOnly(row['dst-address']))) {
+                            await router('/ip/firewall/connection/' + assertId(row['.id']), 'DELETE').catch(() => {});
+                        }
+                    }
+                } catch { /* The restart can proceed without an optional connection cleanup. */ }
+            }
+            await new Promise(resolve => setTimeout(resolve, 900));
+        } finally {
+            await router(path, 'PATCH', { disabled: 'false' });
+        }
+    }
+
     async function restartPeerInterface(ifaceName) {
         if (!monitoring || busy) return;
         setBusy(true);
@@ -10008,10 +10042,29 @@
                 select.value = previous;
                 throw new Error('این مودم الان در دسترس نیست.');
             }
+            const [interfaces] = await readUplinks();
+            const router = getBaseUrl();
+            const session = { base: router, headers: getAuthHeaders(false) };
+            const oldPaths = new Map(interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)).map(iface => {
+                const { modem } = resolvedIfaceModem(iface.name);
+                const port = iface['listen-port'];
+                return [iface.name, { key: modem ? modemKey(modem) : '',
+                    port: interfaces.some(item => item !== iface && item['listen-port'] === port) ? '' : port }];
+            }));
             await writeIfaceModemEntry('default', '', key);
             ifaceModemPolicy = await readIfaceModemPolicy();
-            const [interfaces] = await readUplinks();
             await reconcileIfaceModems(interfaces);
+            const failed = [];
+            for (const iface of interfaces) {
+                if (!monitoring || getBaseUrl() !== router) break;
+                const old = oldPaths.get(iface.name);
+                const { modem } = resolvedIfaceModem(iface.name);
+                if (old && old.key !== (modem ? modemKey(modem) : '')) {
+                    try { await restartAfterModemChange(iface, session, old.port || ''); }
+                    catch (error) { failed.push(iface.name + ' · ' + error.message); }
+                }
+            }
+            if (failed.length) throw new Error('مودم پیش‌فرض ذخیره شد، اما ری‌استارت کامل نشد. ' + failed.join(' | '));
             return true;
         }, key ? 'مودم پیش‌فرض ذخیره شد.' : 'مودم پیش‌فرض برداشته شد.', document.getElementById('modemTabStatus'));
     });
@@ -10226,24 +10279,10 @@
         return measuredIp ? true : offline ? false : null;
     }
 
-    async function testUplinkEndpoint(name, quiet = false) {
-        const router = getBaseUrl();
-        try {
-            const peers = await apiList(wireguardPeersPath + '?.proplist=interface,disabled,current-endpoint-address,endpoint-address');
-            if (!monitoring || getBaseUrl() !== router) return;
-            const configured = peers.filter(peer => peer.interface === name && !isTrue(peer.disabled));
-            const candidates = configured.flatMap(peer => [peer['current-endpoint-address'], peer['endpoint-address']]);
-            const target = candidates.map(value => String(value || '').trim())
-                .find(value => value !== '0.0.0.0' && value !== '::' &&
-                    (/^[a-zA-Z0-9.-]+$/.test(value) || (/^[a-fA-F0-9:.]+$/.test(value) && value.includes(':'))));
-            if (!target) throw new Error('آدرس سرور در Peer فعال اینترفیس پیدا نشد.');
-            // The public WireGuard endpoint is reached by the router outside the tunnel.
-            await testPeerPath(name, null, target, null, { quiet, uplinkEndpoint: true });
-        } catch (error) {
-            if (!monitoring || getBaseUrl() !== router) return;
-            if (quiet) uplinkStatus.textContent = error.message;
-            else showRelayToast('تست پینگ · ' + name, error.message, true);
-        }
+    const interfacePingTarget = '1.1.1.1';
+
+    function testUplinkInternetPing(name, quiet = false) {
+        return testPeerPath(name, null, interfacePingTarget, null, { quiet });
     }
 
     let interfacePingAllBusy = false;
@@ -10715,8 +10754,8 @@
                 () => {
                     void runInterfaceAction(() => removeUplink(iface), 'اینترفیس حذف شد.');
                 });
-            const ping = relayIcon('تست پینگ از اینترفیس', 'ping', 'info',
-                () => testUplinkEndpoint(iface.name), disabled, iface.name);
+            const ping = relayIcon('پینگ 1.1.1.1 از اینترفیس', 'ping', 'info',
+                () => testUplinkInternetPing(iface.name), disabled, iface.name);
             const traffic = relayIcon('تست ترافیک', 'traffic', 'info',
                 () => testPeerTraffic(iface.name), disabled, iface.name);
             const publicIp = relayIcon('بررسی IP خروجی', 'publicIp', 'info',
@@ -10818,7 +10857,7 @@
                 const name = card.dataset.uplinkInterface;
                 uplinkStatus.textContent = `پینگ همگانی · ${index + 1} از ${cards.length} · ${name}`;
                 const previous = peerTests.get(name);
-                await testUplinkEndpoint(name, true);
+                await testUplinkInternetPing(name, true);
                 if (peerTests.get(name) !== previous) done += 1;
             }
             if (monitoring && getBaseUrl() === router) {
@@ -10886,10 +10925,15 @@
     async function saveIfaceModemChoice(name, key, previous, router, changeRoute = true) {
         const [interfaces] = await readUplinks();
         if (!monitoring || getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
-        if (!interfaces.some(iface => iface.name === name)) throw new Error('اینترفیس در روتر پیدا نشد.');
+        const iface = interfaces.find(item => item.name === name);
+        if (!iface) throw new Error('اینترفیس در روتر پیدا نشد.');
+        const port = iface['listen-port'];
+        const portBefore = interfaces.some(item => item !== iface && item['listen-port'] === port) ? '' : port || '';
         const policy = await readIfaceModemPolicy();
         if ((policy.byIface.get(name) || '') !== previous) throw new Error('انتخاب مودم قبلاً تغییر کرده است.');
         if (!monitoring || getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
+        const oldModem = resolvedIfaceModem(name).modem;
+        const session = { base: router, headers: getAuthHeaders(false) };
         await writeIfaceModemEntry('iface', name, key);
         try {
             ifaceModemPolicy = await readIfaceModemPolicy();
@@ -10904,6 +10948,14 @@
                 throw new Error(error.message + ' · بازگردانی مسیر قبلی ناموفق بود: ' + rollback.message);
             }
             throw error;
+        }
+        const newModem = resolvedIfaceModem(name).modem;
+        if (changeRoute && (oldModem ? modemKey(oldModem) : '') !== (newModem ? modemKey(newModem) : '')) {
+            try {
+                await restartAfterModemChange(iface, session, portBefore);
+            } catch (error) {
+                throw new Error('مسیر مودم ذخیره شد، اما ری‌استارت اینترفیس کامل نشد. ' + error.message);
+            }
         }
     }
 

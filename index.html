@@ -970,6 +970,8 @@
         .relay-country-options button { min-height: 36px; border-radius: 6px; }
         .relay-country-options button:hover { background: #2a3036; }
         .relay-toolbar > * { min-width: 0; }
+        body:not(.is-authenticated) > .container > :not(#loginCard),
+        body:not(.is-authenticated) > :is(#relayToasts, .modal-backdrop, dialog) { display: none !important; }
         .relay-toasts { position: fixed; top: 16px; right: 16px; z-index: 150; display: grid; gap: 8px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
         .relay-toast { display: grid; gap: 5px; padding: 11px 14px; border: 1px solid #33795b; border-inline-start: 4px solid #50cf8c; border-radius: 10px; background: #142a24; color: #e1f8eb; box-shadow: 0 8px 24px #02080c88; overflow-wrap: anywhere; }
         .relay-toast[data-failed="true"] { border-color: #a94a55; border-inline-start-color: #f87171; }
@@ -1638,6 +1640,7 @@
     const LIVE_TEST_DISPLAY_MS = 60_000;
 
     let prevIfaceStats = new Map();
+    let modemPortRates = new Map();
     let prevClientBytes = new Map();
     let prevTimestamp = 0;
     let liveTimer = null;
@@ -2019,6 +2022,7 @@
     }
 
     function setAuthUi(loggedIn, userName = '') {
+        document.body.classList.toggle('is-authenticated', loggedIn);
         const loginCard = document.getElementById('loginCard');
         const userBar = document.getElementById('userBar');
         const statusStrip = document.getElementById('statusStrip');
@@ -2038,8 +2042,9 @@
         consoleDnsTicket += 1;
         interfaceCards.replaceChildren();
         interfacePingAllBtn.disabled = true;
-        if (interfaceEditor.open) interfaceEditor.close();
-        if (panelConfirmDialog.open) panelConfirmDialog.close('cancel');
+        for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close('cancel');
+        for (const backdrop of document.querySelectorAll('.modal-backdrop:not([hidden])')) backdrop.hidden = true;
+        document.getElementById('relayToasts').replaceChildren();
         for (const id of ['tabClients', 'tabWireguard', 'tabInterfaces', 'tabChr', 'tabCredentials']) {
             loadedPanels.delete(id);
             loadingPanels.delete(id);
@@ -5150,6 +5155,16 @@
         }
     }
 
+    function paintModemSpeeds(root = document.getElementById('chrDhcpServers')) {
+        for (const row of root.querySelectorAll('[data-modem-rate-port]')) {
+            const rates = modemPortRates.get(row.dataset.modemRatePort);
+            for (const field of row.querySelectorAll('[data-modem-rate]')) {
+                const speed = rates?.[field.dataset.modemRate];
+                setText(field, Number.isFinite(speed) ? formatSpeed(speed) : '—');
+            }
+        }
+    }
+
     function buildModemCard(modem, modems, state) {
         const cidr = lanCidrOf(state);
         const egress = cidr ? egressModemFor(state, modems, cidr.subnet) : null;
@@ -5193,6 +5208,14 @@
             cell.append(strong, caption);
             metrics.append(cell);
         }
+        const traffic = document.createElement('div');
+        traffic.className = 'relay-traffic';
+        const port = modemPortName(modem);
+        const dedicated = port && modems.filter(item => modemPortName(item) === port).length === 1;
+        traffic.dataset.modemRatePort = dedicated ? port : '';
+        traffic.title = dedicated ? 'سرعت کل ترافیک پورت ' + port : 'روی پورت مشترک سرعت هر مودم جداگانه اندازه‌گیری نمی‌شود.';
+        traffic.innerHTML = '<div class="relay-rx"><span>↓ دانلود</span><strong data-modem-rate="rxSpeed">—</strong></div>'
+            + '<div class="relay-tx"><span>↑ آپلود</span><strong data-modem-rate="txSpeed">—</strong></div>';
         const footer = document.createElement('footer');
         footer.className = 'relay-actions';
         const route = relayIcon('خروجی اینترنت از این مودم', 'route', '',
@@ -5203,7 +5226,8 @@
         const ping = relayIcon('پینگ اینترنت این مودم (8.8.8.8)', 'ping', '',
             () => pingModemInternet(modem), false, 'modem:' + modemNameKey(modem));
         footer.append(ping, route, remove);
-        card.append(header, meta, metrics, footer);
+        card.append(header, meta, metrics, traffic, footer);
+        paintModemSpeeds(card);
         return card;
     }
 
@@ -6313,17 +6337,21 @@
         const usableDt = dt > 0 && dt <= SPEED_GAP_MAX;
         const ifaceStats = new Map();
         const nextIface = new Map();
-        const wgNames = new Set(wgList.map((item) => item.name).filter(Boolean));
+        const portRates = new Map();
         allIfaces.forEach((iface) => {
-            if (!iface.name || !wgNames.has(iface.name)) return;
-            const rx = Number(iface['rx-byte']) || 0;
-            const tx = Number(iface['tx-byte']) || 0;
+            if (!iface.name || iface['rx-byte'] == null || iface['tx-byte'] == null) return;
+            const rx = Number(iface['rx-byte']);
+            const tx = Number(iface['tx-byte']);
+            if (!Number.isFinite(rx) || !Number.isFinite(tx)) return;
             const prev = prevIfaceStats.get(iface.name);
             let rxSpeed = 0;
             let txSpeed = 0;
             if (usableDt && prev) {
                 rxSpeed = Math.max(0, (rx - prev.rx) / dt);
                 txSpeed = Math.max(0, (tx - prev.tx) / dt);
+            }
+            if (usableDt && prev && rx >= prev.rx && tx >= prev.tx) {
+                portRates.set(iface.name, { rxSpeed, txSpeed });
             }
             nextIface.set(iface.name, { rx, tx });
             ifaceStats.set(iface.name, {
@@ -6334,8 +6362,12 @@
                 running: isTrue(iface.running)
             });
         });
-        prevIfaceStats = nextIface;
-        prevTimestamp = now;
+        if (now > prevTimestamp) {
+            prevIfaceStats = nextIface;
+            prevTimestamp = now;
+            modemPortRates = portRates;
+            paintModemSpeeds();
+        }
 
         const mangleBytes = new Map();
         const dnsBytes = new Map();
@@ -6663,6 +6695,8 @@
     function resetSpeedWindow() {
         prevTimestamp = 0;
         prevIfaceStats = new Map();
+        modemPortRates.clear();
+        paintModemSpeeds();
         prevClientBytes = new Map();
     }
 
@@ -6846,12 +6880,8 @@
             const wasLoggedIn = localStorage.getItem(LS_LOGGED_IN) === '1';
             if (savedUser) document.getElementById('username').value = savedUser;
             if (savedPass) document.getElementById('password').value = savedPass;
-            if (wasLoggedIn && savedUser) {
-                setAuthUi(true, savedUser);
-                return true;
-            }
             setAuthUi(false);
-            return false;
+            return Boolean(wasLoggedIn && savedUser);
         } catch (err) {
             document.getElementById('routerIp').value = DEFAULT_ROUTER_IP;
             setAuthUi(false);

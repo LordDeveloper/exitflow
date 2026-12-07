@@ -94,8 +94,8 @@
         #desktopUpdateStatus { line-height: 1.8; }
         #desktopUpdateDialog .desktop-update-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
         .account-actions { position: absolute; z-index: 30; inset-inline-end: 0; top: 100%; display: grid; gap: 6px; min-width: 110px; padding: 8px; background: #152033; border: 1px solid var(--border); border-radius: 8px; }
-        #panelConfirmDialog, #interfaceEditor, #peerResetDialog, #desktopUpdateDialog { width: min(420px, calc(100% - 32px)); background: #152033; color: inherit; border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
-        #panelConfirmDialog::backdrop, #interfaceEditor::backdrop, #peerResetDialog::backdrop, #desktopUpdateDialog::backdrop { background: #080d17b3; }
+        #panelConfirmDialog, #interfaceEditor, .interface-tool-dialog, #peerResetDialog, #desktopUpdateDialog { width: min(420px, calc(100% - 32px)); background: #152033; color: inherit; border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+        #panelConfirmDialog::backdrop, #interfaceEditor::backdrop, .interface-tool-dialog::backdrop, #peerResetDialog::backdrop, #desktopUpdateDialog::backdrop { background: #080d17b3; }
         #peerResetForm { display: grid; gap: 10px; }
         .status-strip {
             background: var(--card);
@@ -905,7 +905,7 @@
         @media (prefers-reduced-motion: reduce) {
             .uplink-dns.is-live .uplink-dns-live { animation: none; }
         }
-        #interfaceEditor {
+        #interfaceEditor, .interface-tool-dialog {
             width: min(720px, calc(100% - 24px));
             max-height: calc(100% - 24px);
             padding: 0;
@@ -914,10 +914,11 @@
             box-shadow: var(--shadow);
             color-scheme: dark;
         }
-        #interfaceEditForm { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
-        #interfaceEditor header, .interface-edit-footer { padding: 12px 20px; background: var(--bg-elev); }
-        #interfaceEditor header { border-bottom: 1px solid var(--border); }
-        #interfaceEditor h2 { margin: 0; font-size: 17px; }
+        .interface-tool-dialog { width: min(520px, calc(100% - 24px)); }
+        #interfaceEditForm, .interface-tool-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
+        :is(#interfaceEditor, .interface-tool-dialog) header, .interface-edit-footer { padding: 12px 20px; background: var(--bg-elev); }
+        :is(#interfaceEditor, .interface-tool-dialog) header { border-bottom: 1px solid var(--border); }
+        :is(#interfaceEditor, .interface-tool-dialog) h2 { margin: 0; font-size: 17px; }
         .interface-edit-body { display: grid; gap: 14px; min-height: 0; padding: 16px 20px; overflow: auto; }
         #interfaceEditor fieldset {
             min-width: 0;
@@ -961,8 +962,23 @@
         .interface-edit-actions button[type="submit"] { background: var(--accent); color: var(--bg); font-weight: 700; }
         #interfaceEditStatus { margin: 0 0 8px; max-height: 20vh; overflow: auto; font-size: 13px; }
         #interfaceEditStatus:empty { display: none; }
+        .interface-tool-dialog label, .interface-game-test { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
+        .interface-tool-dialog [hidden] { display: none; }
+        .interface-tool-dialog input { width: 100%; min-width: 0; min-height: 40px; }
+        .interface-tool-dialog input[type="number"] { max-width: 150px; }
+        .interface-tool-dialog p { margin: 0; }
+        .interface-tool-dialog header p, .interface-tool-dialog small { color: var(--muted); font-size: 12px; }
+        .interface-tool-dialog header p { margin-top: 4px; overflow-wrap: anywhere; }
+        .interface-tool-dialog [role="status"] { font-size: 13px; overflow-wrap: anywhere; }
+        .interface-tool-dialog [role="status"]:empty { display: none; }
+        .interface-ping-history { display: grid; gap: 4px; margin: 0; padding: 8px; max-height: 156px; overflow: auto; font-size: 12px; }
+        .interface-ping-history:empty { display: none; }
+        .interface-ping-history li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; background: var(--card-inner); border-radius: 6px; }
+        .interface-ping-history [data-lost="true"] { color: var(--red); }
+        .interface-game-test { padding-top: 12px; border-top: 1px solid var(--border); }
+        .interface-game-test button { justify-self: start; }
         @media (max-width: 500px) {
-            #interfaceEditor header, .interface-edit-footer, .interface-edit-body { padding-inline: 12px; }
+            :is(#interfaceEditor, .interface-tool-dialog) header, .interface-edit-footer, .interface-edit-body { padding-inline: 12px; }
             #interfaceEditor .interface-edit-general, #interfacePeerEditors .interface-fields { grid-template-columns: minmax(0, 1fr); }
         }
         .client-cards > .empty { grid-column: 1 / -1; }
@@ -1636,6 +1652,53 @@
                 <button type="submit">ذخیره تغییرات</button>
                 <button id="interfaceEditCancel" type="button">انصراف</button>
             </div>
+        </footer>
+    </form>
+</dialog>
+
+<dialog id="interfacePingDialog" class="interface-tool-dialog" aria-labelledby="interfacePingTitle" aria-describedby="interfacePingName">
+    <form>
+        <header><h2 id="interfacePingTitle">پینگ پیوسته</h2><p id="interfacePingName" dir="auto"></p></header>
+        <div class="interface-edit-body">
+            <label>IP مقصد
+                <input id="interfacePingAddress" dir="ltr" spellcheck="false" maxlength="45" required autofocus>
+            </label>
+            <div class="relay-metrics">
+                <div><strong id="interfacePingPackets" dir="ltr">۰ / ۰</strong><span>دریافتی / ارسالی</span></div>
+                <div><strong id="interfacePingLoss" dir="ltr">—</strong><span>از دست‌رفته</span></div>
+                <div><strong id="interfacePingLast" dir="ltr">—</strong><span>آخرین پاسخ</span></div>
+                <div><strong id="interfacePingAverage" dir="ltr">—</strong><span>میانگین پاسخ</span></div>
+            </div>
+            <ul id="interfacePingHistory" class="interface-ping-history" aria-label="آخرین بسته‌های پینگ"></ul>
+            <p id="interfacePingStatus" role="status"></p>
+        </div>
+        <footer class="interface-edit-footer interface-edit-actions">
+            <button type="submit">شروع پینگ</button>
+            <button id="interfacePingStop" type="button" disabled>توقف</button>
+            <button id="interfacePingClose" type="button">بستن</button>
+        </footer>
+    </form>
+</dialog>
+
+<dialog id="interfaceMtuDialog" class="interface-tool-dialog" aria-labelledby="interfaceMtuTitle" aria-describedby="interfaceMtuName">
+    <form>
+        <header><h2 id="interfaceMtuTitle">تنظیم MTU</h2><p id="interfaceMtuName" dir="auto"></p></header>
+        <div class="interface-edit-body">
+            <label><span>MTU (بایت)</span>
+                <input id="interfaceMtuValue" type="number" dir="ltr" min="68" max="65535" step="1" required>
+            </label>
+            <div id="interfaceGameTest" class="interface-game-test" hidden>
+                <label>IPv4 مقصد آزمون
+                    <input id="interfaceGameTarget" dir="ltr" spellcheck="false" maxlength="15">
+                </label>
+                <small>آزمون بدون قطعه‌قطعه‌شدن بسته، MTU مناسب همین مقصد را پیشنهاد می‌دهد. پیشنهاد تا زمان ذخیره اعمال نمی‌شود.</small>
+                <button id="interfaceGameProbe" type="button">آزمون و پیشنهاد MTU</button>
+            </div>
+            <p id="interfaceMtuStatus" role="status"></p>
+        </div>
+        <footer class="interface-edit-footer interface-edit-actions">
+            <button type="submit">ذخیرهٔ MTU</button>
+            <button id="interfaceMtuClose" type="button">بستن</button>
         </footer>
     </form>
 </dialog>
@@ -8661,6 +8724,8 @@
         const paths = {
             power: 'M12 2v10 M6 5a9 9 0 1 0 12 0',
             ping: 'M2 12h5l3-7 4 14 3-7h5',
+            continuous: 'M3 16h4l3-7 4 11 3-7h4 M4 5h16',
+            mtu: 'M4 19L19 4l2 2L6 21z M9 14l2 2 M12 11l2 2 M15 8l2 2',
             publicIp: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M3 12h18 M12 3c5 5 5 13 0 18-5-5-5-13 0-18',
             trace: 'M5 6h14 M5 12h10 M5 18h6 M2 6h.01 M2 12h.01 M2 18h.01',
             repair: 'M14.7 6.3a4 4 0 0 0-5.2 5.2l-5.9 5.9a2.1 2.1 0 0 0 3 3l5.9-5.9a4 4 0 0 0 5.2-5.2l-2.8 2.8-3-3z',
@@ -11162,7 +11227,12 @@
                 () => testPeerTraffic(iface.name), disabled, iface.name);
             const publicIp = relayIcon('بررسی IP خروجی', 'publicIp', 'info',
                 () => testUplinkPublicIp(iface.name), disabled, iface.name);
-            card.querySelector('footer').append(route, power, restart, ping, publicIp, traffic, edit, remove);
+            const continuous = relayIcon('پینگ پیوسته', 'continuous', 'info',
+                () => openInterfacePing(iface), disabled);
+            const mtu = relayIcon('تنظیم MTU', 'mtu', '', () => openInterfaceMtu(iface));
+            const game = relayIcon('بهینه‌سازی برای بازی', 'game', '',
+                () => openInterfaceMtu(iface, true), disabled);
+            card.querySelector('footer').append(route, power, restart, ping, continuous, publicIp, traffic, mtu, game, edit, remove);
             paintUplinkDns(card, interfaceDnsByName.get(iface.name));
             return card;
         });
@@ -12280,6 +12350,258 @@
             setBusy(false);
         }
     }
+
+    function interfaceToolSession(iface) {
+        return { iface, base: getBaseUrl(), headers: getAuthHeaders(false) };
+    }
+
+    function interfaceToolConnected(session) {
+        return monitoring && getBaseUrl() === session.base;
+    }
+
+    async function readToolInterface(session) {
+        if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
+        const rows = asList(await apiFetch(wireguardPath + '?.proplist=.id,name,mtu,disabled',
+            'GET', null, 8000, session));
+        const iface = rows.find(row => row['.id'] === session.iface['.id'] && row.name === session.iface.name);
+        if (!iface) throw new Error('اینترفیس تغییر کرده است. فهرست را دوباره باز کنید.');
+        return iface;
+    }
+
+    function pingToolInterface(session, address, fields = {}) {
+        if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
+        return apiFetch('/ping', 'POST', { address, interface: session.iface.name, count: '1', ...fields }, 6500, session);
+    }
+
+    const interfacePingDialog = document.getElementById('interfacePingDialog');
+    const interfacePingAddress = document.getElementById('interfacePingAddress');
+    const interfacePingStatus = document.getElementById('interfacePingStatus');
+    const interfacePingHistory = document.getElementById('interfacePingHistory');
+    const interfacePingStart = interfacePingDialog.querySelector('[type="submit"]');
+    const interfacePingStop = document.getElementById('interfacePingStop');
+    let interfacePingSession = null;
+    let continuousPing = null;
+
+    function paintContinuousPing(stats) {
+        const { sent, received, timed, total, last } = stats;
+        document.getElementById('interfacePingPackets').textContent = received + ' / ' + sent;
+        document.getElementById('interfacePingLoss').textContent = sent ? ((sent - received) * 100 / sent).toFixed(1) + '%' : '—';
+        document.getElementById('interfacePingLast').textContent = last || '—';
+        document.getElementById('interfacePingAverage').textContent = timed ? formatPingTime(total / timed) : '—';
+    }
+
+    function openInterfacePing(iface) {
+        if (!monitoring || interfacePingDialog.open) return;
+        interfacePingSession = interfaceToolSession(iface);
+        document.getElementById('interfacePingName').textContent = iface.name;
+        interfacePingAddress.value = interfacePingTarget;
+        interfacePingStatus.textContent = '';
+        interfacePingHistory.replaceChildren();
+        paintContinuousPing({ sent: 0, received: 0 });
+        interfacePingStart.disabled = Boolean(continuousPing);
+        interfacePingStop.disabled = true;
+        interfacePingDialog.showModal();
+    }
+
+    function stopContinuousPing() {
+        if (!continuousPing) return;
+        continuousPing.stopped = true;
+        interfacePingStop.disabled = true;
+        interfacePingStatus.textContent = 'پینگ متوقف شد.';
+    }
+
+    interfacePingStop.addEventListener('click', stopContinuousPing);
+    document.getElementById('interfacePingClose').addEventListener('click', () => {
+        stopContinuousPing();
+        interfacePingDialog.close();
+    });
+    interfacePingDialog.addEventListener('cancel', stopContinuousPing);
+    interfacePingDialog.addEventListener('close', () => {
+        if (!interfacePingDialog.open) stopContinuousPing();
+    });
+    interfacePingDialog.querySelector('form').addEventListener('submit', async event => {
+        event.preventDefault();
+        if (continuousPing || !interfacePingSession) return;
+        const raw = interfacePingAddress.value.trim();
+        let address;
+        try {
+            if (raw.includes('/')) throw new Error('prefix');
+            address = ipOnly(parseWireGuardAddress(raw, false).address);
+        } catch {
+            interfacePingStatus.textContent = 'یک آدرس IPv4 یا IPv6 معتبر وارد کنید.';
+            return;
+        }
+        const session = interfacePingSession;
+        const run = { stopped: false };
+        continuousPing = run;
+        interfacePingAddress.disabled = interfacePingStart.disabled = true;
+        interfacePingStop.disabled = false;
+        interfacePingHistory.replaceChildren();
+        const stats = { sent: 0, received: 0, timed: 0, total: 0, last: '' };
+        paintContinuousPing(stats);
+        interfacePingStatus.textContent = 'در حال پینگ از اینترفیس…';
+        const active = () => interfacePingDialog.open && interfacePingSession === session && !run.stopped;
+        try {
+            const iface = await readToolInterface(session);
+            if (isTrue(iface.disabled)) throw new Error('اینترفیس غیرفعال است.');
+            while (active()) {
+                const result = await pingToolInterface(session, address);
+                if (!active()) break;
+                const sample = summarizePing(result);
+                stats.sent += 1;
+                const replied = sample.received > 0;
+                const ms = pingMilliseconds(sample.avg);
+                if (replied) {
+                    stats.received += 1;
+                    if (ms != null) {
+                        stats.total += ms;
+                        stats.timed += 1;
+                    }
+                }
+                stats.last = replied ? (sample.avg || 'پاسخ دریافت شد') : 'بی‌پاسخ';
+                paintContinuousPing(stats);
+                const item = document.createElement('li');
+                item.dataset.lost = String(!replied);
+                const packet = document.createElement('span');
+                packet.dir = 'ltr';
+                packet.textContent = '#' + stats.sent;
+                const outcome = document.createElement('span');
+                outcome.dir = 'auto';
+                outcome.textContent = stats.last;
+                item.append(packet, outcome);
+                interfacePingHistory.prepend(item);
+                if (interfacePingHistory.childElementCount > 40) interfacePingHistory.lastElementChild.remove();
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+        } catch (error) {
+            if (active()) interfacePingStatus.textContent = 'پینگ متوقف شد. ' + error.message;
+        } finally {
+            continuousPing = null;
+            interfacePingAddress.disabled = interfacePingStart.disabled = false;
+            interfacePingStop.disabled = true;
+        }
+    });
+
+    const interfaceMtuDialog = document.getElementById('interfaceMtuDialog');
+    const interfaceMtuValue = document.getElementById('interfaceMtuValue');
+    const interfaceMtuStatus = document.getElementById('interfaceMtuStatus');
+    const interfaceMtuClose = document.getElementById('interfaceMtuClose');
+    const interfaceMtuSave = interfaceMtuDialog.querySelector('[type="submit"]');
+    const interfaceGameTest = document.getElementById('interfaceGameTest');
+    const interfaceGameTarget = document.getElementById('interfaceGameTarget');
+    const interfaceGameProbe = document.getElementById('interfaceGameProbe');
+    let interfaceMtuSession = null;
+    let interfaceMtuSaving = false;
+    let gameProbeSession = null;
+
+    function openInterfaceMtu(iface, game = false) {
+        if (!monitoring || interfaceMtuDialog.open || interfaceMtuSaving) return;
+        interfaceMtuSession = interfaceToolSession(iface);
+        document.getElementById('interfaceMtuTitle').textContent = game ? 'بهینه‌سازی برای بازی' : 'تنظیم MTU';
+        document.getElementById('interfaceMtuName').textContent = iface.name;
+        interfaceMtuValue.value = iface.mtu ?? '';
+        interfaceGameTest.hidden = !game;
+        interfaceGameTarget.value = interfacePingTarget;
+        interfaceMtuStatus.textContent = '';
+        interfaceMtuDialog.showModal();
+        (game ? interfaceGameTarget : interfaceMtuValue).focus();
+    }
+
+    function paintInterfaceMtuControls() {
+        const busy = interfaceMtuSaving || Boolean(gameProbeSession);
+        interfaceMtuValue.disabled = interfaceMtuSave.disabled = interfaceGameTarget.disabled = interfaceGameProbe.disabled = busy;
+        interfaceMtuClose.disabled = interfaceMtuSaving;
+    }
+
+    interfaceMtuClose.addEventListener('click', () => interfaceMtuDialog.close());
+    interfaceMtuDialog.addEventListener('cancel', event => {
+        if (interfaceMtuSaving) event.preventDefault();
+    });
+    interfaceMtuDialog.querySelector('form').addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!interfaceMtuSession || interfaceMtuSaving || gameProbeSession) return;
+        if (interfaceBusy || relayBusy || interfacePingAllBusy || chrDhcpBusy) {
+            interfaceMtuStatus.textContent = 'پس از پایان عملیات جاری دوباره تلاش کنید.';
+            return;
+        }
+        const mtu = interfaceMtuValue.valueAsNumber;
+        if (!Number.isInteger(mtu) || mtu < 68 || mtu > 65535) return;
+        const session = interfaceMtuSession;
+        interfaceMtuSaving = interfaceBusy = relayBusy = true;
+        paintInterfaceMtuControls();
+        interfaceMtuStatus.textContent = 'در حال ذخیره روی روتر…';
+        try {
+            const current = await readToolInterface(session);
+            if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
+            if (Number(current.mtu) !== mtu) {
+                await apiFetch(wireguardPath + '/' + assertId(current['.id']), 'PATCH', { mtu: String(mtu) }, 8000, session);
+                if (Number((await readToolInterface(session)).mtu) !== mtu) throw new Error('مقدار MTU روی روتر تأیید نشد.');
+            }
+            await loadInterfacePanel();
+            interfaceMtuDialog.close();
+            if (interfaceToolConnected(session)) showRelayToast('MTU ذخیره شد', session.iface.name + ' · ' + mtu);
+        } catch (error) {
+            interfaceMtuStatus.textContent = error.message;
+        } finally {
+            interfaceMtuSaving = interfaceBusy = relayBusy = false;
+            paintInterfaceMtuControls();
+        }
+    });
+
+    interfaceGameProbe.addEventListener('click', async () => {
+        if (!interfaceMtuSession || interfaceGameTest.hidden || gameProbeSession || interfaceMtuSaving) return;
+        const address = interfaceGameTarget.value.trim();
+        if (!isIpv4(address)) {
+            interfaceMtuStatus.textContent = 'برای آزمون MTU یک آدرس IPv4 معتبر وارد کنید.';
+            return;
+        }
+        const session = interfaceMtuSession;
+        gameProbeSession = session;
+        paintInterfaceMtuControls();
+        const active = () => interfaceMtuDialog.open && interfaceMtuSession === session;
+        const stable = async size => {
+            if (!active()) return false;
+            interfaceMtuStatus.textContent = 'در حال آزمون بسته‌های ' + size + ' بایتی…';
+            try {
+                const result = await pingToolInterface(session, address, {
+                    size: String(size), count: '3', 'dont-fragment': 'yes'
+                });
+                return active() && summarizePing(result).received >= 3;
+            } catch (error) {
+                if (/fragmentation needed|message too long|packet (?:size )?(?:is )?too (?:large|big)|packet size exceeds/i.test(error.message)) return false;
+                throw error;
+            }
+        };
+        try {
+            const iface = await readToolInterface(session);
+            if (isTrue(iface.disabled)) throw new Error('اینترفیس غیرفعال است.');
+            const current = Number(iface.mtu);
+            if (!Number.isInteger(current) || current < 68 || current > 65535) throw new Error('MTU فعلی از روتر خوانده نشد.');
+            if (!await stable(56)) throw new Error('پاسخ پایدار به بسته‌های کوچک دریافت نشد. MTU قابل پیشنهاد نیست.');
+            if (await stable(current)) {
+                interfaceMtuStatus.textContent = 'MTU فعلی (' + current + ') در این آزمون پایدار بود.';
+                return;
+            }
+            for (const candidate of [1420, 1400, 1380, 1360, 1320, 1280].filter(size => size < current)) {
+                if (!active()) return;
+                if (!await stable(candidate)) continue;
+                if (await stable(current)) {
+                    interfaceMtuStatus.textContent = 'MTU فعلی در آزمون مجدد پاسخ داد. تغییر پیشنهاد نمی‌شود.';
+                    return;
+                }
+                if (!await stable(candidate)) throw new Error('نتیجهٔ آزمون نوسان داشت. MTU قابل پیشنهاد نیست.');
+                interfaceMtuValue.value = candidate;
+                interfaceMtuStatus.textContent = 'MTU پیشنهادی برای این مقصد: ' + candidate + ' بایت. برای اعمال، ذخیره کنید.';
+                return;
+            }
+            if (active()) interfaceMtuStatus.textContent = 'در اندازه‌های آزموده‌شده MTU پایدار پیدا نشد.';
+        } catch (error) {
+            if (active()) interfaceMtuStatus.textContent = error.message;
+        } finally {
+            gameProbeSession = null;
+            paintInterfaceMtuControls();
+        }
+    });
 
     const interfaceEditor = document.getElementById('interfaceEditor');
     const interfaceEditForm = document.getElementById('interfaceEditForm');

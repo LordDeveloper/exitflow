@@ -1696,6 +1696,8 @@
 
     let prevIfaceStats = new Map();
     let modemPortRates = new Map();
+    let modemConnectionRates = new Map();
+    let modemConnectionSample = null;
     let prevClientBytes = new Map();
     let clientConnectionSample = null;
     const clientLastUpload = new Map();
@@ -5313,20 +5315,106 @@
         return failed ? null : summary;
     }
 
+    function sampleModemConnections(connections, now) {
+        const previous = modemConnectionSample;
+        if (previous && now <= previous.at) return;
+        const seconds = previous ? (now - previous.at) / 1000 : 0;
+        const available = !connections.length || connections.some(row => row['reply-dst-address']);
+        const comparable = available && previous?.available && seconds <= SPEED_GAP_MAX;
+        const counters = new Map();
+        const rates = new Map();
+        const state = chrDhcpState;
+        const modems = state ? discoverModems(state) : [];
+        const routerIps = new Set(state?.routerIps);
+        const sources = new Set(modems
+            .filter(modem => !modems.some(other => other !== modem && other.chrAddress === modem.chrAddress))
+            .map(modem => modem.chrAddress));
+        if (comparable) {
+            for (const address of sources) {
+                if (previous.sources.has(address)) rates.set(address, { rxSpeed: 0, txSpeed: 0 });
+            }
+        }
+        for (const row of connections) {
+            const address = ipOnly(row['reply-dst-address']);
+            const destination = ipOnly(row['dst-address']);
+            const rx = Number(row['repl-bytes']);
+            const tx = Number(row['orig-bytes']);
+            if (!sources.has(address) || !row['.id'] || !isIpv4(destination) || isPrivateLan(destination)
+                || routerIps.has(destination) || isTrue(row.dstnat)
+                || !Number.isFinite(rx) || !Number.isFinite(tx) || rx < 0 || tx < 0) continue;
+            const key = JSON.stringify([row['.id'], row.protocol, row['src-address'], row['dst-address'], row['reply-dst-address']]);
+            counters.set(key, { rx, tx });
+            const older = previous?.counters.get(key);
+            const rate = rates.get(address);
+            if (rate && rx >= (older?.rx ?? 0) && tx >= (older?.tx ?? 0)) {
+                rate.rxSpeed += (rx - (older?.rx ?? 0)) / seconds;
+                rate.txSpeed += (tx - (older?.tx ?? 0)) / seconds;
+            }
+        }
+        modemConnectionSample = { at: now, available, counters, sources };
+        modemConnectionRates = rates;
+        paintModemSpeeds();
+    }
+
     function paintModemSpeeds(root = document.getElementById('chrDhcpServers')) {
         for (const row of root.querySelectorAll('[data-modem-rate-port]')) {
-            const { modemRatePort: port, modemRateFallback: fallback, modemRateShared: shared } = row.dataset;
-            const source = modemPortRates.has(port) ? port : fallback;
-            const rates = modemPortRates.get(source);
+            const { modemRatePort: port, modemRateAddress: address, modemRateShared: shared } = row.dataset;
+            const portRate = shared === 'false' ? modemPortRates.get(port) : null;
+            const rates = portRate || modemConnectionRates.get(address);
             const note = row.querySelector('.modem-rate-note');
-            const aggregate = shared === 'true' || source !== port;
-            setText(note, rates && aggregate ? 'ترافیک مجموع روی ' + source : rates ? '' : 'در انتظار نمونهٔ ترافیک');
-            note.hidden = Boolean(rates && !aggregate);
+            setText(note, rates ? (portRate ? '' : 'برآورد از اتصال‌های IPv4 این مودم') : 'نمونهٔ جداگانهٔ ترافیک در دسترس نیست');
+            note.hidden = Boolean(portRate);
             for (const field of row.querySelectorAll('[data-modem-rate]')) {
                 const speed = rates?.[field.dataset.modemRate];
                 setText(field, Number.isFinite(speed) ? formatSpeed(speed) : '—');
             }
         }
+    }
+
+    async function repairModemSetup(state, modem) {
+        const modems = discoverModems(state);
+        const current = modemByKey(modems, modemKey(modem));
+        if (!current) throw new Error('آدرس CHR یا اینترفیس این مودم دیگر در دسترس نیست.');
+        if (modems.some(other => other.gateway === current.gateway && other.iface !== current.iface)) {
+            throw new Error('این گیت‌وی روی چند اینترفیس دیده می‌شود و مسیر اختصاصی مودم قابل تشخیص نیست.');
+        }
+        const label = modemDisplayName(current);
+        const router = getBaseUrl();
+        if (!await confirmPanel(
+            'مسیر و قوانین خروجی «' + label + '» روی CHR بازسازی و بعد اینترنت همین مودم بررسی شود؟',
+            { title: 'تعمیر مودم', acceptLabel: 'تعمیر' }
+        )) return 'تعمیر لغو شد.';
+        if (!monitoring || getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
+
+        const table = modemTableName(current.gateway);
+        const routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,immediate-gw,pref-src,disabled,dynamic,comment');
+        const defaults = routes.filter(row => row['routing-table'] === table && normPrefix(row['dst-address']) === '0.0.0.0/0');
+        const ownedComments = ['Exitflow DHCP Internet: ' + current.gateway, 'Exitflow iface modem: ' + current.gateway];
+        if (defaults.length > 1 || defaults.some(row => isTrue(row.dynamic) || !ownedComments.includes(row.comment))) {
+            throw new Error('جدول مسیر این مودم دارای مسیر تکراری یا خارج از مدیریت Exitflow است.');
+        }
+        const [[interfaces], policy, clients] = await Promise.all([
+            readUplinks(), readIfaceModemPolicy(), apiList('/ip/firewall/address-list?.proplist=list,disabled')
+        ]);
+        await ensureModemEgress(current, { routes });
+        if (policy.fallback === modemKey(current)) await ensureRouterDefaultViaModem(current, { repairOnly: true });
+        await reconcileIfaceModems(interfaces, { repairModem: current, modems, policy });
+
+        const lan = lanCidrOf(state);
+        if (lan && lanServer(state)) {
+            const rule = state.routingRules.find(row => row.comment === 'Exitflow DHCP Internet route: ' + lan.subnet);
+            const nat = state.nat.find(row => row.comment === 'Exitflow DHCP Internet: ' + lan.subnet);
+            if (rule?.table === table || (!rule && nat?.['to-addresses'] === current.chrAddress && nat['out-interface'] === current.iface)) {
+                await ensureModemInternet(lan.subnet, current, { ensurePath: false });
+            }
+        }
+        const clientList = CLIENT_MODEM_PREFIX + modemKey(current);
+        if (clients.some(row => row.list === clientList && !isTrue(row.disabled))) {
+            await ensureClientModemPath(clientList, current);
+        }
+        const result = await pingModemInternet(current, true);
+        if (!result?.received) throw new Error('مسیر و قوانین «' + label + '» بازسازی شد، اما پینگ اینترنت از این مودم تأیید نشد.');
+        return 'تنظیمات خروجی «' + label + '» بازسازی شد. پینگ اینترنت: ' + result.received + ' پاسخ.';
     }
 
     function buildModemCard(modem, modems, state) {
@@ -5377,9 +5465,10 @@
         traffic.className = 'relay-traffic';
         const port = modemPortName(modem);
         traffic.dataset.modemRatePort = port;
-        traffic.dataset.modemRateFallback = modem.iface || '';
-        traffic.dataset.modemRateShared = String(!port || modems.some(item => item.gateway !== modem.gateway
-            && (modemPortName(item) || item.iface) === port));
+        traffic.dataset.modemRateAddress = modem.chrAddress;
+        traffic.dataset.modemRateShared = String(!port || modems.some(item => item !== modem && (
+            (modemPortName(item) || item.iface) === port || (port === modem.iface && item.iface === modem.iface)
+        )));
         traffic.innerHTML = '<div class="relay-rx"><span>↓ دانلود</span><strong data-modem-rate="rxSpeed">—</strong></div>'
             + '<div class="relay-tx"><span>↑ آپلود</span><strong data-modem-rate="txSpeed">—</strong></div>'
             + '<small class="modem-rate-note"></small>';
@@ -5395,7 +5484,14 @@
             () => void loadModemPanel(current => deleteModemSetup(current, modem)));
         const ping = relayIcon('پینگ اینترنت این مودم (8.8.8.8)', 'ping', '',
             () => pingModemInternet(modem), false, 'modem:' + modemNameKey(modem));
-        footer.append(ping, route, remove);
+        const repair = relayButton('تعمیر مودم', 'compact',
+            () => void runIconAction(repair, () => runInterfaceAction(
+                () => runChrDhcpAction(current => repairModemSetup(current, modem), true),
+                '', document.getElementById('modemTabStatus')
+            )));
+        repair.dataset.loadingKey = 'modem:' + modemNameKey(modem) + ':repair';
+        if (pendingIconActions.has(repair.dataset.loadingKey)) repair.setAttribute('aria-busy', 'true');
+        footer.append(ping, route, repair, remove);
         card.append(header, meta, metrics, traffic, footer);
         paintModemSpeeds(card);
         return card;
@@ -5830,13 +5926,14 @@
         }
     }
 
-    async function ensureModemInternet(subnet, egress) {
-        await ensureModemPath(egress);
+    async function ensureModemInternet(subnet, egress, { ensurePath = true } = {}) {
+        if (ensurePath) await ensureModemPath(egress);
         const table = modemTableName(egress.gateway);
         // Appended after the Mullvad mark rules, so only unmarked clients use this modem.
         const comment = 'Exitflow DHCP Internet route: ' + subnet;
         const rules = await apiList('/routing/rule?.proplist=.id,src-address,action,table,comment,disabled');
-        const rule = rules.find(row => row.comment === comment || (row['src-address'] === subnet && row.table === table));
+        const rule = rules.find(row => row.comment === comment)
+            || rules.find(row => row['src-address'] === subnet && row.table === table);
         const body = { 'src-address': subnet, action: 'lookup', table, comment, disabled: 'no' };
         if (!rule) await apiFetch('/routing/rule', 'PUT', body);
         else await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', body);
@@ -6602,7 +6699,7 @@
         const router = getBaseUrl();
         const [leases, connections, arpRows, routerAddrs, routesReady, lanRules] = await Promise.all([
             readClientDhcpLeases(),
-            apiList('/ip/firewall/connection?.proplist=.id,src-address,dst-address,orig-bytes,repl-bytes'),
+            apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address,reply-dst-address,dstnat,orig-bytes,repl-bytes'),
             apiList('/ip/arp?.proplist=address,mac-address,interface,status,comment').catch(() => []),
             apiList('/ip/address?.proplist=address,interface,disabled,comment').catch(() => []),
             routeData,
@@ -6612,6 +6709,7 @@
         ]);
 
         if (!monitoring || getBaseUrl() !== router || routesReady === false) return false;
+        sampleModemConnections(connections, now);
         dhcpLeases = leases;
         let sharedLan = null;
         for (const row of routerAddrs) {
@@ -6842,6 +6940,8 @@
         prevTimestamp = 0;
         prevIfaceStats = new Map();
         modemPortRates.clear();
+        modemConnectionRates.clear();
+        modemConnectionSample = null;
         paintModemSpeeds();
         prevClientBytes = new Map();
         clientConnectionSample = null;
@@ -11145,10 +11245,10 @@
         }
     }
 
-    function resolvedIfaceModem(name) {
-        const chosen = ifaceModemPolicy.byIface.get(name) || '';
-        const explicit = modemByKey(ifaceModems, selectedModemKey(chosen));
-        const fallback = modemByKey(ifaceModems, ifaceModemPolicy.fallback);
+    function resolvedIfaceModem(name, modems = ifaceModems, policy = ifaceModemPolicy) {
+        const chosen = policy.byIface.get(name) || '';
+        const explicit = modemByKey(modems, selectedModemKey(chosen));
+        const fallback = modemByKey(modems, policy.fallback);
         if (chosen && chosen !== SMART_MODEM_PREFIX + SMART_MODEM_DEFAULT && !explicit) return { modem: fallback, missing: true };
         return { modem: explicit || fallback, missing: false };
     }
@@ -11303,8 +11403,9 @@
             cache.rules = await apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,src-address,comment,disabled');
         }
         const markComment = 'Exitflow iface modem mark: ' + table;
-        const rule = cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
-            && (row.table || row['routing-table'] || '') === table);
+        let rule = cache.rules.find(row => row.comment === markComment)
+            || cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
+                && (row.table || row['routing-table'] || '') === table);
         const ruleBody = {
             action: 'lookup', table, 'routing-mark': table, comment: markComment, disabled: 'no'
         };
@@ -11313,7 +11414,8 @@
             cache.rules = await apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,src-address,comment,disabled');
             rule = cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
                 && (row.table || row['routing-table'] || '') === table);
-        } else if (rule.action !== 'lookup' || isTrue(rule.disabled) || rule.comment !== markComment) {
+        } else if (rule.action !== 'lookup' || isTrue(rule.disabled) || rule.comment !== markComment
+            || rule['routing-mark'] !== table || (rule.table || rule['routing-table']) !== table) {
             await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', ruleBody);
         }
         if (rule?.['.id']) {
@@ -11324,7 +11426,7 @@
             cache.nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,routing-mark,to-addresses,disabled,src-address,dst-address,comment');
         }
         const natComment = 'Exitflow modem egress: ' + modem.gateway;
-        const nat = cache.nats.find(row => row.chain === 'srcnat' && row.comment === natComment);
+        const nat = cache.nats.find(row => row.comment === natComment);
         // Shared LAN: masquerade would pick one primary address and the other modems would drop the packet.
         const natBody = {
             chain: 'srcnat', action: 'src-nat', 'routing-mark': table, 'out-interface': modem.iface,
@@ -11333,7 +11435,7 @@
         if (!nat) {
             await apiFetch('/ip/firewall/nat', 'PUT', natBody);
             cache.nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,routing-mark,to-addresses,disabled,src-address,dst-address,comment');
-        } else if (nat['.id'] && (nat.action !== 'src-nat' || nat['routing-mark'] !== table
+        } else if (nat['.id'] && (nat.chain !== 'srcnat' || nat.action !== 'src-nat' || nat['routing-mark'] !== table
             || nat['out-interface'] !== modem.iface || nat['to-addresses'] !== modem.chrAddress || isTrue(nat.disabled))) {
             await apiFetch('/ip/firewall/nat/' + assertId(nat['.id']), 'PATCH', natBody);
         }
@@ -11345,18 +11447,18 @@
     }
 
     // CHR itself and every unmarked packet use main. A dead default there drops them before output mangle.
-    async function ensureRouterDefaultViaModem(modem) {
+    async function ensureRouterDefaultViaModem(modem, { repairOnly = false } = {}) {
         if (!modem?.gateway || !modem.iface || !modem.chrAddress) return;
-        await ensureModemPath(modem);
+        if (!repairOnly) await ensureModemPath(modem);
         const [routes, ifaces] = await Promise.all([
             apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,pref-src,active,disabled,comment,distance'),
-            apiList('/interface?.proplist=name')
+            repairOnly ? [] : apiList('/interface?.proplist=name')
         ]);
         const names = new Set(ifaces.map(row => row.name));
         const wantGateway = modem.gateway + '%' + modem.iface;
         const mains = routes.filter(row => normPrefix(row['dst-address']) === '0.0.0.0/0'
             && (row['routing-table'] || 'main') === 'main' && !isTrue(row.disabled) && row['.id']);
-        for (const route of mains) {
+        for (const route of repairOnly ? [] : mains) {
             if (route.comment === 'Internet via modem') continue;
             const raw = String(route.gateway || '').split(',')[0].trim();
             const parsed = parseRouteGateway(route);
@@ -11382,7 +11484,7 @@
                 await apiFetch('/ip/route', 'PUT', body);
             }
         } else {
-            const same = String(ours.gateway || '') === wantGateway && ipOnly(ours['pref-src'] || '') === modem.chrAddress
+            const same = !isTrue(ours.disabled) && String(ours.gateway || '') === wantGateway && ipOnly(ours['pref-src'] || '') === modem.chrAddress
                 && String(ours.distance || '1') === '1' && isTrue(ours.active);
             if (!same) {
                 try {
@@ -11405,29 +11507,32 @@
     }
 
     // WireGuard sends each interface's underlay from that interface's listen port.
-    async function reconcileIfaceModems(interfaces, { updateDefault = true } = {}) {
-        const fallback = modemByKey(ifaceModems, ifaceModemPolicy.fallback);
-        if (updateDefault && fallback) await ensureRouterDefaultViaModem(fallback);
+    async function reconcileIfaceModems(interfaces, {
+        updateDefault = true, repairModem = null, modems = ifaceModems, policy = ifaceModemPolicy
+    } = {}) {
+        const fallback = modemByKey(modems, policy.fallback);
+        if (!repairModem && updateDefault && fallback) await ensureRouterDefaultViaModem(fallback);
         const uplinks = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name));
         const names = new Set(uplinks.map(iface => iface.name));
-        for (const row of ifaceModemPolicy.mine || []) {
+        for (const row of repairModem ? [] : (policy.mine || [])) {
             const comment = String(row.comment || '');
             if (!comment.startsWith(IFACE_MODEM_PREFIX) || !row['.id']) continue;
             const ifaceName = comment.slice(IFACE_MODEM_PREFIX.length).trim().split(' ')[0];
             if (names.has(ifaceName)) continue;
             await deleteById('/ip/firewall/address-list', row['.id']);
-            ifaceModemPolicy.byIface.delete(ifaceName);
+            policy.byIface.delete(ifaceName);
         }
         const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,protocol,src-port,new-routing-mark,routing-mark,passthrough,comment,disabled');
         const ours = mangles.filter(rule => String(rule.comment || '').startsWith(IFACE_MODEM_RULE));
         const wanted = new Map();
         let portsChanged = false;
         for (const iface of uplinks) {
-            const { modem } = resolvedIfaceModem(iface.name);
-            if (!modem || !iface['.id']) continue;
+            const { modem } = resolvedIfaceModem(iface.name, modems, policy);
+            if (!modem || !iface['.id'] || (repairModem && modemKey(modem) !== modemKey(repairModem))) continue;
             let port = Number(iface['listen-port']);
             const conflict = !port || interfaces.some(other => other !== iface && Number(other['listen-port']) === port);
             if (conflict) {
+                if (repairModem) throw new Error('پورت WireGuard تکراری یا نامعتبر است؛ مسیر اینترفیس قابل بازسازی نیست.');
                 port = Number(availableWireGuardPort(interfaces));
                 await apiFetch(wireguardPath + '/' + assertId(iface['.id']), 'PATCH', { 'listen-port': String(port) });
                 iface['listen-port'] = String(port);
@@ -11439,7 +11544,7 @@
         const cache = {};
         const prepared = new Set();
         for (const item of wanted.values()) {
-            if (prepared.has(item.table)) continue;
+            if (repairModem || prepared.has(item.table)) continue;
             prepared.add(item.table);
             await ensureModemEgress(item.modem, cache);
         }
@@ -11468,7 +11573,7 @@
             else await apiFetch('/ip/firewall/mangle', 'PUT', body);
             portsChanged = true;
         }
-        for (const rule of ours) {
+        for (const rule of repairModem ? [] : ours) {
             const name = String(rule.comment || '').slice(IFACE_MODEM_RULE.length);
             if (!wanted.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
         }
@@ -11479,7 +11584,8 @@
         const placed = await outputRules();
         const anchor = firstForeign(placed);
         if (anchor !== -1) {
-            const later = placed.slice(anchor + 1).filter(managed);
+            const affected = rule => managed(rule) && (!repairModem || wanted.has(rule.comment.slice(IFACE_MODEM_RULE.length)));
+            const later = placed.slice(anchor + 1).filter(affected);
             for (const rule of later) {
                 await apiFetch('/ip/firewall/mangle/move', 'POST', {
                     numbers: assertId(rule['.id']), destination: assertId(placed[anchor]['.id'])
@@ -11488,7 +11594,7 @@
             if (later.length) {
                 const updated = await outputRules();
                 const start = firstForeign(updated);
-                if (start !== -1 && updated.slice(start).some(managed)) {
+                if (start !== -1 && updated.slice(start).some(affected)) {
                     throw new Error('اولویت قوانین مودم خروجی روی روتر تأیید نشد.');
                 }
             }

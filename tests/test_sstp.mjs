@@ -363,6 +363,7 @@ function peerProvisioningFixture() {
         chrIpNumber: value => value.split('.').reduce((result, part) => result * 256 + Number(part), 0),
         isTrue: value => ['yes', 'true', true].includes(value), target,
         assertId: value => value,
+        isNewWireguardInterface: iface => iface.comment?.startsWith('Exitflow WireGuard interface'),
         sstpList: async (session, path) => {
             if (path.startsWith('/interface/wireguard/peers?')) return structuredClone(peers);
             if (path.startsWith('/interface/wireguard?')) return [target];
@@ -396,6 +397,113 @@ test('explicit peer provisioning sends the existing public key and chosen egress
     assert.equal(calls[0].address, '203.0.113.8');
     assert.equal(calls[0].interface, 'eth0');
     assert.equal(ctx.connected, 1);
+});
+
+test('peer provisioning returns to the target interface group', async () => {
+    for (const managed of [false, true]) {
+        const { ctx, tabs, target, run } = peerProvisioningFixture();
+        if (managed) target.comment = 'Exitflow WireGuard interface';
+        await run('connectProvisionedTunnel = async () => {}; createTunnel();');
+        assert.equal(tabs.find(tab => tab['aria-selected'] === 'true').dataset.wireguardTab, managed ? 'new' : 'legacy');
+        assert.equal(run('tunnelDraft'), null);
+    }
+});
+
+test('all WireGuard interface cards can open peer provisioning', async () => {
+    const element = () => ({
+        dataset: {}, children: [], nodes: new Map(),
+        append(...items) { this.children.push(...items); },
+        replaceChildren(...items) { this.children = items; },
+        querySelector(selector) {
+            if (!this.nodes.has(selector)) this.nodes.set(selector, element());
+            return this.nodes.get(selector);
+        },
+        before() {}, setAttribute() {},
+        addEventListener(event, handler) { this[event] = handler; }
+    });
+    const newCards = element();
+    const legacyCards = element();
+    const opened = [];
+    const interfaces = [
+        { name: 'new-wg', comment: 'new' },
+        { name: 'legacy-wg' },
+        { name: 'mv-wg-de-test' },
+        { name: 'disabled-wg', disabled: 'true' }
+    ];
+    const ctx = vm.createContext({
+        document: { createElement: element }, interfaces, mullvadUpstream: '',
+        wireguardNewCards: newCards, wireguardLegacyCards: legacyCards,
+        isTrue: value => value === 'true', isNewWireguardInterface: iface => iface.comment === 'new',
+        relayIcon: element, fillIfaceModemSelect() {}, ifaceModemNote() {},
+        paintUplinkDns() {}, interfaceDnsByName: new Map(), updateInterfaceCardStats() {},
+        runInterfaceAction: action => action(), openTunnelCreate: (protocol, target) => opened.push([protocol, target])
+    });
+    vm.runInContext(html.slice(html.indexOf('    function renderInterfaceCards('),
+        html.indexOf('    function interfacePingRecord(')), ctx);
+    vm.runInContext('renderInterfaceCards(interfaces)', ctx);
+    const cards = [...newCards.children, ...legacyCards.children];
+    assert.equal(cards.length, interfaces.length);
+    for (const iface of interfaces) {
+        const card = cards.find(card => card.dataset.uplinkInterface === iface.name);
+        const add = card.querySelector('footer').children.find(button => button.textContent === 'افزودن peer');
+        assert.ok(add, iface.name);
+        await add.click();
+        assert.deepEqual(opened.at(-1), ['wireguard', iface]);
+    }
+});
+
+test('server registration, refresh and forget work without the manual node board', async () => {
+    const nodes = new Map();
+    const node = key => {
+        if (!nodes.has(key)) nodes.set(key, {
+            value: '', textContent: '',
+            addEventListener(event, handler) { this[event] = handler; },
+            querySelector() { return node(key + ':button'); },
+            replaceChildren(...items) { this.children = items; }, reset() {}
+        });
+        return nodes.get(key);
+    };
+    const calls = [];
+    const pending = [];
+    const servers = [];
+    const info = { host: 'server.example', exits: [] };
+    const ctx = vm.createContext({
+        document: { getElementById: key => {
+            assert.doesNotMatch(key, /^agentNode|^agentTls|^agentLabel|^agentEndpoint/);
+            return node(key);
+        } },
+        Option: class { constructor(label, value) { this.label = label; this.value = value; } },
+        setText: (element, text) => { element.textContent = text; },
+        FormData: class { constructor() { return new Map([['label', 'Server'], ['link', 'exitflow://test']]); } },
+        localDashboard: async (path, data) => {
+            if (!data) return { servers };
+            calls.push(data);
+            if (data.action === 'register') {
+                servers.push({ id: 1, host: info.host, label: data.label });
+                return { id: 1, info };
+            }
+            if (data.action === 'forget') servers.length = 0;
+            return info;
+        }
+    });
+    const run = source => vm.runInContext(source, ctx);
+    run(html.slice(html.indexOf('    const agentServerForm ='), html.indexOf('    const tunnelCreateDialog =')));
+    ctx.runAgent = action => { const result = action(); pending.push(result); return result; };
+    run('runAgent = globalThis.runAgent;');
+    run(html.slice(html.indexOf('    function bindServerAgents('), html.indexOf('    const SSTP_PATH =')));
+    run('bindServerAgents()');
+    node('agentServerForm').submit({ preventDefault() {} });
+    await Promise.all(pending);
+    assert.match(node('agentStatus').textContent, /server\.example/);
+    assert.equal(node('agentRefresh').disabled, false);
+    node('agentRefresh').click();
+    await Promise.all(pending);
+    assert.equal(calls.at(-1).request.action, 'list');
+    node('agentForget').click();
+    await Promise.all(pending);
+    assert.equal(calls.at(-1).action, 'forget');
+    assert.equal(node('agentRefresh').disabled, true);
+    assert.doesNotMatch(html, /id="agentNodePanel"|id="agentNodes"|id="agentNodeDialog"/);
 });
 
 function deletionFixture({ servers = [{ id: 1, host: 'server.example', port: 8443 }], exits = [], failRemove = false } = {}) {

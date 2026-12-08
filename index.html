@@ -14639,7 +14639,7 @@
 
     async function readToolInterface(session) {
         if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
-        const rows = asList(await apiFetch(wireguardPath + '?.proplist=.id,name,mtu,disabled',
+        const rows = asList(await apiFetch(wireguardPath + '?.proplist=.id,name,mtu,disabled,comment',
             'GET', null, 8000, session));
         const iface = rows.find(row => row['.id'] === session.iface['.id'] && row.name === session.iface.name);
         if (!iface) throw new Error('اینترفیس تغییر کرده است. فهرست را دوباره باز کنید.');

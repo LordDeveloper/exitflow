@@ -1,141 +1,141 @@
 # ExitFlow
 
-ExitFlow داشبوردی برای مدیریت MikroTik RouterOS، اتصال‌های Mullvad و خروجی‌های VPN روی سرورهای لینوکس است. برنامهٔ دسکتاپ برای Windows و Debian/Ubuntu منتشر می‌شود. نسخهٔ وب نیز با اجرای سرویس محلی در مرورگر در دسترس است.
+ExitFlow is a dashboard for managing MikroTik RouterOS, Mullvad connections, and VPN exits on Linux servers. Desktop apps are available for Windows and Debian/Ubuntu. The web dashboard can also run locally in a browser.
 
-## دانلود
+## Downloads
 
-فایل‌های هر نسخه در [صفحهٔ انتشارهای GitHub](https://github.com/LordDeveloper/exitflow/releases) قرار می‌گیرند. پیوندهای زیر همیشه فایل آخرین انتشار را دریافت می‌کنند.
+Release files are published on [GitHub Releases](https://github.com/LordDeveloper/exitflow/releases). These links always download the latest release.
 
-| سیستم‌عامل یا کاربرد | فایل | دانلود |
+| Platform or use | Package | Download |
 | --- | --- | --- |
-| Windows 10/11، ۶۴ بیتی | نصب‌کنندهٔ دسکتاپ ExitFlow | [Exitflow-Windows-x64-Setup.exe](https://github.com/LordDeveloper/exitflow/releases/latest/download/Exitflow-Windows-x64-Setup.exe) |
-| Debian/Ubuntu، پردازندهٔ x86-64 | بستهٔ دسکتاپ `.deb` | [exitflow-linux-amd64.deb](https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-linux-amd64.deb) |
-| Debian/Ubuntu، سرور x86-64 یا ARM64 | اسکریپت نصب Agent؛ معماری را خودکار تشخیص می‌دهد | [install-exitflow-agent.sh](https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh) |
-| سرور Debian/Ubuntu، پردازندهٔ x86-64 | Agent مستقل سرور | [exitflow-agent-linux-amd64](https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-agent-linux-amd64) |
-| سرور Debian/Ubuntu، پردازندهٔ ARM64 | Agent مستقل سرور | [exitflow-agent-linux-arm64](https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-agent-linux-arm64) |
-| Linux، پردازندهٔ x86-64 | ابزار خط فرمان `mullvad-ping` | [mullvad-ping-linux-amd64](https://github.com/LordDeveloper/exitflow/releases/latest/download/mullvad-ping-linux-amd64) |
-| Windows، پردازندهٔ x86-64 | ابزار خط فرمان `mullvad-ping` | [mullvad-ping-windows-amd64.exe](https://github.com/LordDeveloper/exitflow/releases/latest/download/mullvad-ping-windows-amd64.exe) |
+| Windows 10/11, 64-bit | ExitFlow desktop installer | [Exitflow-Windows-x64-Setup.exe](https://github.com/LordDeveloper/exitflow/releases/latest/download/Exitflow-Windows-x64-Setup.exe) |
+| Debian/Ubuntu, x86-64 | Desktop `.deb` package | [exitflow-linux-amd64.deb](https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-linux-amd64.deb) |
+| Debian/Ubuntu server, x86-64 or ARM64 | Agent installer script; detects the architecture automatically | [install-exitflow-agent.sh](https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh) |
+| Debian/Ubuntu server, x86-64 | Standalone server agent | [exitflow-agent-linux-amd64](https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-agent-linux-amd64) |
+| Debian/Ubuntu server, ARM64 | Standalone server agent | [exitflow-agent-linux-arm64](https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-agent-linux-arm64) |
+| Linux, x86-64 | `mullvad-ping` command-line tool | [mullvad-ping-linux-amd64](https://github.com/LordDeveloper/exitflow/releases/latest/download/mullvad-ping-linux-amd64) |
+| Windows, x86-64 | `mullvad-ping` command-line tool | [mullvad-ping-windows-amd64.exe](https://github.com/LordDeveloper/exitflow/releases/latest/download/mullvad-ping-windows-amd64.exe) |
 
-برای نصب یک نسخهٔ مشخص، صفحهٔ [انتشارها](https://github.com/LordDeveloper/exitflow/releases) را باز کنید و فایل همان نسخه را دریافت کنید. انتشارهای قدیمی ممکن است همهٔ فایل‌های جدول را نداشته باشند.
+To install a specific version, open [GitHub Releases](https://github.com/LordDeveloper/exitflow/releases) and download the asset from that release. Older releases may not include every file listed above.
 
-## نصب برنامهٔ دسکتاپ
+## Install the Desktop App
 
 ### Windows
 
-فایل `Exitflow-Windows-x64-Setup.exe` را اجرا کنید. نصب‌کننده میان‌بر منوی Start را می‌سازد و برنامه را اجرا می‌کند. اگر Microsoft Edge WebView2 Runtime روی سیستم نصب نباشد، نصب‌کننده آن را دریافت و نصب می‌کند؛ برای این مرحله اتصال اینترنت لازم است.
+Run `Exitflow-Windows-x64-Setup.exe`. The installer creates a Start menu shortcut and launches the app. If Microsoft Edge WebView2 Runtime is not already installed, the installer downloads and installs it. An internet connection is required for this step.
 
-### Debian و Ubuntu
+### Debian and Ubuntu
 
-بستهٔ `.deb` را دریافت و نصب کنید:
+Download the `.deb` package and install it:
 
 ```sh
 sudo apt install ./exitflow-linux-amd64.deb
 ```
 
-برنامه را از فهرست برنامه‌ها یا با فرمان زیر اجرا کنید:
+Launch ExitFlow from the applications menu or run:
 
 ```sh
 exitflow
 ```
 
-بسته برای Debian/Ubuntu روی x86-64 ساخته می‌شود. وابستگی‌های کتابخانه‌ای هنگام نصب با `apt` نصب می‌شوند.
+The desktop package targets x86-64 Debian/Ubuntu. `apt` installs its library dependencies.
 
-## نصب Agent روی سرور
+## Install the Server Agent
 
-Agent را روی Debian 12 یا جدیدتر، یا Ubuntu 22.04 یا جدیدتر با `systemd` نصب کنید. معماری‌های پشتیبانی‌شده x86-64 (`amd64`) و ARM64 هستند. سرور باید دسترسی root، اتصال اینترنت و پشتیبانی کرنل از WireGuard داشته باشد. برای ساخت خروجی SSTP، دسترسی به `/dev/ppp` نیز لازم است.
+Install the agent on Debian 12 or later, or Ubuntu 22.04 or later, with `systemd`. Supported architectures are x86-64 (`amd64`) and ARM64. The server needs root access, an internet connection, and kernel support for WireGuard. SSTP exits also require access to `/dev/ppp`.
 
-نصب آخرین نسخهٔ منتشرشده:
+Install the latest release:
 
 ```sh
 curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- latest
 ```
 
-نصب یا ارتقا به نسخهٔ مشخص، برای نمونه `v1.2.43`:
+Install or upgrade to a specific version, such as `v2.0.0`:
 
 ```sh
-curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- v1.2.43
+curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- v2.0.0
 ```
 
-همین فرمان نسخهٔ نصب‌شده را به نسخهٔ انتخاب‌شده ارتقا می‌دهد و تنظیمات و اطلاعات خروجی‌های موجود را نگه می‌دارد. اسکریپت معماری سرور را تشخیص می‌دهد، فایل را از انتشار همان نسخه دریافت می‌کند و پیش از نصب، checksum آن را بررسی می‌کند. نام باینری نصب‌شده `exitflow` و مسیر آن `/usr/local/sbin/exitflow` است.
+The same command upgrades an existing installation and preserves its settings and exit data. The installer detects the server architecture, downloads the binary from the selected release, and verifies its checksum before installation. The installed binary is named `exitflow` and is located at `/usr/local/sbin/exitflow`.
 
-نصب پیش‌فرض ابزارهای WireGuard، `iproute2` و `iptables` را آماده می‌کند، IPv4 forwarding را فعال می‌کند و ACCEL-PPP را برای SSTP در مسیر `/opt/exitflow-accel-ppp` می‌سازد. ساخت ACCEL-PPP ممکن است زمان‌بر باشد. اگر فقط WireGuard لازم است و نمی‌خواهید SSTP و ACCEL-PPP نصب شوند:
+By default, installation prepares WireGuard tools, `iproute2`, and `iptables`, enables IPv4 forwarding, and builds ACCEL-PPP for SSTP in `/opt/exitflow-accel-ppp`. Building ACCEL-PPP can take some time. To install WireGuard support only and skip SSTP and ACCEL-PPP:
 
 ```sh
 curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- latest --wireguard-only
 ```
 
-برای نسخهٔ مشخص نیز آرگومان `latest` را با تگ انتشار جایگزین کنید؛ برای مثال:
+For a specific release, replace `latest` with its tag:
 
 ```sh
-curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- v1.2.43 --wireguard-only
+curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- v2.0.0 --wireguard-only
 ```
 
-### راه‌اندازی و اتصال سرور
+### Set Up and Connect the Server
 
-پس از نصب، منوی مدیریت Agent را با فرمان زیر باز کنید:
+After installation, open the agent management menu:
 
 ```sh
 sudo exitflow
 ```
 
-در پایان نصب، لینک خصوصی ثبت سرور نمایش داده می‌شود. آن را در برنامهٔ ExitFlow از مسیر **مدیریت سرورها → افزودن سرور** وارد کنید. لینک شامل مشخصات اتصال و اثرانگشت گواهی HTTPS است؛ آن را محرمانه نگه دارید. اگر پنل مدیریت از بیرون سرور در دسترس نیست، پورت TCP انتخاب‌شده را در firewall یا پنل ارائه‌دهندهٔ VPS باز کنید.
+At the end of installation, the agent prints a private server enrollment link. In ExitFlow, open **Server Management → Add Server** and paste the link. It contains the connection details and HTTPS certificate fingerprint, so keep it private. Allow the selected TCP management port in your provider firewall or VPS control panel if the agent cannot be reached from outside the server.
 
-Agent آدرس‌های IPv4 پیکربندی‌شده روی سرور را شناسایی می‌کند و برای هر آدرس یک خروجی WireGuard و یک خروجی SSTP می‌تواند بسازد. اختصاص آدرس‌های اضافی به سرور و تنظیم شبکهٔ ارائه‌دهنده بر عهدهٔ مدیر سرور است. پورت و پروتکل VPN انتخابی نیز باید در firewall ارائه‌دهنده مجاز باشد.
+The agent discovers IPv4 addresses configured on the server and can provide one WireGuard exit and one SSTP exit per address. Assigning additional addresses to the server and configuring provider networking are the server administrator's responsibility. Allow the selected VPN protocol and port in the provider firewall.
 
-برای اعمال تغییرات فایل تنظیمات، آن را با دسترسی root ویرایش کنید:
+To change the agent settings, edit the configuration as root and restart the management service:
 
 ```sh
 sudoedit /etc/exitflow/.env
 sudo exitflow restart
 ```
 
-فرمان `restart` سرویس مدیریت HTTPS را با تنظیمات جدید راه‌اندازی می‌کند و لینک ثبت جدید را نمایش می‌دهد. اطلاعات و تنظیمات Agent در `/etc/exitflow` نگهداری می‌شوند.
+The `restart` command applies the settings and prints an updated enrollment link. Agent settings and data are stored in `/etc/exitflow`.
 
-### به‌روزرسانی Agent
+### Update the Agent
 
-برای به‌روزرسانی خودکار به آخرین نسخه، منوی Agent را باز کنید و گزینهٔ **7 · Update** را بزنید:
+To update to the latest release, open the agent menu and select **7 · Update**:
 
 ```sh
 sudo exitflow
 ```
 
-این گزینه آخرین نسخهٔ سازگار با معماری سرور را از GitHub دریافت و checksum آن را بررسی می‌کند. سپس فقط سرویس مدیریت Agent را راه‌اندازی مجدد می‌کند؛ سرویس‌های خروجی WireGuard و SSTP متوقف نمی‌شوند.
+The agent downloads the latest release for the server architecture and verifies its checksum. It restarts only the management service; WireGuard and SSTP exit services keep running.
 
-برای نصب نسخهٔ مشخص یا بازگشت به نسخه‌ای معین، از فرمان نصب نسخهٔ مشخص در بخش قبل استفاده کنید؛ برای مثال:
+To install or roll back to a specific release, run the installer command above with the desired tag, for example:
 
 ```sh
-curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- v1.2.43
+curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- v2.0.0
 ```
 
-اگر Agent از نسخه‌ای قدیمی‌تر از منوی Update نصب شده، یک بار اسکریپت نصب را اجرا کنید تا باینری و سرویس‌ها به ساختار فعلی منتقل شوند.
+If the agent was installed from a release that predates the Update menu, run the installer once to migrate the binary and services to the current layout.
 
-راهنمای کامل Agent، مدیریت خروجی‌ها و عیب‌یابی در [docs/SERVER_AGENT.md](docs/SERVER_AGENT.md) قرار دارد.
+See [docs/SERVER_AGENT.md](docs/SERVER_AGENT.md) for the full agent installation, exit management, and troubleshooting guide.
 
-## به‌روزرسانی برنامهٔ دسکتاپ
+## Update the Desktop App
 
-در نسخهٔ دسکتاپ، از **منوی کاربر → به‌روزرسانی** برای بررسی نسخهٔ جدید استفاده کنید. اگر نسخه با برنامهٔ نصب‌شده سازگار باشد، فایل‌های تغییرکردهٔ داشبورد دریافت و برنامه بارگذاری مجدد می‌شود. تغییراتی که به اجزای دسکتاپ نیاز دارند با نصب‌کنندهٔ کامل منتشر می‌شوند؛ ExitFlow را ببندید و نصب‌کنندهٔ نسخهٔ جدید را اجرا کنید. داده‌های برنامه جدا از فایل‌های اجرایی ذخیره می‌شوند.
+In the desktop app, select **User menu → Update** to check for a newer release. Compatible releases download changed dashboard files and reload the app. Releases that change the desktop components require the full installer; close ExitFlow and run the new installer. App data is stored separately from the installed executable.
 
-برای انتقال تنظیمات از داشبورد مرورگر به برنامهٔ دسکتاپ، از داشبورد قبلی پشتیبان بگیرید و آن را در نسخهٔ دسکتاپ بازیابی کنید. پس از بازیابی، گذرواژهٔ روتر را دوباره وارد کنید.
+To migrate settings from the browser dashboard to the desktop app, export a backup from the old dashboard and restore it in the desktop app. Re-enter your router password after restoring the backup.
 
-## قابلیت‌ها
+## Features
 
-- مدیریت RouterOS و دستگاه‌های متصل، اتصال‌های Mullvad و مسیرهای خروجی
-- پیکربندی اتصال‌های SSTP روی RouterOS 7 و اختصاص خروجی به دستگاه‌ها
-- ساخت خروجی‌های مستقل WireGuard و SSTP روی سرور لینوکس از طریق Agent
-- مدیریت Agent از داشبورد ExitFlow یا منوی خط فرمان روی سرور
-- اجرای داشبورد به‌صورت برنامهٔ دسکتاپ یا سرویس محلی در مرورگر
+- Manage RouterOS, connected devices, Mullvad connections, and exit routes
+- Configure outbound SSTP connections on RouterOS 7 and assign exits to devices
+- Create independent WireGuard and SSTP exits on Linux servers through the agent
+- Manage the agent from the ExitFlow dashboard or its server command-line menu
+- Run the dashboard as a desktop app or as a local browser service
 
-برای معماری SSTP و راه‌اندازی سمت سرور به [راهنمای معماری](docs/SSTP_ARCHITECTURE.md) و [راهنمای راه‌اندازی سرور](docs/SSTP_SERVER_SETUP.md) مراجعه کنید.
+See the [SSTP architecture](docs/SSTP_ARCHITECTURE.md) and [server setup guide](docs/SSTP_SERVER_SETUP.md) for SSTP design and server configuration details.
 
-## اجرای داشبورد از کد منبع
+## Run the Dashboard from Source
 
-برای اجرای نسخهٔ وب از مخزن:
+Run the web dashboard from the repository with:
 
 ```sh
 python server.py
 ```
 
-برای اجرای برنامهٔ دسکتاپ از کد منبع روی Linux، وابستگی‌های `requirements-desktop.txt` را در محیط مجازی Python نصب کنید و اجرا کنید:
+To run the desktop app from source on Linux, install `requirements-desktop.txt` in a Python virtual environment:
 
 ```sh
 python -m venv .venv
@@ -144,6 +144,6 @@ python -m pip install -r requirements-desktop.txt
 python desktop.py
 ```
 
-## مجوز و انتشارها
+## Releases and Source
 
-فایل‌های اجرایی و بسته‌ها در [GitHub Releases](https://github.com/LordDeveloper/exitflow/releases) منتشر می‌شوند. مخزن و کد منبع در [GitHub](https://github.com/LordDeveloper/exitflow) در دسترس‌اند.
+Installers and binaries are published on [GitHub Releases](https://github.com/LordDeveloper/exitflow/releases). The repository and source code are available on [GitHub](https://github.com/LordDeveloper/exitflow).

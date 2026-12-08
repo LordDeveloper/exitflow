@@ -250,16 +250,44 @@ test('SSTP editor generates an unused name and path, but preserves saved setting
     }
 });
 
-test('new WireGuard creation opens server provisioning while the existing editor stays available', async () => {
-    const opened = [];
+test('new WireGuard creation opens an empty manual interface without server provisioning', async () => {
+    const fields = new Map(['name', 'mtu'].map(name => [name, {}]));
+    let opened = false;
+    let peers;
     const ctx = vm.createContext({
-        openTunnelCreate: async protocol => opened.push(protocol)
+        monitoring: true, readUplinks: async () => [[{ name: 'wireguard-1' }]],
+        interfaceEditTarget: {}, configureInterfaceEditor: creating => assert.equal(creating, true),
+        interfaceEditMode: {}, interfaceEditForm: { elements: { namedItem: name => fields.get(name) } },
+        interfacePeerEditors: { replaceChildren: (...items) => { peers = items; } },
+        paintInterfaceEditMode() {}, interfaceEditor: { showModal() { opened = true; } }
     });
     vm.runInContext(html.slice(html.indexOf('    async function openNewWireguardInterface('),
         html.indexOf('    async function openInterfaceEditor(')), ctx);
     await vm.runInContext('openNewWireguardInterface()', ctx);
-    assert.deepEqual(opened, ['wireguard']);
+    assert.equal(opened, true);
+    assert.equal(ctx.interfaceEditTarget, null);
+    assert.equal(ctx.interfaceEditMode.value, 'manual');
+    assert.equal(fields.get('name').value, 'wireguard-2');
+    assert.deepEqual(peers, []);
     assert.ok(html.includes("openTunnelCreate('sstp')"));
+});
+
+test('empty interface configuration creates no peer, address, or server request', async () => {
+    const calls = [];
+    const ctx = vm.createContext({
+        wireguardPath: '/interface/wireguard', wireguardPeersPath: '/interface/wireguard/peers',
+        uplinkRoutePath: '/ip/route', uplinkRoutesQuery: '', upstreamInterfaceTag: 'Exitflow',
+        apiList: async () => [], getMullvadUpstream: () => '', availableWireGuardPort: () => '51820',
+        apiFetch: async (...args) => calls.push(args)
+    });
+    vm.runInContext(html.slice(html.indexOf('    async function applyExitConfig('),
+        html.indexOf('    const panelConfirmDialog =')), ctx);
+    await vm.runInContext("applyExitConfig({settings: {mtu: '1420'}, addresses: [], peers: []}, 'wireguard-1', null, true)", ctx);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], '/interface/wireguard');
+    assert.equal(calls[0][1], 'PUT');
+    assert.equal(calls[0][2].name, 'wireguard-1');
+    assert.equal(calls[0][2]['private-key'], undefined);
 });
 
 test('SSTP client creation rolls back on a policy failure and reuses its identity on retry', async () => {
@@ -297,7 +325,7 @@ function provisioningFixture() {
         crypto: webcrypto, atob, Uint8Array,
         setText: (element, text) => { element.textContent = text; },
         FormData: class { constructor() { return new Map(Object.entries({ server: '1', address: '0',
-            name: '', endpoint: '', port: '', mtu: '', dns: '', client_address: '', listen_port: '' })); } },
+            name: '', endpoint: '', port: '', mtu: '', dns: '', client_address: '', listen_port: '', allowed_address: '0.0.0.0/0' })); } },
         interfaceToolConnected: () => true, validateInterfaceName: name => name,
         sstpList: async () => [], agentCall: async request => {
             calls.push(request);
@@ -305,10 +333,268 @@ function provisioningFixture() {
         }, showWireguardGroup() {}, showTab() {}, loadInterfacePanel: async () => {}, refreshSstp: async () => {},
         showRelayToast() {}
     });
+    vm.runInContext(html.slice(html.indexOf('    function provisionedServerExit('),
+        html.indexOf('    function peerServerExit(')), ctx);
     vm.runInContext(html.slice(html.indexOf('    const tunnelCreateDialog ='),
         html.indexOf('    function bindServerAgents(')), ctx);
     return { ctx, node, tabs, calls, run: source => vm.runInContext(source, ctx) };
 }
+
+function peerProvisioningFixture() {
+    const fixture = provisioningFixture();
+    const { ctx, run } = fixture;
+    const BaseFormData = ctx.FormData;
+    ctx.FormData = class extends BaseFormData {
+        constructor() {
+            const values = super();
+            for (const key of ['dns', 'mtu', 'listen_port']) values.delete(key);
+            return values;
+        }
+    };
+    const publicKey = 'B'.repeat(43) + '=';
+    const target = { '.id': '*A', name: 'wireguard-1', 'public-key': publicKey };
+    const peers = [];
+    const addresses = [];
+    const nats = [];
+    const writes = [];
+    Object.assign(ctx, {
+        wireguardPath: '/interface/wireguard', wireguardPeersPath: '/interface/wireguard/peers',
+        isIpv4: value => /^\d{1,3}(\.\d{1,3}){3}$/.test(value) && value.split('.').every(item => +item <= 255),
+        chrIpNumber: value => value.split('.').reduce((result, part) => result * 256 + Number(part), 0),
+        isTrue: value => ['yes', 'true', true].includes(value), target,
+        assertId: value => value,
+        sstpList: async (session, path) => {
+            if (path.startsWith('/interface/wireguard/peers?')) return structuredClone(peers);
+            if (path.startsWith('/interface/wireguard?')) return [target];
+            if (path.startsWith('/ip/address?')) return structuredClone(addresses);
+            if (path.startsWith('/ip/firewall/nat?')) return structuredClone(nats);
+            return [{ name: target.name }];
+        },
+        sstpApi: async (session, path, method, data) => {
+            writes.push([path, method, data]);
+            if (method === 'PUT') {
+                const row = { '.id': '*' + writes.length, ...data };
+                if (path === '/ip/address') addresses.push(row);
+                if (path === '/ip/firewall/nat') nats.push(row);
+                if (path === '/interface/wireguard/peers') peers.push(row);
+            }
+        }
+    });
+    vm.runInContext(html.slice(html.indexOf('    function parseWireGuardAddress('),
+        html.indexOf('    function validateInterfaceName(')), ctx);
+    run(`tunnelDraft = { protocol: 'wireguard', session: {}, connection: { id: 1 }, target,
+        inventory: { create_options: ['client_public_key'] },
+        addresses: [{ address: '203.0.113.8', interface: 'eth0' }] };`);
+    return { ...fixture, target, peers, addresses, nats, writes };
+}
+
+test('explicit peer provisioning sends the existing public key and chosen egress IP', async () => {
+    const { ctx, calls, run } = peerProvisioningFixture();
+    ctx.connected = 0;
+    await run('connectProvisionedTunnel = async () => { connected++; }; createTunnel();');
+    assert.equal(calls[0].client_public_key, 'B'.repeat(43) + '=');
+    assert.equal(calls[0].address, '203.0.113.8');
+    assert.equal(calls[0].interface, 'eth0');
+    assert.equal(ctx.connected, 1);
+});
+
+function deletionFixture({ servers = [{ id: 1, host: 'server.example', port: 8443 }], exits = [], failRemove = false } = {}) {
+    const calls = [];
+    const ctx = vm.createContext({
+        localDashboard: async () => ({ servers }),
+        agentCall: async (request, server) => {
+            calls.push({ request, server });
+            if (request.action === 'list') return { exits: structuredClone(exits) };
+            if (failRemove) throw new Error('server deletion failed');
+            exits.splice(exits.findIndex(node => node.id === request.id), 1);
+            return { removed: request.id };
+        }
+    });
+    vm.runInContext(html.slice(html.indexOf('    function provisionedServerExit('),
+        html.indexOf('    function agentPeerSlots(')), ctx);
+    return { ctx, calls, run: source => vm.runInContext(source, ctx) };
+}
+
+test('server links survive registration ID changes and remove only associated exits', async () => {
+    const { ctx, calls, run } = deletionFixture({ exits: [
+        { id: 'ef12345678', protocol: 'sstp' }, { id: 'ef87654321', protocol: 'sstp' }
+    ] });
+    ctx.connection = { serverId: 99, host: 'server.example', port: 8443, id: 'ef12345678' };
+    await run(`serverExitsForRemoval({protocol: 'sstp', name: 'sstp-1', serverExit: connection}).then(removeServerExits)`);
+    assert.deepEqual(calls.filter(call => call.request.action === 'remove').map(call => call.request.id), ['ef12345678']);
+    const count = calls.length;
+    await run(`serverExitsForRemoval({protocol: 'sstp', name: 'sstp-1', serverExit: connection}).then(removeServerExits)`);
+    assert.equal(calls.length, count + 1);
+});
+
+test('all WireGuard peer links are deleted once and unrelated exits remain', async () => {
+    const { ctx, calls, run } = deletionFixture({ exits: [
+        { id: 'ef12345678', protocol: 'wireguard' }, { id: 'ef87654321', protocol: 'wireguard' },
+        { id: 'ef11111111', protocol: 'wireguard' }
+    ] });
+    ctx.peers = ['ef12345678', 'ef87654321', 'ef12345678'].map(id => ({
+        comment: 'ExitFlow peer ' + id + ' SNAT 203.0.113.8 ' + JSON.stringify({ serverExit: {
+            serverId: 1, host: 'server.example', port: 8443, id
+        } })
+    }));
+    await run("serverExitsForRemoval({protocol: 'wireguard', name: 'wireguard-1', peers}).then(removeServerExits)");
+    assert.deepEqual(calls.filter(call => call.request.action === 'remove').map(call => call.request.id), ['ef12345678', 'ef87654321']);
+});
+
+test('missing server registration and a failed remote deletion are reported instead of silently removing the router link', async () => {
+    for (const missing of [true, false]) {
+        const { ctx, calls, run } = deletionFixture({ servers: missing ? [] : undefined,
+            exits: [{ id: 'ef12345678', protocol: 'sstp' }], failRemove: true });
+        ctx.link = { serverId: 1, id: 'ef12345678' };
+        await assert.rejects(run("serverExitsForRemoval({protocol: 'sstp', serverExit: link}).then(removeServerExits)"));
+        assert.equal(calls.filter(call => call.request.action === 'remove').length, missing ? 0 : 1);
+    }
+});
+
+test('older connections are matched by endpoint, port and owned name before server removal', async () => {
+    const { calls, run } = deletionFixture({ exits: [
+        { id: 'ef12345678', label: 'sstp-1', endpoint: '203.0.113.8', port: 443, protocol: 'sstp' },
+        { id: 'ef87654321', label: 'other', endpoint: '203.0.113.8', port: 443, protocol: 'sstp' }
+    ] });
+    await run("serverExitsForRemoval({protocol: 'sstp', name: 'sstp-1', endpoint: '203.0.113.8', port: '443'}).then(removeServerExits)");
+    assert.deepEqual(calls.filter(call => call.request.action === 'remove').map(call => call.request.id), ['ef12345678']);
+});
+
+test('an unrelated offline server does not block removing an older connection', async () => {
+    const { ctx, run } = deletionFixture({ servers: [
+        { id: 1, host: 'unrelated.example', port: 8443 }, { id: 2, host: '203.0.113.8', port: 8443 }
+    ] });
+    ctx.agentCall = async (request, server) => {
+        if (server.id === 1) throw new Error('unrelated offline');
+        return { exits: [{ id: 'ef12345678', label: 'sstp-1', endpoint: '203.0.113.8', port: 443, protocol: 'sstp' }] };
+    };
+    const plan = await run("serverExitsForRemoval({protocol: 'sstp', name: 'sstp-1', endpoint: '203.0.113.8', port: 443})");
+    assert.equal(plan.length, 1);
+    assert.equal(plan[0].server.id, 2);
+    ctx.agentCall = async () => { throw new Error('offline'); };
+    await assert.rejects(run("serverExitsForRemoval({protocol: 'sstp', name: 'sstp-1', endpoint: '203.0.113.8', port: 443})"));
+});
+
+test('SSTP deletion removes the linked server exit before deleting the router interface', async () => {
+    for (const fail of [false, true]) {
+        const { ctx, get, calls, run } = fixture({ interfaces: [config()] });
+        const remoteCalls = [];
+        Object.assign(ctx, { window: { confirm: () => true },
+            serverExitsForRemoval: async request => {
+                assert.equal(request.serverExit.id, 'ef12345678');
+                return [{ id: 'ef12345678', server: { id: 1 } }];
+            },
+            removeServerExits: async plan => {
+                remoteCalls.push(plan[0].id);
+                assert.equal(get(path).length, 1);
+                assert.equal(get(path)[0].disabled, 'yes');
+                if (fail) throw new Error('remote unavailable');
+            }
+        });
+        ctx.saved = { ...config(), row: get(path)[0], serverExit: { serverId: 1, id: 'ef12345678' } };
+        if (fail) await assert.rejects(run('deleteSstp(sstpSession(), saved)'), /remote unavailable/);
+        else await run('deleteSstp(sstpSession(), saved)');
+        assert.deepEqual(remoteCalls, ['ef12345678']);
+        assert.equal(get(path).length, fail ? 1 : 0);
+        assert.equal(calls.some(([method, url]) => method === 'DELETE' && url.startsWith(path + '/')), !fail);
+    }
+});
+
+test('editing SSTP preserves its server association', () => {
+    const { ctx, run } = fixture();
+    ctx.previous = { ...config(), serverExit: { serverId: 1, id: 'ef12345678' } };
+    ctx.data = new Map(Object.entries({ name: 'sstp-a', user: 'user', endpoint: '203.0.113.8',
+        gateway: '192.168.1.1', uplink: 'ether1', dns: '1.1.1.1', auth: 'mschap2',
+        port: '443', mtu: '1460', mru: '1460', keepalive: '60' }));
+    const saved = run("parseSstpForm(data, previous, {uplinks: [{name: 'ether1'}], cas: []})");
+    assert.equal(saved.config.serverExit.id, 'ef12345678');
+    assert.equal(JSON.parse(saved.fields.comment.slice('Exitflow SSTP '.length)).serverExit.id, 'ef12345678');
+});
+
+test('saving an imported SSTP connection keeps the server link after choosing a custom name', async () => {
+    const { ctx, run } = fixture();
+    ctx.FormData = class { constructor() { return new Map(Object.entries({
+        name: 'custom-sstp', user: 'user', password: 'password', endpoint: '203.0.113.8',
+        gateway: '192.168.1.1', uplink: 'ether1', dns: '1.1.1.1', auth: 'mschap2', verify: true,
+        port: '443', mtu: '1460', mru: '1460', keepalive: '60'
+    })); } };
+    ctx.sstpCapabilities = async () => ({ uplinks: [{ name: 'ether1' }], cas: [] });
+    ctx.createSstpRouter = async (session, config, fields) => { ctx.savedFields = fields; };
+    ctx.refreshSstp = async () => {};
+    ctx.sstpStatus = () => {};
+    Object.assign(run('sstpForm'), { elements: { namedItem: () => ({ value: '' }) } });
+    run('sstpEditor').close = () => {};
+    await run("sstpEditorServerExit = {serverId: 1, id: 'ef12345678'}; saveSstp()");
+    const saved = JSON.parse(ctx.savedFields.comment.slice('Exitflow SSTP '.length));
+    assert.equal(saved.serverExit.id, 'ef12345678');
+    assert.equal(ctx.savedFields.name, 'custom-sstp');
+});
+
+test('WireGuard deletion removes server exits first and retains the interface when the server fails', async () => {
+    for (const { fail, legacy } of [
+        { fail: false, legacy: false }, { fail: true, legacy: false },
+        { fail: false, legacy: true }, { fail: true, legacy: true }
+    ]) {
+        const removed = [];
+        const target = { '.id': '*A', name: 'wireguard-1', comment: legacy ? 'Exitflow WireGuard uplink' : 'Exitflow WireGuard interface' };
+        const peer = { '.id': '*B', interface: target.name, comment: 'ExitFlow peer ef12345678 SNAT 203.0.113.8' };
+        const ctx = vm.createContext({ target, monitoring: true, busy: false,
+            wireguardPath: '/interface/wireguard', wireguardPeersPath: '/interface/wireguard/peers',
+            newWireguardInterfaceTag: 'Exitflow WireGuard interface', uplinkRoutePath: '/ip/route', uplinkStatus: {},
+            readUplinks: async () => [[target], []],
+            apiList: async path => path.startsWith('/interface/wireguard/peers') ? [peer] : [],
+            readInterfaceAddresses: async () => [],
+            isNewWireguardInterface: () => !legacy, getMullvadUpstream: () => '',
+            confirmPanel: async () => true, setBusy: () => {},
+            serverExitsForRemoval: async request => {
+                assert.equal(request.peers[0].comment, peer.comment);
+                return [{ id: 'ef12345678' }];
+            },
+            removeServerExits: async () => { removed.push('server'); if (fail) throw new Error('server unavailable'); },
+            deleteById: async (path, id) => { removed.push(path + '/' + id); },
+            deleteIfaceModemRule: async () => {}, writeIfaceModemEntry: async () => {},
+            forgetPeerPing() {}, forgetInterfacePing() {},
+            interfacePublicIps: new Map(), peerTrafficTests: new Map(), removeConsoleDns: async () => {},
+            refreshAll: async () => {}, setPollStatus() {}
+        });
+        vm.runInContext(html.slice(html.indexOf('    async function removeUplink('),
+            html.indexOf('    function interfaceToolSession(')), ctx);
+        if (fail) await assert.rejects(vm.runInContext('removeUplink(target)', ctx), /server unavailable/);
+        else await vm.runInContext('removeUplink(target)', ctx);
+        assert.equal(removed[0], 'server');
+        assert.equal(removed.includes('/interface/wireguard/*A'), !fail);
+        if (!fail) assert.ok(removed.indexOf('/interface/wireguard/peers/*B') < removed.indexOf('/interface/wireguard/*A'));
+    }
+});
+
+test('overlapping peer destinations fail before creating a Linux exit', async () => {
+    const { peers, calls, node, run } = peerProvisioningFixture();
+    peers.push({ '.id': '*P', interface: 'wireguard-1', 'allowed-address': '192.0.2.0/24' });
+    await run('createTunnel()');
+    assert.equal(calls.length, 0);
+    assert.match(node('tunnelCreateStatus').textContent, /هم‌پوشانی/);
+});
+
+test('adding multiple peers preserves interface keys, addresses and peers and retries without duplicates', async () => {
+    const { ctx, peers, addresses, nats, writes, run } = peerProvisioningFixture();
+    addresses.push({ interface: 'wireguard-1', address: '192.168.44.1/24' });
+    const serverKey = 'C'.repeat(43) + '=';
+    const profile = (address, key) => `[Interface]\nAddress = ${address}/32\n[Peer]\nPublicKey = ${key}\nEndpoint = 203.0.113.8:51820\nAllowedIPs = 0.0.0.0/0\n`;
+    for (const [index, allowed] of ['192.0.2.0/24', '198.51.100.0/24'].entries()) {
+        ctx.profile = { config: profile('10.245.0.' + (index * 4 + 2), index ? 'D'.repeat(43) + '=' : serverKey) };
+        ctx.nodeId = 'ef0000000' + index;
+        ctx.allowed = allowed;
+        await run('tunnelDraft.node = {id: nodeId}; tunnelDraft.values = {allowed_address: allowed}; connectProvisionedPeer(tunnelDraft, profile)');
+        await run('connectProvisionedPeer(tunnelDraft, profile)');
+    }
+    assert.equal(peers.length, 2);
+    assert.equal(addresses.length, 3);
+    assert.equal(nats.length, 2);
+    assert.deepEqual(nats.map(row => row['to-addresses']), ['10.245.0.2', '10.245.0.6']);
+    assert.deepEqual(peers.map(row => row['allowed-address']), ['192.0.2.0/24', '198.51.100.0/24']);
+    assert.ok(writes.every(([path]) => !/^\/interface\/wireguard(?:\/\*|$)/.test(path)));
+    assert.equal(writes.filter(([, method]) => method === 'DELETE').length, 0);
+});
 
 test('WireGuard subtabs show one content panel and maintain keyboard focus', () => {
     const { tabs, node, run } = provisioningFixture();

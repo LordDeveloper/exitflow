@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+import base64
+import binascii
 import hashlib
 from contextlib import contextmanager
 import fcntl
@@ -209,12 +211,27 @@ def blank(value):
 
 
 def provisioning_fields(data, proto):
+    client_public_key = data.get("client_public_key")
+    if client_public_key is not None and client_public_key != "":
+        if proto != "wireguard":
+            raise AgentError("client_public_key is only supported for WireGuard.")
+        try:
+            if not isinstance(client_public_key, str):
+                raise ValueError
+            decoded = base64.b64decode(client_public_key, validate=True)
+            if (len(decoded) != 32 or not any(decoded)
+                    or base64.b64encode(decoded).decode("ascii") != client_public_key):
+                raise ValueError
+        except (ValueError, binascii.Error):
+            raise AgentError("client_public_key must be canonical base64 encoding of a nonzero 32-byte WireGuard public key.") from None
     mtu = data.get("mtu")
     if blank(mtu):
         mtu = 1420 if proto == "wireguard" else 1460
     if not re.fullmatch(r"[0-9]{3,4}", str(mtu)) or not 576 <= int(mtu) <= (9000 if proto == "wireguard" else 1500):
         raise AgentError("Invalid MTU (WireGuard: 576-9000; SSTP: 576-1500).")
     fields = {"mtu": int(mtu)}
+    if client_public_key is not None and client_public_key != "":
+        fields["client_public_key"] = client_public_key
     client_address = data.get("client_address")
     if not blank(client_address):
         try:
@@ -309,7 +326,8 @@ def create_node(data):
     previous = next((item for item in current if request_id and item.get("request_id") == request_id), None)
     if previous:
         if any(previous[key] != value for key, value in (("label", label), ("protocol", proto),
-                ("address", address), ("interface", egress), ("endpoint", endpoint))):
+                ("address", address), ("interface", egress), ("endpoint", endpoint))) or (
+                previous.get("client_public_key") != fields.get("client_public_key")):
             raise ExitConflict("This provisioning request ID belongs to another exit.")
         return public(previous)
     if {"interface": egress, "address": address} not in inventory():
@@ -363,11 +381,12 @@ def create_node(data):
 def configure_wireguard(node):
     directory = node_dir(node)
     server_key = command("wg", "genkey").stdout.strip()
-    client_key = command("wg", "genkey").stdout.strip()
+    client_key = "" if node.get("client_public_key") else command("wg", "genkey").stdout.strip()
     server_public = command("wg", "pubkey", data=server_key + "\n").stdout.strip()
-    client_public = command("wg", "pubkey", data=client_key + "\n").stdout.strip()
+    client_public = node.get("client_public_key") or command("wg", "pubkey", data=client_key + "\n").stdout.strip()
     shared = command("wg", "genpsk").stdout.strip()
     client_listen = f"ListenPort = {node['listen_port']}\n" if node.get("listen_port") else ""
+    client_private = f"PrivateKey = {client_key}\n" if client_key else ""
     write(directory / (node["id"] + ".conf"), f"""[Interface]
 Address = {node['local']}/30
 ListenPort = {node['port']}
@@ -381,8 +400,7 @@ PresharedKey = {shared}
 AllowedIPs = {node['remote']}/32
 """)
     write(directory / "client.conf", f"""[Interface]
-PrivateKey = {client_key}
-Address = {node.get('client_address', node['remote'] + '/32')}
+{client_private}Address = {node.get('client_address', node['remote'] + '/32')}
 DNS = {node.get('dns', '1.1.1.1')}
 MTU = {node.get('mtu', 1420)}
 {client_listen}
@@ -612,6 +630,8 @@ def down(node):
 def public(node):
     out = {**node, "active": service(node, "is-active", check=False).returncode == 0,
            "enabled": service(node, "is-enabled", check=False).returncode == 0}
+    if node.get("client_public_key"):
+        out["client_private_key_required"] = True
     return out
 
 
@@ -629,7 +649,7 @@ def list_interfaces():
              for proto in ("wireguard", "sstp") for address, uplinks in by_address.items()]
     return {"interfaces": addresses, "exits": exits, "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["port", "dns", "mtu", "client_address", "listen_port", "username", "password", "request_id"]}
+            "create_options": ["port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
 
 
 def update_node(node, settings):
@@ -711,6 +731,8 @@ def operate(payload):
         path = node_dir(node) / ("client.conf" if node["protocol"] == "wireguard" else "client.json")
         ca = node_dir(node) / "ca.pem"
         return {"protocol": node["protocol"], "config": path.read_text(), "id": node["id"],
+                **({"client_public_key": node["client_public_key"], "client_private_key_required": True}
+                   if node.get("client_public_key") else {}),
                 **({"ca": ca.read_text()} if ca.is_file() else {})}
     if action == "start":
         service(node, "enable", "--now")

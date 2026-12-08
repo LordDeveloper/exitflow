@@ -1652,7 +1652,8 @@
                 <label class="tunnel-wide">سرور ExitFlow <select name="server" required></select><small>سرورها را از بخش «سرورهای ExitFlow» و با لینک اتصال ثبت کنید.</small></label>
                 <label class="tunnel-wide">آدرس خروجی سرور <select name="address" required></select><small id="tunnelSlotHint">هر آدرس سرور برای هر پروتکل یک خروجی دارد.</small></label>
                 <label class="tunnel-wide" id="tunnelEndpointField" hidden>IPv4 عمومی سرور <input name="endpoint" dir="ltr" placeholder="203.0.113.10"><small>برای سرور پشت NAT، آدرس عمومی متناظر با خروجی انتخاب‌شده را وارد کنید.</small></label>
-                <label class="tunnel-wide">نام اینترفیس (اختیاری) <input name="name" dir="ltr" pattern="[A-Za-z0-9._\-]{1,30}" maxlength="30" placeholder="خودکار" autocomplete="off"><small>نام یکتا برای این اتصال روی روتر.</small></label>
+                <label class="tunnel-wide" id="tunnelNameField">نام اینترفیس (اختیاری) <input name="name" dir="ltr" pattern="[A-Za-z0-9._\-]{1,30}" maxlength="30" placeholder="خودکار" autocomplete="off"><small>نام یکتا برای این اتصال روی روتر.</small></label>
+                <label class="tunnel-wide" id="tunnelPeerAllowedField" hidden>مقصدهای این peer (Allowed IPs)<input name="allowed_address" dir="ltr" value="0.0.0.0/0"><small>شبکه‌های IPv4 با ویرگول جدا شوند. مقصدهای peerهای یک اینترفیس نباید هم‌پوشانی داشته باشند؛ برای افزودن چند peer، مقصدهای هرکدام را جدا مشخص کنید.</small></label>
             </div>
             <div id="tunnelRouterPath" class="tunnel-router-path" hidden>
                 <div class="tunnel-fields">
@@ -2287,6 +2288,75 @@
         return localDashboard('server-agent', { action: 'request', id: connection.id, request });
     }
 
+    function provisionedServerExit(draft) {
+        return { serverId: draft.connection.id, host: draft.connection.host, port: draft.connection.port, id: draft.node.id };
+    }
+
+    function peerServerExit(peer) {
+        const comment = String(peer.comment || '');
+        const marker = comment.indexOf(' {');
+        if (!comment.startsWith('ExitFlow peer ') || marker < 0) return null;
+        try { return JSON.parse(comment.slice(marker + 1)).serverExit || null; }
+        catch { throw new Error('اطلاعات سرور peer نامعتبر است؛ اینترفیس حفظ شد.'); }
+    }
+
+    async function serverExitsForRemoval({ protocol, name, serverExit = null, peers = [], endpoint, port }) {
+        const links = [serverExit, ...peers.map(peerServerExit)].filter(Boolean);
+        const { servers } = await localDashboard('server-agent');
+        const plan = [];
+        const inventories = new Map();
+        const inventory = async server => {
+            if (!inventories.has(server.id)) inventories.set(server.id, await agentCall({ action: 'list' }, server));
+            return inventories.get(server.id);
+        };
+        for (const link of links) {
+            if (!/^ef[0-9a-f]{8}$/.test(link.id || '')) throw new Error('شناسهٔ خروجی سرور نامعتبر است؛ اینترفیس حفظ شد.');
+            const server = servers.find(row => link.host && link.port
+                ? row.host === link.host && Number(row.port) === Number(link.port) : row.id === link.serverId);
+            if (!server) throw new Error('سرور این اتصال در پنل ثبت نیست؛ ابتدا همان سرور را دوباره ثبت کنید.');
+            const node = (await inventory(server)).exits.find(row => row.id === link.id);
+            if (node && node.protocol !== protocol) throw new Error('نوع خروجی سرور با این اتصال مطابقت ندارد.');
+            if (node) plan.push({ server, id: node.id });
+        }
+        // Older interfaces stored only their endpoint and the generated exit name.
+        const legacyPeers = peers.filter(peer => !peerServerExit(peer));
+        if (!serverExit && (protocol === 'sstp' || legacyPeers.length)) {
+            for (const server of servers) {
+                let info;
+                try { info = await inventory(server); }
+                catch (error) {
+                    const knownPeer = legacyPeers.some(peer => /^ExitFlow peer ef[0-9a-f]{8} /.test(peer.comment || ''));
+                    if (server.host === endpoint || legacyPeers.some(peer => peer['endpoint-address'] === server.host) || knownPeer) throw error;
+                    continue;
+                }
+                for (const node of info.exits.filter(row => row.protocol === protocol)) {
+                    const matches = protocol === 'sstp'
+                        ? node.endpoint === endpoint && Number(node.port) === Number(port)
+                        : legacyPeers.some(peer => node.endpoint === peer['endpoint-address']
+                            && Number(node.port) === Number(peer['endpoint-port']));
+                    if (matches && (node.label === name || node.id === name
+                        || legacyPeers.some(peer => String(peer.comment || '').startsWith('ExitFlow peer ' + node.id + ' ')))) {
+                        plan.push({ server, id: node.id });
+                    }
+                }
+            }
+        }
+        return plan.filter((item, index) => plan.findIndex(other => other.server.id === item.server.id && other.id === item.id) === index);
+    }
+
+    async function removeServerExits(plan) {
+        for (const { server, id } of plan) {
+            try { await agentCall({ action: 'remove', id }, server); }
+            catch (error) {
+                // Retrying deletion is safe if a previous request removed the exit but its response was lost.
+                const info = await agentCall({ action: 'list' }, server);
+                if (info.exits.some(node => node.id === id)) {
+                    throw new Error('حذف خروجی ' + id + ' از سرور ناموفق بود؛ اتصال روتر برای تلاش مجدد حفظ شد. ' + error.message);
+                }
+            }
+        }
+    }
+
     function agentPeerSlots(info) {
         if (Array.isArray(info.slots)) return info.slots;
         const addresses = new Map();
@@ -2409,11 +2479,14 @@
                 downloadAgentFile(node.id + (result.protocol === 'wireguard' ? '.conf' : '.json'), result.config);
                 if (result.ca) downloadAgentFile(node.id + '-ca.pem', result.ca);
             });
-            if (monitoring) add('افزودن به MikroTik', async () => {
+            if (monitoring && !node.client_public_key) add('افزودن به MikroTik', async () => {
                 const result = await agentCall({ action: 'export', id: node.id });
                 if (result.protocol === 'wireguard') {
                     if (!confirm('این خروجی WireGuard به MikroTik متصل شود؟')) return;
-                    await applyExitConfig(parseExitConfig(result.config), node.id, null, true, newWireguardInterfaceTag);
+                    const tag = newWireguardInterfaceTag + ' ' + JSON.stringify({
+                        serverExit: provisionedServerExit({ node, connection: agentServers[Number(agentPicker.value)] })
+                    });
+                    await applyExitConfig(parseExitConfig(result.config), node.id, null, true, tag);
                     await loadInterfacePanel();
                     await refreshAll();
                     showTab('interfaces');
@@ -2421,7 +2494,7 @@
                     if (result.ca) downloadAgentFile(node.id + '-ca.pem', result.ca);
                     const profile = JSON.parse(result.config);
                     showTab('sstp');
-                    await openSstpEditor();
+                    await openSstpEditor('', provisionedServerExit({ node, connection: agentServers[Number(agentPicker.value)] }));
                     for (const [key, value] of Object.entries({ name: node.id, alias: node.label,
                         endpoint: profile.endpoint, port: profile.port, user: profile.user, password: profile.password })) {
                         sstpForm.elements.namedItem(key).value = value;
@@ -2572,12 +2645,15 @@
         if (!needed) fields.namedItem('endpoint').value = '';
     }
 
-    async function openTunnelCreate(protocol) {
+    async function openTunnelCreate(protocol, target = null) {
         if (!monitoring) throw new Error('ابتدا به روتر متصل شوید.');
         if ((tunnelDraft?.node || tunnelDraft?.createRequest) && tunnelDraft.protocol !== protocol) {
             throw new Error('اتصال قبلی روی سرور ساخته شده است؛ ابتدا اتصال همان پروتکل را تکمیل کنید.');
         }
         if (tunnelDraft?.node || tunnelDraft?.createRequest) {
+            if (tunnelDraft.target?.['.id'] !== target?.['.id']) {
+                throw new Error('ابتدا افزودن peer قبلی را تکمیل کنید یا از اتصال آن صرف‌نظر کنید.');
+            }
             tunnelCreateDialog.showModal();
             return;
         }
@@ -2585,13 +2661,24 @@
         tunnelCreateForm.reset();
         tunnelCreateForm.querySelector('details').open = false;
         const session = sstpSession();
-        const draft = tunnelDraft = { protocol, session };
+        const draft = tunnelDraft = { protocol, session, target };
         const fields = tunnelCreateForm.elements;
         for (const field of tunnelCreateForm.querySelectorAll('input, select')) field.disabled = false;
         const sstp = protocol === 'sstp';
         tunnelCreateForm.querySelectorAll('[data-tunnel-wg]').forEach(field => { field.hidden = sstp; });
         tunnelCreateForm.querySelectorAll('[data-tunnel-sstp]').forEach(field => { field.hidden = !sstp; });
         document.getElementById('tunnelCreateTitle').textContent = 'ایجاد اینترفیس جدید ' + (sstp ? 'SSTP' : 'WireGuard');
+        if (target) document.getElementById('tunnelCreateTitle').textContent = 'افزودن peer به ' + target.name;
+        document.getElementById('tunnelCreateHint').textContent = target
+            ? 'سرور و آی‌پی خروجی این peer را انتخاب کنید. کلید و تنظیمات اینترفیس فعلی حفظ می‌شوند.'
+            : 'سرور ExitFlow را انتخاب کنید. اینترفیس روی سرور ساخته می‌شود و روتر به آن متصل می‌شود.';
+        document.getElementById('tunnelNameField').hidden = Boolean(target);
+        document.getElementById('tunnelPeerAllowedField').hidden = !target;
+        fields.namedItem('allowed_address').required = Boolean(target);
+        for (const key of ['mtu', 'dns', 'listen_port']) {
+            fields.namedItem(key).closest('label').hidden = Boolean(target);
+            fields.namedItem(key).disabled = Boolean(target);
+        }
         document.getElementById('tunnelDnsHint').textContent = sstp ? 'یک IPv4 عمومی DNS.' : 'یک یا دو IPv4 برای DNS این خروجی، جداشده با ویرگول.';
         document.getElementById('tunnelRouterPath').hidden = !sstp;
         fields.namedItem('uplink').required = fields.namedItem('gateway').required = sstp;
@@ -2601,6 +2688,7 @@
         const current = agentServers[Number(agentPicker.value)] || agentServers[0];
         if (current) picker.value = String(current.id);
         document.getElementById('tunnelCreateSave').textContent = 'ساخت روی سرور و اتصال روتر';
+        if (target) document.getElementById('tunnelCreateSave').textContent = 'افزودن peer';
         document.getElementById('tunnelCreateAbandon').hidden = true;
         document.getElementById('tunnelCreateSave').disabled = true;
         setText(tunnelCreateStatus, agentServers.length ? '' : 'ابتدا سرور ExitFlow را در بخش سرورها ثبت کنید.');
@@ -2665,6 +2753,10 @@
         const session = draft.session;
         if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرده است؛ به روتر قبلی وصل شوید و دوباره تلاش کنید.');
         if (draft.protocol === 'wireguard') {
+            if (draft.target) {
+                await connectProvisionedPeer(draft, result);
+                return;
+            }
             const config = parseExitConfig(result.config);
             if (draft.values.listen_port) config.settings['listen-port'] = draft.values.listen_port;
             else delete config.settings['listen-port'];
@@ -2675,7 +2767,8 @@
                 throw new Error('نام اینترفیس روی روتر استفاده شده است.');
             }
             draft.routerStarted = true;
-            const tag = newWireguardInterfaceTag + ' ' + JSON.stringify({ dns: config.dns || ['1.1.1.1', '1.0.0.1'] });
+            const tag = newWireguardInterfaceTag + ' ' + JSON.stringify({ dns: config.dns || ['1.1.1.1', '1.0.0.1'],
+                serverExit: provisionedServerExit(draft) });
             await applyExitConfig(config, draft.name, target || null, !target, tag);
         } else {
             const profile = JSON.parse(result.config);
@@ -2690,9 +2783,72 @@
             }));
             const { config, fields, password } = parseSstpForm(data, null, capabilities);
             config.id = draft.sstpId ||= config.id;
+            config.serverExit = provisionedServerExit(draft);
             fields.comment = SSTP_OWN + JSON.stringify(config);
             await sstpTransaction(undo => createSstpRouter(session, config, fields, password, undo));
         }
+    }
+
+    function peerDestinationRanges(value) {
+        return value.split(/[\s,]+/).filter(Boolean).map(value => {
+            const parsed = parseWireGuardAddress(value, false);
+            if (parsed.path !== '/ip/address') throw new Error('برای خروجی سرور، مقصد IPv4 وارد کنید.');
+            const [ip, prefix] = parsed.address.split('/');
+            const size = 2 ** (32 - Number(prefix));
+            const start = Math.floor(chrIpNumber(ip) / size) * size;
+            return { address: parsed.address, start, end: start + size - 1 };
+        });
+    }
+
+    async function readPeerTarget(draft, allowed) {
+        const interfaces = await sstpList(draft.session, wireguardPath + '?.proplist=.id,name,public-key');
+        const target = interfaces.find(row => row['.id'] === draft.target['.id'] && row.name === draft.target.name);
+        if (!target || !/^[A-Za-z0-9+/]{43}=$/.test(target['public-key'] || '')) {
+            throw new Error('اینترفیس یا کلید عمومی آن تغییر کرده است؛ فرم peer را دوباره باز کنید.');
+        }
+        if (draft.createRequest && target['public-key'] !== draft.createRequest.client_public_key) {
+            throw new Error('کلید اینترفیس پس از ساخت peer تغییر کرده است.');
+        }
+        const peers = await sstpList(draft.session, wireguardPeersPath + '?.proplist=.id,interface,allowed-address,comment,public-key');
+        for (const peer of peers.filter(row => row.interface === target.name
+            && (!draft.node || !String(row.comment || '').startsWith('ExitFlow peer ' + draft.node.id + ' ')))) {
+            const ranges = String(peer['allowed-address'] || '').split(',').filter(value => !value.includes(':'));
+            if (ranges.flatMap(value => peerDestinationRanges(value)).some(other =>
+                allowed.some(range => range.start <= other.end && other.start <= range.end))) {
+                throw new Error('مقصدهای این peer با Allowed IPs یکی از peerهای فعلی هم‌پوشانی دارد.');
+            }
+        }
+        return { target, peers };
+    }
+
+    async function connectProvisionedPeer(draft, result) {
+        const ranges = peerDestinationRanges(draft.values.allowed_address);
+        const { target, peers } = await readPeerTarget(draft, ranges);
+        const config = parseExitConfig(result.config, false);
+        const comment = 'ExitFlow peer ' + draft.node.id + ' SNAT ' + draft.node.address
+            + ' ' + JSON.stringify({ serverExit: provisionedServerExit(draft) });
+        const existing = peers.find(row => row.interface === target.name && row.comment === comment);
+        if (existing && existing['public-key'] !== config.peer['public-key']) throw new Error('peer ذخیره‌شده تغییر کرده است.');
+        const addresses = await sstpList(draft.session, '/ip/address?.proplist=.id,interface,address');
+        for (const row of config.addresses) {
+            if (!addresses.some(item => item.interface === target.name && item.address === row.address)) {
+                await sstpApi(draft.session, row.path, 'PUT', { address: row.address, interface: target.name, comment });
+            }
+        }
+        const nats = await sstpList(draft.session, '/ip/firewall/nat?.proplist=.id,comment,dst-address,to-addresses,out-interface,action,chain,disabled');
+        const source = config.addresses[0].address.split('/')[0];
+        for (const range of ranges) {
+            if (!nats.some(row => row.comment === comment && row['dst-address'] === range.address
+                && row['to-addresses'] === source && row['out-interface'] === target.name
+                && row.action === 'src-nat' && row.chain === 'srcnat' && !isTrue(row.disabled))) {
+                await sstpApi(draft.session, '/ip/firewall/nat', 'PUT', { chain: 'srcnat', action: 'src-nat',
+                    'out-interface': target.name, 'dst-address': range.address, 'to-addresses': source, comment,
+                    ...(nats.length ? { 'place-before': '0' } : {}) });
+            }
+        }
+        const fields = { ...config.peer, 'allowed-address': ranges.map(row => row.address).join(','), comment };
+        if (existing) await sstpApi(draft.session, wireguardPeersPath + '/' + assertId(existing['.id']), 'PATCH', fields);
+        else await sstpApi(draft.session, wireguardPeersPath, 'PUT', { ...fields, interface: target.name });
     }
 
     async function createTunnel() {
@@ -2714,15 +2870,15 @@
                 const names = new Set(interfaces.map(row => row.name));
                 let suffix = 1;
                 while (names.has(draft.protocol + '-' + suffix)) suffix++;
-                draft.name = validateInterfaceName(values.name.trim() || draft.protocol + '-' + suffix);
-                if (!/^[A-Za-z0-9._-]{1,30}$/.test(draft.name) || names.has(draft.name)) {
+                draft.name = draft.target?.name || validateInterfaceName(values.name.trim() || draft.protocol + '-' + suffix);
+                if (!draft.target && (!/^[A-Za-z0-9._-]{1,30}$/.test(draft.name) || names.has(draft.name))) {
                     throw new Error('نام اینترفیس معتبر و یکتا نیست.');
                 }
-                if (draft.protocol === 'wireguard' && values.dns.trim()) {
+                if (draft.protocol === 'wireguard' && values.dns?.trim()) {
                     const dns = values.dns.split(',').map(value => value.trim());
                     if (dns.length > 2 || dns.some(value => !isIpv4(value))) throw new Error('یک یا دو IPv4 معتبر برای DNS وارد کنید.');
                 }
-                if (draft.protocol === 'wireguard' && values.listen_port) {
+                if (draft.protocol === 'wireguard' && !draft.target && values.listen_port) {
                     const ports = await sstpList(draft.session, wireguardPath + '?.proplist=listen-port');
                     if (ports.some(row => Number(row['listen-port']) === Number(values.listen_port))) {
                         throw new Error('Listen Port انتخاب‌شده روی روتر در حال استفاده است؛ آن را تغییر دهید یا خالی بگذارید.');
@@ -2735,12 +2891,22 @@
                     parseSstpForm(validation, null, draft.capabilities);
                 }
                 draft.values = values;
+                let clientPublicKey;
+                if (draft.target) {
+                    if (!draft.inventory?.create_options?.includes('client_public_key')) {
+                        throw new Error('برای افزودن peer، ExitFlow سرور را به‌روزرسانی کنید.');
+                    }
+                    const ranges = peerDestinationRanges(values.allowed_address);
+                    if (!ranges.length) throw new Error('مقصدهای این peer را وارد کنید.');
+                    clientPublicKey = (await readPeerTarget(draft, ranges)).target['public-key'];
+                }
                 const optional = {};
                 for (const key of ['port', 'mtu', 'dns', 'client_address', ...(draft.protocol === 'sstp' ? ['username', 'password'] : ['listen_port'])]) {
-                    if (values[key]?.trim()) optional[key] = values[key].trim();
+                    if (values[key]?.trim() && !(draft.target && ['mtu', 'listen_port'].includes(key))) optional[key] = values[key].trim();
                 }
                 draft.createRequest = { action: 'create', protocol: draft.protocol, label: draft.name,
                     ...address, endpoint: values.endpoint.trim() || address.address, ...optional,
+                    ...(clientPublicKey ? { client_public_key: clientPublicKey } : {}),
                     request_id: crypto.randomUUID().replaceAll('-', '') };
             } else if (draft.values) {
                 for (const key of draft.protocol === 'wireguard' ? ['listen_port'] : ['uplink', 'gateway']) {
@@ -2764,7 +2930,9 @@
                 showTab('sstp');
                 await refreshSstp(true);
             }
-            showRelayToast('اتصال جدید', 'اینترفیس روی سرور ساخته و اتصال روی روتر پیکربندی شد.');
+            showRelayToast(draft.target ? 'peer اضافه شد' : 'اتصال جدید', draft.target
+                ? 'peer با آی‌پی خروجی انتخاب‌شده به ' + draft.name + ' اضافه شد.'
+                : 'اینترفیس روی سرور ساخته و اتصال روی روتر پیکربندی شد.');
         } catch (error) {
             setText(tunnelCreateStatus, error.message + (draft.node
                 ? ' · خروجی سرور حفظ شده است. مسیر مستقیم یا پورت روتر را می‌توانید اصلاح و دوباره تلاش کنید. شناسه: ' + draft.node.id
@@ -2915,6 +3083,7 @@
     let sstpLastRead = 0;
     let sstpReading = null;
     let sstpEditing = '';
+    let sstpEditorServerExit = null;
     let sstpToolId = '';
 
     function sstpConfig(row) {
@@ -2950,7 +3119,14 @@
     }
 
     function sstpRowPath(path, row) {
-        return path + '/' + assertId(row['.id']);
+        if (isInternalId(row?.['.id'])) return path + '/' + assertId(row['.id']);
+        const name = row?.name;
+        if (['/file', '/certificate', '/routing/table'].includes(path)
+            && typeof name === 'string' && name.trim() && !['.', '..'].includes(name)
+            && !/[\x00-\x1f\x7f]/.test(name)) {
+            try { return path + '/' + encodeURIComponent(name); } catch { /* Invalid Unicode name. */ }
+        }
+        throw new Error('Invalid RouterOS row selector: ' + path);
     }
 
     async function readSstp(session) {
@@ -3028,6 +3204,7 @@
         const port = number('port', 1, 65535);
         const config = { id, endpoint, host: host === endpoint ? '' : host, port, gateway, uplink, dns, ca, lan,
             alias: get('alias'), notes: get('notes'), fallback: data.has('fallback') };
+        if (previous?.serverExit) config.serverExit = previous.serverExit;
         const fields = {
             name, user, authentication: auth, 'connect-to': port === '443' || capabilities.port ? endpoint : endpoint + ':' + port,
             'verify-server-certificate': verify ? 'yes' : 'no',
@@ -3080,14 +3257,18 @@
         } catch (error) {
             if (undo) {
                 const created = (await sstpList(session, path).catch(() => [])).find(find);
-                if (created) undo.push(() => sstpApi(session, sstpRowPath(path, created), 'DELETE'));
+                if (created) {
+                    const rowPath = sstpRowPath(path, created);
+                    undo.push(() => sstpApi(session, rowPath, 'DELETE'));
+                }
             }
             throw error;
         }
         const row = isInternalId(asId(result)) ? { '.id': asId(result) }
             : (await sstpList(session, path)).find(find);
         if (!row) throw new Error('ایجاد تنظیمات تأیید نشد: ' + path);
-        if (undo) undo.push(() => sstpApi(session, sstpRowPath(path, row), 'DELETE'));
+        const rowPath = sstpRowPath(path, row);
+        if (undo) undo.push(() => sstpApi(session, rowPath, 'DELETE'));
         return row;
     }
 
@@ -3394,7 +3575,7 @@
         return unique.size === 1 ? [...unique.values()][0] : null;
     }
 
-    async function openSstpEditor(id = '') {
+    async function openSstpEditor(id = '', serverExit = null) {
         const config = sstpInterfaces.get(id);
         const session = sstpSession();
         const [capabilities, interfaces, network] = await Promise.all([
@@ -3416,6 +3597,7 @@
         document.getElementById('sstpPasswordHint').textContent = config
             ? 'برای حفظ رمز فعلی، این فیلد را خالی بگذارید.' : 'رمز حساب SSTP روی سرور را وارد کنید.';
         sstpEditing = id;
+        sstpEditorServerExit = serverExit;
         form.namedItem('name').readOnly = Boolean(config);
         form.namedItem('password').required = !config;
         form.namedItem('sni').disabled = !capabilities.sni;
@@ -3466,12 +3648,11 @@
 
     async function createSstpRouter(session, config, fields, password, undo) {
         const existing = (await readSstp(session)).get(config.id)?.row;
-        const result = existing || await sstpApi(session, SSTP_PATH, 'PUT', { ...fields, password, disabled: 'yes' });
-        const row = isInternalId(asId(result)) ? { '.id': asId(result) } : (await readSstp(session)).get(config.id)?.row;
-        if (!row) throw new Error('ایجاد اینترفیس SSTP تأیید نشد.');
-        if (!existing) undo.push(() => sstpApi(session, sstpRowPath(SSTP_PATH, row), 'DELETE'));
+        const row = existing || await sstpAddRow(session, SSTP_PATH, { ...fields, password, disabled: 'yes' },
+            item => sstpConfig(item)?.id === config.id, undo);
+        const rowPath = sstpRowPath(SSTP_PATH, row);
         await sstpEnsurePath(session, config, undo, !existing, fields.name);
-        await sstpApi(session, sstpRowPath(SSTP_PATH, row), 'PATCH', { disabled: 'no' });
+        await sstpApi(session, rowPath, 'PATCH', { disabled: 'no' });
     }
 
     async function saveSstp() {
@@ -3487,6 +3668,10 @@
             capabilities.endpoint = resolved.address;
         }
         const { config, fields, password } = parseSstpForm(data, previous, capabilities);
+        if (!previous && sstpEditorServerExit) {
+            config.serverExit = sstpEditorServerExit;
+            fields.comment = SSTP_OWN + JSON.stringify(config);
+        }
         if (previous && fields.name !== previous.row.name) throw new Error('نام اینترفیس را در یک پیکربندی جدید انتخاب کنید.');
         if (fields['verify-server-certificate'] === 'no' && !window.confirm('هویت سرور SSTP بررسی نخواهد شد. ادامه می‌دهید؟')) return;
         if (config.fallback && !previous?.fallback
@@ -3516,10 +3701,13 @@
         if (memberships.some(row => row.list === id)) {
             throw new Error('ابتدا مسیر همهٔ دستگاه‌های این اینترفیس را در تب کلاینت‌ها تغییر دهید.');
         }
-        if (!window.confirm('اینترفیس SSTP و مسیرهای متعلق به آن حذف شوند؟')) return;
+        if (!window.confirm('اینترفیس SSTP، مسیرها و خروجی وابستهٔ آن روی سرور حذف شوند؟')) return;
+        const serverExits = await serverExitsForRemoval({ protocol: 'sstp', name: config.row.name,
+            serverExit: config.serverExit, endpoint: config.endpoint, port: config.port });
         const path = sstpRowPath(SSTP_PATH, config.row);
         await sstpApi(session, path, 'PATCH', { disabled: 'yes' });
         try {
+            await removeServerExits(serverExits);
             for (const resource of [SSTP_MANGLE, SSTP_NAT, SSTP_FILTER, SSTP_V6, SSTP_LIST, SSTP_RULE, SSTP_ROUTE]) {
                 for (const row of (await sstpList(session, resource)).filter(item => sstpOwns(id, item))) {
                     await sstpApi(session, sstpRowPath(resource, row), 'DELETE');
@@ -3819,7 +4007,10 @@
         document.getElementById('sstpAdd').addEventListener('click', () => void runSstpAction(() => openTunnelCreate('sstp')));
         document.getElementById('sstpRefresh').addEventListener('click', () => void refreshSstp(true));
         document.getElementById('sstpCancel').addEventListener('click', () => sstpEditor.close());
-        sstpEditor.addEventListener('close', () => { sstpForm.elements.namedItem('password').value = ''; });
+        sstpEditor.addEventListener('close', () => {
+            sstpForm.elements.namedItem('password').value = '';
+            sstpEditorServerExit = null;
+        });
         sstpForm.addEventListener('invalid', event => {
             const field = event.target.closest('label');
             if (field) field.hidden = false;
@@ -3991,6 +4182,7 @@
     function asId(data) {
         if (!data) return null;
         if (Array.isArray(data)) return asId(data[0]);
+        if (typeof data === 'string') return data;
         return data['.id'] || data.ret || null;
     }
 
@@ -13225,6 +13417,11 @@
                 }, `اینترفیس ${iface.name} راه‌اندازی مجدد شد.`), disabled);
             const edit = relayIcon('ویرایش ' + iface.name, 'edit', '',
                 () => void runInterfaceAction(() => openInterfaceEditor(iface)));
+            const addPeer = document.createElement('button');
+            addPeer.type = 'button';
+            addPeer.className = 'success compact';
+            addPeer.textContent = 'افزودن peer';
+            addPeer.addEventListener('click', () => void runInterfaceAction(() => openTunnelCreate('wireguard', iface)));
             const remove = relayIcon('حذف ' + iface.name, 'remove', '',
                 () => {
                     void runInterfaceAction(() => removeUplink(iface), 'اینترفیس حذف شد.');
@@ -13240,7 +13437,7 @@
             const mtu = relayIcon('تنظیم MTU', 'mtu', '', () => openInterfaceMtu(iface));
             const game = relayIcon('بهینه‌سازی برای بازی', 'game', '',
                 () => openInterfaceMtu(iface, true), disabled);
-            card.querySelector('footer').append(route, power, restart, ping, continuous, publicIp, traffic, mtu, game, edit, remove);
+            card.querySelector('footer').append(addPeer, route, power, restart, ping, continuous, publicIp, traffic, mtu, game, edit, remove);
             paintUplinkDns(card, interfaceDnsByName.get(iface.name));
             (isNewWireguardInterface(iface) ? newCards : legacyCards).push(card);
         }
@@ -14045,7 +14242,7 @@
         return { address: ip + '/' + prefix, path: ipv6 ? '/ipv6/address' : '/ip/address' };
     }
 
-    function parseExitConfig(text) {
+    function parseExitConfig(text, requirePrivateKey = true) {
         let section;
         const sections = new Map();
         for (const raw of text.split(/\r?\n/)) {
@@ -14073,7 +14270,7 @@
         const publicKey = peer?.get('publickey');
         const psk = peer?.get('presharedkey');
         const validKey = key => /^[A-Za-z0-9+/]{43}=$/.test(key || '');
-        if (!validKey(privateKey) || !validKey(publicKey) || (psk != null && !validKey(psk))) {
+        if (((requirePrivateKey || privateKey != null) && !validKey(privateKey)) || !validKey(publicKey) || (psk != null && !validKey(psk))) {
             throw new Error('کلیدهای WireGuard در کانفیگ ناقص یا نامعتبرند.');
         }
         const parseList = (value, required) => {
@@ -14087,7 +14284,7 @@
         if (!endpoint || port < 1 || port > 65535) throw new Error('Endpoint یا پورت آن نامعتبر است.');
         const host = endpoint[1] || endpoint[2];
         if (endpoint[1]) parseWireGuardAddress(host, false);
-        const settings = { 'private-key': privateKey };
+        const settings = privateKey ? { 'private-key': privateKey } : {};
         for (const [field, property, minimum] of [['listenport', 'listen-port', 1], ['mtu', 'mtu', 68]]) {
             const value = iface.get(field);
             if (value == null) continue;
@@ -14291,7 +14488,7 @@
         const readAssignments = () => apiList(assignmentsPath + '?.proplist=.id,list,address,disabled');
         const [[interfaces, routes], peers, addresses, nats, assignments] = await Promise.all([
             readUplinks(),
-            apiList(wireguardPeersPath + '?.proplist=.id,interface'),
+            apiList(wireguardPeersPath + '?.proplist=.id,interface,comment,endpoint-address,endpoint-port'),
             readInterfaceAddresses(target.name),
             apiList('/ip/firewall/nat?.proplist=.id,out-interface,comment'),
             readAssignments()
@@ -14310,7 +14507,7 @@
         const affected = attached.filter(row => !isTrue(row.disabled));
         const routeDetails = dependentRoutes.slice(0, 8).map(route => route['dst-address'] + ' · ' + route['routing-table']);
         if (dependentRoutes.length > routeDetails.length) routeDetails.push('…');
-        const message = 'اینترفیس ' + iface.name + ' حذف شود؟'
+        const message = 'اینترفیس ' + iface.name + ' و خروجی‌های وابستهٔ آن روی سرور حذف شوند؟'
             + (affected.length ? ' با تأیید شما، کلاینت‌های متصل به این اینترفیس ابتدا به اینترنت عادی منتقل می‌شوند.' : '');
         if (!await confirmPanel(message, {
             title: 'حذف اینترفیس', acceptLabel: 'حذف اینترفیس', destructive: true,
@@ -14320,6 +14517,16 @@
         if (busy) throw new Error('پس از پایان تغییر مسیر کلاینت‌ها، دوباره تلاش کنید.');
         setBusy(true);
         try {
+            let serverExit = null;
+            if (isNewWireguardInterface(iface) && iface.comment !== newWireguardInterfaceTag) {
+                try { serverExit = JSON.parse(iface.comment.slice(newWireguardInterfaceTag.length + 1)).serverExit || null; }
+                catch { throw new Error('اطلاعات سرور اینترفیس نامعتبر است؛ اینترفیس حفظ شد.'); }
+            }
+            const ownedPeers = peers.filter(row => row.interface === iface.name
+                && (isNewWireguardInterface(iface) || String(row.comment || '').startsWith('ExitFlow peer ')));
+            const serverExits = await serverExitsForRemoval({
+                protocol: 'wireguard', name: iface.name, serverExit, peers: ownedPeers
+            });
             const current = await readAssignments();
             const signature = rows => rows.map(row => JSON.stringify([row['.id'], row.address, isTrue(row.disabled)])).sort().join('|');
             if (signature(targetAssignments(current)) !== signature(attached)) {
@@ -14341,9 +14548,9 @@
                 await flushClientConnections(clientIps);
             }
             uplinkStatus.textContent = 'در حال حذف اینترفیس ' + iface.name + '…';
+            await removeServerExits(serverExits);
             await deleteIfaceModemRule(iface.name);
             await writeIfaceModemEntry('iface', iface.name, '');
-            await deleteById(wireguardPath, iface['.id']);
             for (const route of dependentRoutes) await deleteById(uplinkRoutePath, route['.id']);
             forgetPeerPing(iface.name);
             forgetInterfacePing(iface.name);
@@ -14353,10 +14560,12 @@
             for (const address of addresses) await deleteById(address.path, address['.id']);
             for (const nat of nats.filter(row => row['out-interface'] === iface.name && (
                 row.comment === 'Exitflow Mullvad uplink' || row.comment === 'nat ' + iface.name
+                || /^ExitFlow peer ef[0-9a-f]{8} SNAT /.test(row.comment || '')
             ))) {
                 await deleteById('/ip/firewall/nat', nat['.id']);
             }
             await removeConsoleDns(iface.name);
+            await deleteById(wireguardPath, iface['.id']);
             void refreshAll().catch(error => setPollStatus(error.message));
         } finally {
             setBusy(false);
@@ -14667,12 +14876,19 @@
                 input.value = peer[input.name] ?? '';
             }
         }
+        const egress = String(peer.comment || '').match(/^ExitFlow peer ef[0-9a-f]{8} SNAT ([0-9.]+)(?: |$)/);
+        if (egress) {
+            const output = document.createElement('p');
+            output.textContent = 'آی‌پی خروجی این peer: ' + egress[1];
+            group.prepend(output);
+            group.querySelector('[name="allowed-address"]').readOnly = true;
+        }
         return group;
     }
 
     function configureInterfaceEditor(creating) {
         interfaceEditForm.reset();
-        document.getElementById('interfaceEditNameField').hidden = creating;
+        document.getElementById('interfaceEditNameField').hidden = false;
         document.getElementById('interfaceEditModeField').hidden = creating;
         document.getElementById('interfaceEditorTitle').textContent =
             creating ? 'ایجاد اینترفیس جدید WireGuard' : 'ویرایش اینترفیس';
@@ -14687,13 +14903,24 @@
     }
 
     async function openNewWireguardInterface() {
-        await openTunnelCreate('wireguard');
+        if (!monitoring) throw new Error('ابتدا به روتر متصل شوید.');
+        const [interfaces] = await readUplinks();
+        let suffix = 1;
+        while (interfaces.some(row => row.name === 'wireguard-' + suffix)) suffix++;
+        interfaceEditTarget = null;
+        configureInterfaceEditor(true);
+        interfaceEditMode.value = 'manual';
+        interfaceEditForm.elements.namedItem('name').value = 'wireguard-' + suffix;
+        interfaceEditForm.elements.namedItem('mtu').value = '1420';
+        interfacePeerEditors.replaceChildren();
+        paintInterfaceEditMode();
+        interfaceEditor.showModal();
     }
 
     async function openInterfaceEditor(target) {
         const [[interfaces], peers, addresses] = await Promise.all([
             readUplinks(),
-            apiList(wireguardPeersPath + '?.proplist=.id,interface,public-key,endpoint-address,endpoint-port,allowed-address,persistent-keepalive,disabled'),
+            apiList(wireguardPeersPath + '?.proplist=.id,comment,interface,public-key,endpoint-address,endpoint-port,allowed-address,persistent-keepalive,disabled'),
             readInterfaceAddresses(target.name)
         ]);
         const iface = interfaces.find(row => row['.id'] === target['.id'] && row.name === target.name);

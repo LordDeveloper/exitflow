@@ -41,7 +41,7 @@ jobs:
       - name: Test dashboard and desktop service
         run: |
           python -m unittest discover -s tests
-          node --test tests/test_sstp.mjs
+          node --test tests/test_sstp.mjs tests/test_sstp_ids.mjs
       - name: Bundle Exitflow
         shell: bash
         run: python packaging/build_desktop.py "$EXITFLOW_VERSION"

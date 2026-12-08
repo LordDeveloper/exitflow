@@ -1,5 +1,6 @@
 import json
 import asyncio
+import base64
 import hashlib
 import ssl
 from pathlib import Path
@@ -8,10 +9,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if sys.platform == "linux":
     from agent import exitflow_agent as agent
+else:
+    with patch.dict(sys.modules, {"fcntl": Mock()}):
+        from agent import exitflow_agent as agent
 from agent.http_service import AgentHTTP
 from agent.http_service import application
 from aiohttp import web
@@ -657,6 +661,107 @@ class AgentTests(unittest.TestCase):
         profile = json.loads((directory / "client.json").read_text())
         self.assertEqual(profile["user"], node["id"])
         self.assertNotIn(profile["password"], settings)
+
+
+class ExternalWireGuardKeyTests(unittest.TestCase):
+    provisioning_host = AgentTests.provisioning_host
+    create_peer = AgentTests.create_peer
+    test_wireguard_optional_values_reach_server_and_export = AgentTests.test_wireguard_optional_values_reach_server_and_export
+    test_blank_wireguard_values_allocate_and_keep_legacy_export_defaults = AgentTests.test_blank_wireguard_values_allocate_and_keep_legacy_export_defaults
+    test_create_request_id_recovers_a_lost_response_without_reprovisioning = AgentTests.test_create_request_id_recovers_a_lost_response_without_reprovisioning
+
+    def setUp(self):
+        AgentTests.setUp(self)
+        if sys.platform != "linux":
+            # Windows cannot replace an open temporary file as the Linux writer does.
+            def write(path, content, mode=0o600):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+
+            self.enterContext(patch.object(agent, "write", side_effect=write))
+        self.public_key = base64.b64encode(bytes(range(32))).decode("ascii")
+
+    def test_external_key_configures_server_without_generating_client_key(self):
+        command = self.provisioning_host()
+        node = self.create_peer(client_public_key=self.public_key, port=51820,
+                                client_address="10.77.8.1/30", dns="9.9.9.9", mtu=1380, listen_port=52999)
+        self.assertEqual(node["client_public_key"], self.public_key)
+        self.assertTrue(node["client_private_key_required"])
+        self.assertEqual(agent.read_node(node["id"])["client_public_key"], self.public_key)
+        wg_calls = [call.args for call in command.call_args_list if call.args[0] == "wg"]
+        self.assertEqual(wg_calls, [("wg", "genkey"), ("wg", "pubkey"), ("wg", "genpsk")])
+        server = (agent.node_dir(node) / (node["id"] + ".conf")).read_text()
+        self.assertIn("PublicKey = " + self.public_key, server)
+        self.assertIn("AllowedIPs = 10.77.8.1/32", server)
+        exported = agent.operate({"action": "export", "id": node["id"]})
+        self.assertEqual(exported["client_public_key"], self.public_key)
+        self.assertTrue(exported["client_private_key_required"])
+        self.assertNotIn("PrivateKey", exported["config"])
+        for setting in ("Address = 10.77.8.1/30", "DNS = 9.9.9.9", "MTU = 1380", "ListenPort = 52999",
+                        "PublicKey = key-material", "PresharedKey = key-material", "Endpoint = 203.0.113.8:51820"):
+            self.assertIn(setting, exported["config"])
+        router_key = base64.b64encode(b"r" * 32).decode("ascii")
+        parse_config = exported["config"].replace("[Interface]\n", f"[Interface]\nPrivateKey = {router_key}\n", 1)
+        parsed = storage.parse_wireguard_interface(parse_config)
+        self.assertEqual(parsed["private_key"], router_key)
+        self.assertIn("client_public_key", agent.list_interfaces()["create_options"])
+        self.assertTrue(agent.list_interfaces()["exits"][0]["client_private_key_required"])
+
+    def test_invalid_public_keys_fail_before_side_effects(self):
+        invalid = [True, 32, [], {}, "not-base64", "!" * 44, "\u00e9" * 44,
+                   base64.b64encode(b"\x00" * 32).decode("ascii"),
+                   base64.b64encode(b"x" * 31).decode("ascii"),
+                   base64.b64encode(b"x" * 33).decode("ascii"),
+                   self.public_key.rstrip("="), self.public_key + "=", " " + self.public_key,
+                   self.public_key + "\n", " ", self.public_key[:-2] + "9="]
+        with patch.object(agent, "command") as command, patch.object(agent, "save_node") as save:
+            for value in invalid:
+                with self.subTest(value=value), self.assertRaisesRegex(agent.AgentError, "client_public_key"):
+                    self.create_peer(client_public_key=value)
+            command.assert_not_called()
+            save.assert_not_called()
+        self.assertFalse((self.root / "exits").exists())
+
+    def test_sstp_rejects_external_public_key(self):
+        with patch.object(agent, "accel_binary", return_value=Path("accel-pppd")), \
+                patch.object(agent, "command") as command, patch.object(agent, "generate_tls") as tls:
+            with self.assertRaisesRegex(agent.AgentError, "only supported for WireGuard"):
+                self.create_peer(protocol="sstp", client_public_key=self.public_key)
+            command.assert_not_called()
+            tls.assert_not_called()
+        self.assertFalse((self.root / "exits").exists())
+
+    def test_absent_public_key_preserves_standalone_export(self):
+        command = self.provisioning_host()
+        for value in (None, ""):
+            with self.subTest(value=value):
+                command.reset_mock()
+                node = self.create_peer(client_public_key=value)
+                exported = agent.operate({"action": "export", "id": node["id"]})
+                self.assertIn("PrivateKey = key-material\n", exported["config"])
+                self.assertNotIn("client_public_key", node)
+                self.assertNotIn("client_private_key_required", node)
+                self.assertEqual(set(exported), {"protocol", "config", "id"})
+                self.assertEqual(sum(call.args == ("wg", "genkey") for call in command.call_args_list), 2)
+                with patch.object(agent, "down"):
+                    agent.operate({"action": "remove", "id": node["id"]})
+
+    def test_request_id_requires_same_public_key_including_absence(self):
+        self.provisioning_host()
+        request_id = "1234567890abcdef" * 2
+        for original in (None, self.public_key):
+            with self.subTest(original=original):
+                node = self.create_peer(request_id=request_id, client_public_key=original)
+                with patch.object(agent, "configure_wireguard") as configure:
+                    retry = self.create_peer(request_id=request_id, client_public_key=original)
+                    self.assertEqual(retry["id"], node["id"])
+                    changed = base64.b64encode(b"y" * 32).decode("ascii")
+                    for value in (changed, None if original else self.public_key):
+                        with self.assertRaises(agent.ExitConflict):
+                            self.create_peer(request_id=request_id, client_public_key=value)
+                    configure.assert_not_called()
+                with patch.object(agent, "down"):
+                    agent.operate({"action": "remove", "id": node["id"]})
 
 
 class AgentTransportTests(unittest.IsolatedAsyncioTestCase):

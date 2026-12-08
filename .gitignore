@@ -20,3 +20,4 @@ release.py
 /packaging/windows/bin/
 /packaging/windows/obj/
 /.kilo/
+/RULES.md

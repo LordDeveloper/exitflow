@@ -21,25 +21,36 @@ class AgentTransportError(Exception):
 
 
 def parse_link(link):
-    if not isinstance(link, str) or not 1 <= len(link) <= 4096 or not link.isascii():
+    if not isinstance(link, str) or len(link) > 4096:
+        raise ValueError("Invalid ExitFlow connection link.")
+    # Terminals and messaging apps can wrap a displayed enrollment link or add bidi marks.
+    link = re.sub(r"[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]", "", link)
+    if not link or not link.isascii():
         raise ValueError("Invalid ExitFlow connection link.")
     try:
         url = urlsplit(link)
-        query = parse_qs(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=2)
+        query = parse_qs(url.query.replace("+", "%2B"), strict_parsing=True, keep_blank_values=True, max_num_fields=2)
         host, port = url.hostname, url.port
     except ValueError:
         raise ValueError("Invalid ExitFlow connection link.") from None
-    if (url.scheme != "exitflow" or url.path or url.fragment or not host or not port
+    if (url.scheme != "exitflow" or url.path not in ("", "/") or url.fragment or not host or not port
             or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host)
             or not url.username or not url.password or set(query) - {"psk", "pin"}
             or any(len(values) != 1 for values in query.values()) or not query.get("psk", [""])[0]):
         raise ValueError("Invalid ExitFlow connection link.")
     user, password, psk = unquote(url.username), unquote(url.password), query["psk"][0]
-    pin = query.get("pin", [""])[0].lower()
-    if (not re.fullmatch(r"[A-Za-z0-9._~-]{1,128}", user)
-            or not all(re.fullmatch(r"[A-Za-z0-9._~!$&'()*+,;=:@/-]{8,256}", secret)
-                       for secret in (password, psk)) or (pin and not re.fullmatch(r"[a-f0-9]{64}", pin))):
-        raise ValueError("Invalid ExitFlow credentials or certificate fingerprint.")
+    pin = query.get("pin", [""])[0].strip().lower()
+    pin = re.sub(r"^sha256(?: fingerprint=|:)", "", pin)
+    if re.fullmatch(r"(?:[a-f0-9]{2}:){31}[a-f0-9]{2}", pin):
+        pin = pin.replace(":", "")
+    if not re.fullmatch(r"[!-~]{1,128}", user) or ":" in user:
+        raise ValueError("Invalid ExitFlow username.")
+    if not re.fullmatch(r"[ -~]{1,256}", password):
+        raise ValueError("Invalid ExitFlow password.")
+    if not re.fullmatch(r"[!-~]{1,256}", psk):
+        raise ValueError("Invalid ExitFlow PSK.")
+    if "pin" in query and not re.fullmatch(r"[a-f0-9]{64}", pin):
+        raise ValueError("The ExitFlow certificate fingerprint must contain 64 hexadecimal digits.")
     return host, port, user, password, psk, pin
 
 

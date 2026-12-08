@@ -892,6 +892,19 @@
         .wireguard-group .empty { margin: 0; }
         .agent-peer-slot { display: grid; gap: 6px; border-style: dashed; text-align: start; }
         .agent-peer-slot span { color: var(--muted); }
+        .agent-enrollment { display: grid; gap: 14px; margin-block: 18px 24px; }
+        .agent-enrollment-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px; }
+        .agent-enrollment-fields label, .agent-server-select { display: grid; gap: 8px; min-width: 0; }
+        .agent-enrollment-fields input, .agent-server-select select { width: 100%; min-width: 0; }
+        .agent-enrollment-actions, .agent-server-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+        .agent-enrollment-actions { margin-top: 6px; }
+        .agent-enrollment .muted, .agent-enrollment-error { margin: 0; }
+        .agent-enrollment-error { color: #fca5a5; }
+        .agent-enrollment-error:empty { display: none; }
+        .agent-registered { border-top: 1px solid var(--border); padding-top: 18px; display: grid; gap: 16px; }
+        @media (max-width: 640px) {
+            .agent-enrollment-fields { grid-template-columns: minmax(0, 1fr); }
+        }
         #agentNodeForm[hidden], #agentNodeForm [hidden] { display: none; }
         #agentNodeFormTitle, #agentTlsHint { grid-column: 1 / -1; }
         .wireguard-tab-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -1256,18 +1269,27 @@
             <div class="relay-board-head"><h2>مدیریت سرورها</h2>
                 <button type="button" class="compact" id="agentBackToLogin">بازگشت به اتصال MikroTik</button>
             </div>
-            <form id="agentServerForm" class="exit-config">
-                <label>نام سرور <input name="label" maxlength="60" required></label>
-                <label>لینک اتصال ExitFlow
-                    <input type="password" name="link" maxlength="4096" autocomplete="off" dir="ltr"
-                           placeholder="exitflow://user:password@ip:port?psk=…" required>
-                </label>
-                <button type="submit" class="success compact">افزودن سرور</button>
+            <form id="agentServerForm" class="agent-enrollment">
+                <div class="agent-enrollment-fields">
+                    <label>نام سرور <input name="label" maxlength="60" required></label>
+                    <label>لینک اتصال ExitFlow
+                        <input type="password" name="link" maxlength="4096" autocomplete="off" dir="ltr"
+                               placeholder="exitflow://…" aria-describedby="agentLinkHint agentEnrollmentError" required>
+                    </label>
+                </div>
+                <p id="agentLinkHint" class="muted">لینک کامل را از خروجی <code>sudo exitflow link</code> کپی کنید.</p>
+                <p id="agentEnrollmentError" class="agent-enrollment-error" role="alert"></p>
+                <div class="agent-enrollment-actions">
+                    <button type="submit" class="success compact">افزودن سرور</button>
+                </div>
             </form>
-            <p class="muted">لینکی را وارد کنید که ایجنت پس از نصب روی سرور چاپ می‌کند.</p>
-            <label>سرور ثبت‌شده <select id="agentServerPicker"></select></label>
-            <button type="button" class="info compact" id="agentRefresh">به‌روزرسانی</button>
-            <button type="button" class="compact" id="agentForget">برداشتن از فهرست</button>
+            <div class="agent-registered">
+                <label class="agent-server-select">سرور ثبت‌شده <select id="agentServerPicker"></select></label>
+                <div class="agent-server-actions">
+                    <button type="button" class="info compact" id="agentRefresh">به‌روزرسانی</button>
+                    <button type="button" class="compact" id="agentForget">برداشتن از فهرست</button>
+                </div>
+            </div>
             <p id="agentStatus" role="status"></p>
         </section>
         <section class="card" id="agentNodePanel" hidden>
@@ -2104,6 +2126,7 @@
         agentPicker.replaceChildren(...agentServers.map((server, index) =>
             new Option(server.label + ' · ' + server.host, String(index))));
         if (previous !== '' && Number(previous) < agentServers.length) agentPicker.value = previous;
+        agentPicker.disabled = agentBusy || !agentServers.length;
         document.getElementById('agentRefresh').disabled = agentBusy || !agentServers.length;
         document.getElementById('agentForget').disabled = agentBusy || !agentServers.length;
     }
@@ -2115,7 +2138,6 @@
     function agentSetBusy(value) {
         agentBusy = value;
         agentServerForm.querySelector('button').disabled = value;
-        agentPicker.disabled = value;
         document.getElementById('agentNodePanel').inert = value;
         paintAgentServers();
     }
@@ -2312,7 +2334,7 @@
         agentResult(info.host + ' · ' + info.exits.length + ' خروجی');
     }
 
-    async function runAgent(action) {
+    async function runAgent(action, onError = error => agentResult(error.message)) {
         if (agentBusy) return;
         agentSetBusy(true);
         agentResult('در حال ارتباط با سرور…');
@@ -2320,7 +2342,7 @@
             await action();
             if (document.getElementById('agentStatus').textContent === 'در حال ارتباط با سرور…') agentResult('');
         } catch (error) {
-            agentResult(error.message);
+            onError(error);
         } finally {
             agentSetBusy(false);
         }
@@ -2342,8 +2364,11 @@
             document.body.classList.remove('is-agent-only');
             showTab('clients');
         });
+        const enrollmentError = document.getElementById('agentEnrollmentError');
+        agentServerForm.addEventListener('input', () => setText(enrollmentError, ''));
         agentServerForm.addEventListener('submit', event => {
             event.preventDefault();
+            setText(enrollmentError, '');
             void runAgent(async () => {
                 const fields = Object.fromEntries(new FormData(agentServerForm));
                 const registration = await localDashboard('server-agent', {
@@ -2353,6 +2378,9 @@
                 await readAgentServers();
                 agentPicker.value = String(agentServers.findIndex(row => row.id === registration.id));
                 await refreshAgent(registration.info);
+            }, error => {
+                agentResult('');
+                setText(enrollmentError, error.message);
             });
         });
         document.getElementById('agentNodeCancel').addEventListener('click', closeAgentPeerEditor);

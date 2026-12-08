@@ -12,7 +12,7 @@ curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/in
 
 The installer selects the binary for the host CPU, verifies the downloaded checksum, and installs the command at /usr/local/sbin/exitflow without asking questions. It installs WireGuard tools, iproute2 and iptables, enables IPv4 forwarding, and registers the systemd services. The standard installation builds pinned ACCEL-PPP under /opt/exitflow-accel-ppp. Append `--wireguard-only` after the release argument to skip it.
 
-The last line is the private enrollment link. Paste it into **Server management → Add server** in ExitFlow. Defaults are a randomly generated user, password, and PSK, and HTTPS on TCP 8443. If the management address must differ from the host's public IPv4, set the environment when starting the installer, for example:
+The last line is the private enrollment link. Paste it into **Server management → Add server** in ExitFlow. Defaults are a randomly generated user, password, and PSK, and a random available TCP port for HTTPS. If the management address must differ from the host's public IPv4, set the environment when starting the installer, for example:
 
 ```sh
 curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo env EXITFLOW_PUBLIC_HOST=agent.example EXITFLOW_PORT=9443 bash -s -- latest
@@ -20,7 +20,7 @@ curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/in
 
 Allow the management TCP port in the provider firewall if required. The installer opens the selected port in the host's iptables rules. The generated self-signed HTTPS certificate is verified by its SHA-256 fingerprint in the enrollment link. Links without a fingerprint require a certificate trusted by the dashboard system. TLS encrypts requests, including exported VPN credentials.
 
-Change the credentials, bind IPv4, management host, or port in the root-only `/etc/exitflow/.env`. Values are literal and do not require quotes. Restart `exitflow-agent.service`, then use `sudo exitflow link` to print the updated URL. Re-enroll with the new link. Reinstalling preserves the existing settings. Configuration from the earlier SSH build is migrated from `/etc/exitflow-agent`, and the old path remains a symlink for existing SSTP certificate references.
+Change the credentials, bind IPv4, management host, or port in the root-only `/etc/exitflow/.env`. Values are literal and do not require quotes. Run `sudo exitflow restart` to apply the new settings and print the updated URL. Re-enroll with the new link. Reinstalling preserves the existing settings. Configuration from the earlier SSH build is migrated from `/etc/exitflow-agent`, and the old path remains a symlink for existing SSTP certificate references.
 
 ## Add a server and exits
 
@@ -53,6 +53,10 @@ The local IPv4 and protocol identify a slot. To move a peer to a different slot,
 Open the management menu with `sudo exitflow` and choose **7 · Update**. The agent checks the latest published GitHub release, selects the binary for the host CPU, and verifies its SHA-256 checksum. After replacing the executable it restarts the HTTPS management service and reopens the menu. If the restart fails, it restores the previous executable and attempts to restart that service. The update does not restart the WireGuard or SSTP exit units.
 
 To upgrade from a release that predates the menu update option, run the installer above once.
+
+## Agent data
+
+The Python asyncio API stores peer metadata in `/etc/exitflow/agent.sqlite3`. Existing peer metadata is imported from `exits/*/node.json` on first startup. WireGuard and SSTP configuration and credential files remain in their per-peer directories, and HTTPS listener settings remain in `.env`.
 
 ## Host configuration and troubleshooting
 

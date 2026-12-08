@@ -114,6 +114,39 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(binary.read_bytes(), candidate)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
 
+    def test_old_peer_metadata_migrates_once_to_sqlite(self):
+        node = {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8", "label": "Old"}
+        folder = agent.node_dir(node)
+        folder.mkdir(parents=True)
+        (folder / "node.json").write_text(json.dumps(node))
+        self.assertEqual(agent.nodes(), [node])
+        self.assertTrue((self.root / "agent.sqlite3").is_file())
+        edited = {**node, "label": "Renamed"}
+        agent.save_node(edited)
+        self.assertEqual(agent.read_node(node["id"]), edited)
+        agent.delete_node(node["id"])
+        self.assertEqual(agent.nodes(), [])
+
+    def test_wizard_port_is_saved_and_restart_loads_an_edited_port(self):
+        units = self.root / "units"
+        units.mkdir()
+        (self.root / "https.pem").touch()
+        (self.root / "https.key").touch()
+        with patch.object(agent, "SYSTEMD_DIR", units), patch.dict(agent.os.environ, {}, clear=True), \
+                patch.object(agent, "public_host", return_value="agent.example"), \
+                patch.object(agent, "random_management_port", wraps=agent.random_management_port) as random_port:
+            initial = agent.configure_http()
+            self.assertTrue(1024 <= int(initial["PORT"]) <= 65535)
+            self.assertEqual(agent.configure_http()["PORT"], initial["PORT"])
+            random_port.assert_called_once_with()
+        env = self.root / ".env"
+        env.write_text(env.read_text().replace("EXITFLOW_PORT=" + initial["PORT"], 'EXITFLOW_PORT="9443"'))
+        with patch.object(agent, "command") as command, patch.object(agent, "print_link") as print_link:
+            agent.restart_http()
+        command.assert_called_once_with("systemctl", "restart", "exitflow-agent.service")
+        print_link.assert_called_once_with()
+        self.assertEqual(agent.load_config()["PORT"], "9443")
+
     def test_multiple_ipv4s_get_independent_peers_and_source_nat(self):
         def host_command(*args, **kwargs):
             if args[:4] == ("ip", "-j", "-4", "route") and args[4] == "get":
@@ -292,6 +325,16 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                              {"interfaces": [], "exits": []})
             self.assertEqual([call.args for call in connection.request.call_args_list],
                              [("GET", "/api/interfaces"), ("POST", "/v1/exits")])
+
+    def test_enrollment_accepts_wrapped_links_and_custom_dotenv_values(self):
+        # The link may be copied from a wrapped terminal, and the fingerprint from OpenSSL.
+        pin = "%3A".join(["AB"] * 32)
+        link = "exitflow://ops%40example:p%23%25@agent.example:8740/?psk=a+%2B\n&pin=SHA256%20Fingerprint%3D" + pin
+        self.assertEqual(agent_transport.parse_link(link),
+                         ("agent.example", 8740, "ops@example", "p#%", "a++", "ab" * 32))
+        for query in ("psk=abc&pin=", "psk=abc&pin=xyz", "psk=abc%0D%0A"):
+            with self.assertRaises(ValueError):
+                agent_transport.parse_link("exitflow://tester:pass@agent.example:9443?" + query)
 
     def test_invalid_urls_are_rejected(self):
         for link in [

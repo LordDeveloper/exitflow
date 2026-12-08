@@ -15,13 +15,14 @@ import secrets
 import shutil
 import socket
 import ssl
+import sqlite3
 import subprocess
 import sys
 import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from agent import http_service
+from agent import http_service, state
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import signal
@@ -35,7 +36,6 @@ SYSTEMD_DIR = Path("/etc/systemd/system")
 UNIT = "exitflow-exit@"
 ACCEL = Path("/opt/exitflow-accel-ppp")
 ACCEL_COMMIT = "d80cdc61e82f7beb578f6c8232644f508ec95bb5"
-NODE_ID = re.compile(r"ef[0-9a-f]{8}")
 PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
 
 
@@ -121,21 +121,38 @@ def ipv4(value):
     return str(address)
 
 
+@contextmanager
+def peer_database():
+    try:
+        with state.database(ROOT) as db:
+            yield db
+    except (sqlite3.Error, KeyError, ValueError, OSError):
+        raise AgentError("Could not read or update agent.sqlite3. Check agent storage and legacy peer metadata.") from None
+
+
 def nodes():
-    exits = ROOT / "exits"
-    if not exits.exists():
-        return []
-    return [read_node(path.name) for path in sorted(exits.iterdir())
-            if NODE_ID.fullmatch(path.name) and (path / "node.json").is_file()]
+    with peer_database() as db:
+        return [json.loads(row[0]) for row in db.execute("SELECT config FROM peers ORDER BY id")]
 
 
 def read_node(node_id):
-    if not isinstance(node_id, str) or not NODE_ID.fullmatch(node_id):
+    if not isinstance(node_id, str) or not state.NODE_ID.fullmatch(node_id):
         raise AgentError("Invalid exit ID.")
-    try:
-        return json.loads((ROOT / "exits" / node_id / "node.json").read_text())
-    except FileNotFoundError:
-        raise ExitNotFound("Exit not found.") from None
+    with peer_database() as db:
+        row = db.execute("SELECT config FROM peers WHERE id=?", (node_id,)).fetchone()
+        if row is None:
+            raise ExitNotFound("Exit not found.")
+        return json.loads(row[0])
+
+
+def save_node(node):
+    with peer_database() as db:
+        state.save(db, node)
+
+
+def delete_node(node_id):
+    with peer_database() as db:
+        db.execute("DELETE FROM peers WHERE id=?", (node_id,))
 
 
 def node_dir(node):
@@ -220,18 +237,21 @@ def create_node(data):
             "table": 10000 + (int(pool.network_address) - int(ipaddress.IPv4Address("10.245.0.0"))) // 4}
     directory = node_dir(node)
     directory.mkdir(mode=0o700, parents=True)
+    saved = False
     try:
         if proto == "wireguard":
             configure_wireguard(node)
         else:
             configure_sstp(node, data)
-        write(directory / "node.json", json.dumps(node) + "\n")
+        save_node(node)
+        saved = True
         service(node, "enable", "--now")
     except (AgentError, OSError, ValueError):
-        if (directory / "node.json").exists():
+        if saved:
             result = service(node, "disable", "--now", check=False)
             if result.returncode:
                 raise AgentError(f"Exit {node_id} could not be rolled back. Check its systemd unit.") from None
+            delete_node(node_id)
         shutil.rmtree(directory)
         raise
     return public(node)
@@ -520,10 +540,9 @@ def update_node(node, settings):
     if "endpoint" in settings:
         updated["endpoint"] = ipv4(settings["endpoint"])
     directory = node_dir(node)
-    config_path = directory / "node.json"
     if all(updated[key] == node[key] for key in ("port", "endpoint")):
         if updated != node:
-            write(config_path, json.dumps(updated) + "\n")
+            save_node(updated)
         return public(updated)
 
     check_exit_conflict(nodes(), node["protocol"], node["address"], updated["endpoint"], updated["port"], node["id"])
@@ -540,20 +559,21 @@ def update_node(node, settings):
         profile.update(endpoint=updated["endpoint"], port=updated["port"])
         client_config = json.dumps(profile) + "\n"
 
-    originals = {path: path.read_text() for path in (server_path, client_path, config_path)}
+    originals = {path: path.read_text() for path in (server_path, client_path)}
     active = service(node, "is-active", check=False).returncode == 0
     if active:
         service(node, "stop")
     try:
         write(server_path, server_config)
         write(client_path, client_config)
-        write(config_path, json.dumps(updated) + "\n")
+        save_node(updated)
         if active:
             service(updated, "start")
     except (OSError, AgentError):
         try:
             for path, content in originals.items():
                 write(path, content)
+            save_node(node)
             if active:
                 service(node, "start")
         except (OSError, AgentError):
@@ -593,7 +613,10 @@ def operate(payload):
     else:
         service(node, "disable", "--now")
         down(node)
-        shutil.rmtree(node_dir(node))
+        directory = node_dir(node)
+        if directory.exists():
+            shutil.rmtree(directory)
+        delete_node(node["id"])
         return {"removed": node["id"]}
     return public(node)
 
@@ -641,7 +664,9 @@ def load_config():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            key, value = line.split("=", 1)
+            key, value = map(str.strip, line.split("=", 1))
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1]
             if not key.startswith("EXITFLOW_") or key[9:] in values:
                 raise ValueError
             values[key[9:]] = value.strip()
@@ -661,7 +686,7 @@ def make_link(values, pin=""):
         query["pin"] = pin
     user = quote(values["USER"], safe="")
     password = quote(values["PASSWORD"], safe="")
-    return f"exitflow://{user}:{password}@{values['PUBLIC_HOST']}:{values['PORT']}?" + urlencode(query)
+    return f"exitflow://{user}:{password}@{values['PUBLIC_HOST']}:{values['PORT']}?" + urlencode(query, quote_via=quote)
 
 
 def print_link():
@@ -680,14 +705,20 @@ def migrate_configuration():
     LEGACY_ROOT.symlink_to(ROOT, target_is_directory=True)
 
 
+def random_management_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("0.0.0.0", 0))
+        return str(listener.getsockname()[1])
+
+
 def configure_http():
     env = ROOT / ".env"
     if not env.exists():
         config = {"PUBLIC_HOST": public_host(), "BIND": "0.0.0.0",
-                  "PORT": os.environ.get("EXITFLOW_PORT", "8443"), "USER": "ef-" + secrets.token_hex(6),
+                  "PORT": os.environ.get("EXITFLOW_PORT") or random_management_port(), "USER": "ef-" + secrets.token_hex(6),
                   "PASSWORD": secrets.token_urlsafe(27), "PSK": secrets.token_urlsafe(32)}
         parse_link(make_link(config))
-        write(env, "# Restart exitflow-agent after editing. Values are literal, without quotes.\n" +
+        write(env, "# Apply changes with sudo exitflow restart.\n" +
               "".join(f"EXITFLOW_{key}={value}\n" for key, value in config.items()))
     config = load_config()
     certificate, key = ROOT / "https.pem", ROOT / "https.key"
@@ -727,6 +758,8 @@ def management_firewall(port, add):
 
 def serve_http():
     config = load_config()
+    with peer_database():
+        pass
 
     def operation(request):
         with locked():
@@ -746,6 +779,12 @@ def stop_http():
     if marker.is_file():
         management_firewall(int(marker.read_text()), False)
         marker.unlink()
+
+
+def restart_http():
+    load_config()
+    command("systemctl", "restart", "exitflow-agent.service")
+    print_link()
 
 
 def wizard(wireguard_only=False):
@@ -951,7 +990,7 @@ def tui():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "up", "down"))
+    parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "restart", "up", "down"))
     parser.add_argument("id", nargs="?")
     parser.add_argument("--wireguard-only", action="store_true")
     parser.add_argument("--version", action="version", version=agent_version())
@@ -970,6 +1009,8 @@ def main():
             stop_http()
         elif action == "link":
             print_link()
+        elif action == "restart":
+            restart_http()
         else:
             return (up if action == "up" else down)(read_node(args.id)) or 0
     except (AgentError, OSError, ValueError, EOFError, KeyboardInterrupt) as exc:

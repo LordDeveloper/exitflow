@@ -29,6 +29,49 @@ class AgentTests(unittest.TestCase):
         ]
         self.enterContext(patch.object(agent, "inventory", return_value=self.addresses))
 
+    def test_install_upgrade_changes_command_in_both_units(self):
+        old = self.root / "exitflow-agent"
+        old.write_bytes(b"old")
+        source = self.root / "download"
+        source.write_bytes(b"new")
+        new = self.root / "exitflow"
+        units = self.root / "units"
+        units.mkdir()
+        (units / "exitflow-agent.service").write_text(f"[Service]\nExecStart={old} serve\n")
+        original_is_dir = Path.is_dir
+        original_write = agent.write
+
+        def write(path, content, mode=0o600):
+            if path.parent == Path("/etc/sysctl.d"):
+                path = self.root / path.name
+            original_write(path, content, mode)
+
+        config = {"PUBLIC_HOST": "agent.example", "BIND": "0.0.0.0", "PORT": "8443",
+                  "USER": "tester", "PASSWORD": "secure-password", "PSK": "psk-123456"}
+        self.enterContext(patch.object(agent, "BINARY", new))
+        self.enterContext(patch.object(agent, "LEGACY_BINARY", old))
+        self.enterContext(patch.object(agent, "SYSTEMD_DIR", units))
+        self.enterContext(patch.object(agent.sys, "frozen", True, create=True))
+        self.enterContext(patch.object(agent.sys, "executable", str(source)))
+        self.enterContext(patch.object(Path, "is_dir",
+                               lambda path: path == Path("/run/systemd/system") or original_is_dir(path)))
+        self.enterContext(patch.object(agent, "migrate_configuration"))
+        self.enterContext(patch.object(agent, "write", side_effect=write))
+        self.enterContext(patch.object(agent, "load_config", return_value=config))
+        self.enterContext(patch.object(agent, "public_host", return_value=config["PUBLIC_HOST"]))
+        self.enterContext(patch.object(agent, "print_link"))
+        result = subprocess.CompletedProcess([], 0, "")
+        with patch.object(agent, "command", return_value=result) as mocked:
+            agent.wizard(wireguard_only=True)
+        self.assertEqual(new.read_bytes(), b"new")
+        self.assertTrue(new.stat().st_mode & 0o111)
+        self.assertFalse(old.exists())
+        self.assertIn(f"ExecStart={new} serve", (units / "exitflow-agent.service").read_text())
+        self.assertIn(f"ExecStopPost={new} http-down", (units / "exitflow-agent.service").read_text())
+        self.assertIn(f"ExecStart={new} up %i", (units / "exitflow-exit@.service").read_text())
+        self.assertIn(f"ExecStopPost={new} down %i", (units / "exitflow-exit@.service").read_text())
+        mocked.assert_any_call("systemctl", "restart", "exitflow-agent.service")
+
     def test_multiple_ipv4s_get_independent_peers_and_source_nat(self):
         def host_command(*args, **kwargs):
             if args[:4] == ("ip", "-j", "-4", "route") and args[4] == "get":

@@ -27,7 +27,9 @@ import tempfile
 
 ROOT = Path("/etc/exitflow")
 LEGACY_ROOT = Path("/etc/exitflow-agent")
-BINARY = Path("/usr/local/sbin/exitflow-agent")
+BINARY = Path("/usr/local/sbin/exitflow")
+LEGACY_BINARY = BINARY.with_name("exitflow-agent")
+SYSTEMD_DIR = Path("/etc/systemd/system")
 UNIT = "exitflow-exit@"
 ACCEL = Path("/opt/exitflow-accel-ppp")
 ACCEL_COMMIT = "d80cdc61e82f7beb578f6c8232644f508ec95bb5"
@@ -59,7 +61,7 @@ def command(*args, data=None, check=True, live=False, timeout=90):
 
 def require_root():
     if os.geteuid() != 0:
-        raise AgentError("Run as root, for example sudo exitflow-agent tui.")
+        raise AgentError("Run as root, for example sudo exitflow tui.")
 
 
 def write(path, content, mode=0o600):
@@ -589,7 +591,7 @@ def configure_http():
     if not certificate.exists() or not key.exists():
         command("openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
                 "-subj", "/CN=ExitFlow Agent", "-keyout", str(key), "-out", str(certificate))
-    write(Path("/etc/systemd/system/exitflow-agent.service"), f"""[Unit]
+    write(SYSTEMD_DIR / "exitflow-agent.service", f"""[Unit]
 Description=ExitFlow asynchronous HTTPS management agent
 Wants=network-online.target
 After=network-online.target
@@ -659,6 +661,14 @@ def wizard(wireguard_only=False):
         packages += ["git", "cmake", "build-essential", "libssl-dev", "libpcre2-dev", "ppp"]
     migrate_configuration()
     with locked():
+        unit_files = (SYSTEMD_DIR / "exitflow-agent.service", SYSTEMD_DIR / "exitflow-exit@.service")
+        old_starts = [line for unit in unit_files if unit.is_file() for line in unit.read_text().splitlines()
+                      if line.startswith("ExecStart=")]
+        old_binary = any(line.startswith(f"ExecStart={LEGACY_BINARY} ") for line in old_starts)
+        if BINARY.exists() and Path(sys.executable).resolve() != BINARY and not any(
+            line.startswith(f"ExecStart={BINARY} ") for line in old_starts
+        ):
+            raise AgentError(f"{BINARY} already exists and is not owned by the ExitFlow server installer.")
         command("apt-get", "update", live=True, timeout=600)
         command("apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold", *packages, live=True, timeout=1200)
         if not wireguard_only:
@@ -670,7 +680,7 @@ def wizard(wireguard_only=False):
             if not Path("/dev/ppp").exists():
                 raise AgentError("The host must provide /dev/ppp for ACCEL-PPP.")
         if Path(sys.executable).resolve() != BINARY:
-            temporary = BINARY.with_name(".exitflow-agent-" + secrets.token_hex(6))
+            temporary = BINARY.with_name(".exitflow-" + secrets.token_hex(6))
             try:
                 shutil.copyfile(sys.executable, temporary)
                 temporary.chmod(0o755)
@@ -679,7 +689,7 @@ def wizard(wireguard_only=False):
                 temporary.unlink(missing_ok=True)
         write(Path("/etc/sysctl.d/90-exitflow-agent.conf"), "net.ipv4.ip_forward = 1\n", 0o644)
         command("sysctl", "-p", "/etc/sysctl.d/90-exitflow-agent.conf")
-        write(Path("/etc/systemd/system/exitflow-exit@.service"), f"""[Unit]
+        write(SYSTEMD_DIR / "exitflow-exit@.service", f"""[Unit]
 Description=ExitFlow VPN exit %i
 Wants=network-online.target
 After=network-online.target
@@ -701,6 +711,8 @@ WantedBy=multi-user.target
         write(ROOT / "installed", "1\n")
         command("systemctl", "enable", "exitflow-agent.service")
         command("systemctl", "restart", "exitflow-agent.service")
+        if old_binary:
+            LEGACY_BINARY.unlink(missing_ok=True)
     print_link()
 
 

@@ -170,7 +170,7 @@ def accel_binary():
     return daemon if daemon.is_file() and any(version.glob("lib*/accel-ppp/libsstp.so")) else None
 
 
-def select_pool(current):
+def select_pool(current, client_address=None):
     routes = json.loads(command("ip", "-j", "-4", "route", "show", "table", "all").stdout)
     used = [ipaddress.ip_network(row["pool"]) for row in current]
     for route in routes:
@@ -181,6 +181,11 @@ def select_pool(current):
             continue
         if prefix.prefixlen:
             used.append(prefix)
+    if client_address is not None:
+        pool = ipaddress.IPv4Network(f"{client_address.ip}/30", strict=False)
+        if any(pool.overlaps(item) for item in used):
+            raise ExitConflict("The tunnel address overlaps an existing exit or host route.")
+        return pool
     for pool in ipaddress.IPv4Network("10.245.0.0/16").subnets(new_prefix=30):
         if not any(pool.overlaps(item) for item in used):
             return pool
@@ -198,6 +203,83 @@ def exit_port(value):
     if not re.fullmatch(r"[0-9]{1,5}", raw) or not 1 <= int(raw) <= 65535:
         raise AgentError("Invalid listen port.")
     return int(raw)
+
+
+def blank(value):
+    return value is None or isinstance(value, str) and not value.strip()
+
+
+def provisioning_fields(data, proto):
+    mtu = data.get("mtu")
+    if blank(mtu):
+        mtu = 1420 if proto == "wireguard" else 1460
+    if not re.fullmatch(r"[0-9]{3,4}", str(mtu)) or not 576 <= int(mtu) <= (9000 if proto == "wireguard" else 1500):
+        raise AgentError("Invalid MTU (WireGuard: 576-9000; SSTP: 576-1500).")
+    fields = {"mtu": int(mtu)}
+    client_address = data.get("client_address")
+    if not blank(client_address):
+        try:
+            if not isinstance(client_address, str) or "/" not in client_address:
+                raise ValueError
+            client = ipaddress.IPv4Interface(client_address)
+            pool = ipaddress.IPv4Network(f"{client.ip}/30", strict=False)
+            if client.network.prefixlen not in (30, 32) or client.ip not in pool.hosts():
+                raise ValueError
+            ipv4(client.ip)
+        except ValueError:
+            raise AgentError("Use a usable IPv4 tunnel host with a /30 or /32 prefix.") from None
+        fields["client_address"] = str(client)
+    if proto == "wireguard":
+        dns = data.get("dns")
+        dns = "1.1.1.1" if blank(dns) or dns == [] else dns
+        if isinstance(dns, str):
+            dns = [item.strip() for item in dns.split(",")]
+        if not isinstance(dns, list) or not dns or not all(isinstance(item, str) for item in dns):
+            raise AgentError("DNS must be an IPv4 address or a list of IPv4 addresses.")
+        fields["dns"] = ", ".join(ipv4(item) for item in dns)
+        if not blank(data.get("listen_port")):
+            fields["listen_port"] = exit_port(data["listen_port"])
+    else:
+        for key, limit in (("username", 128), ("password", 256)):
+            value = data.get(key)
+            if not blank(value):
+                if (not isinstance(value, str) or not 1 <= len(value) <= limit
+                        or not re.fullmatch(r"[!-~]+", value) or any(char in value for char in "\"'\\#")
+                        or key == "username" and value == "*"):
+                    raise AgentError(f"Invalid SSTP {key}: use 1-{limit} ASCII characters without spaces, quotes, backslashes or #.")
+                fields[key] = value
+    return fields
+
+
+def select_port(current, proto, address, endpoint, value):
+    # WireGuard binds all host addresses; SSTP binds only the selected source IPv4.
+    try:
+        output = command("ss", "-H", "-l", "-n", "-u" if proto == "wireguard" else "-t").stdout
+    except AgentError:
+        raise AgentError("Could not inspect host listeners before allocating a port.") from None
+    occupied = set()
+    for line in output.splitlines():
+        columns = line.split()
+        if len(columns) < 4:
+            continue
+        host, _, port = columns[3].rpartition(":")
+        if port.isdecimal() and (proto == "wireguard" or host in (address, "*", "0.0.0.0", "[::]", "::")):
+            occupied.add(int(port))
+    occupied.update(item["port"] for item in current if item["protocol"] == proto and (
+        proto == "wireguard" or item["address"] == address or item["endpoint"] == endpoint))
+    if not blank(value):
+        port = exit_port(value)
+        if port in occupied:
+            raise ExitConflict("The requested server port is already in use.")
+        return port
+    if proto == "sstp" and 443 not in occupied:
+        return 443
+    start = secrets.randbelow(16384)
+    for offset in range(16384):
+        port = 49152 + (start + offset) % 16384
+        if port not in occupied:
+            return port
+    raise AgentError("No unused ephemeral server port is available.")
 
 
 def check_exit_conflict(current, proto, address, endpoint, port, exclude=None):
@@ -218,24 +300,45 @@ def create_node(data):
         raise AgentError("Run the wizard with SSTP support first.")
     address, egress = ipv4(data.get("address")), network(data.get("interface"))
     endpoint = ipv4(data.get("endpoint") or address)
+    fields = provisioning_fields(data, proto)
+    request_id = data.get("request_id")
+    if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+        raise AgentError("Invalid provisioning request ID.")
+    if not blank(data.get("port")):
+        exit_port(data["port"])
+    current = nodes()
+    previous = next((item for item in current if request_id and item.get("request_id") == request_id), None)
+    if previous:
+        if any(previous[key] != value for key, value in (("label", label), ("protocol", proto),
+                ("address", address), ("interface", egress), ("endpoint", endpoint))):
+            raise ExitConflict("This provisioning request ID belongs to another exit.")
+        return public(previous)
     if {"interface": egress, "address": address} not in inventory():
         raise AgentError("Assign the selected IPv4 to the host interface before registering it.")
-    port = exit_port(data.get("port", 51820 if proto == "wireguard" else 443))
-    current = nodes()
+    port = select_port(current, proto, address, endpoint, data.get("port"))
     check_exit_conflict(current, proto, address, endpoint, port)
     # Verify the host's route for this source address uses the interface that NAT will match.
     route = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", address).stdout)
     if not route or route[0].get("dev") != egress:
         raise AgentError("Configure provider source routing for this address and interface first.")
-    pool = select_pool(current)
+    client = ipaddress.IPv4Interface(fields["client_address"]) if "client_address" in fields else None
+    pool = select_pool(current, client)
     node_id = "ef" + secrets.token_hex(4)
     while any(node["id"] == node_id for node in current):
         node_id = "ef" + secrets.token_hex(4)
     local, remote = map(str, pool.hosts())
+    if client is not None and str(client.ip) == local:
+        local, remote = remote, local
+    fields.setdefault("client_address", remote + "/32")
+    table = 10000
+    while any(item["table"] == table for item in current):
+        table += 1
     node = {"id": node_id, "label": label, "address": address, "interface": egress,
             "endpoint": endpoint, "protocol": proto, "port": port, "pool": str(pool),
             "local": local, "remote": remote, "gateway": route[0].get("gateway", ""),
-            "table": 10000 + (int(pool.network_address) - int(ipaddress.IPv4Address("10.245.0.0"))) // 4}
+            "table": table, **{key: value for key, value in fields.items() if key not in {"username", "password"}}}
+    if request_id:
+        node["request_id"] = request_id
     directory = node_dir(node)
     directory.mkdir(mode=0o700, parents=True)
     saved = False
@@ -243,7 +346,7 @@ def create_node(data):
         if proto == "wireguard":
             configure_wireguard(node)
         else:
-            configure_sstp(node, data)
+            configure_sstp(node, {**data, **fields})
         save_node(node)
         saved = True
         service(node, "enable", "--now")
@@ -265,9 +368,11 @@ def configure_wireguard(node):
     server_public = command("wg", "pubkey", data=server_key + "\n").stdout.strip()
     client_public = command("wg", "pubkey", data=client_key + "\n").stdout.strip()
     shared = command("wg", "genpsk").stdout.strip()
+    client_listen = f"ListenPort = {node['listen_port']}\n" if node.get("listen_port") else ""
     write(directory / (node["id"] + ".conf"), f"""[Interface]
 Address = {node['local']}/30
 ListenPort = {node['port']}
+MTU = {node.get('mtu', 1420)}
 PrivateKey = {server_key}
 Table = off
 
@@ -278,9 +383,10 @@ AllowedIPs = {node['remote']}/32
 """)
     write(directory / "client.conf", f"""[Interface]
 PrivateKey = {client_key}
-Address = {node['remote']}/32
-DNS = 1.1.1.1
-
+Address = {node.get('client_address', node['remote'] + '/32')}
+DNS = {node.get('dns', '1.1.1.1')}
+MTU = {node.get('mtu', 1420)}
+{client_listen}
 [Peer]
 PublicKey = {server_public}
 PresharedKey = {shared}
@@ -291,6 +397,7 @@ PersistentKeepalive = 25
 
 
 def configure_sstp(node, data):
+    fields = provisioning_fields(data, "sstp")
     directory = node_dir(node)
     cert = str(data.get("cert", ""))
     key = str(data.get("key", ""))
@@ -306,11 +413,13 @@ def configure_sstp(node, data):
     if not generated:
         write(directory / "server.pem", Path(cert).read_text())
         write(directory / "server.key", Path(key).read_text())
-    username = node["id"]
-    password = secrets.token_urlsafe(27)
+    username = fields.get("username", node["id"])
+    password = fields.get("password") or secrets.token_urlsafe(27)
     write(directory / "chap-secrets", f"{username} * {password} {node['remote']}\n")
     write(directory / "client.json", json.dumps({"endpoint": node["endpoint"], "port": node["port"],
-                                                "user": username, "password": password}) + "\n")
+                                                "user": username, "password": password,
+                                                "mtu": node.get("mtu", fields["mtu"]),
+                                                "client_address": node.get("client_address", node["remote"] + "/32")}) + "\n")
     write(directory / "sstp.conf", f"""[modules]
 log_syslog
 sstp
@@ -333,8 +442,8 @@ disable
 [ppp]
 ipv4=require
 ipv6=deny
-mtu=1460
-mru=1460
+mtu={node.get('mtu', fields['mtu'])}
+mru={node.get('mtu', fields['mtu'])}
 lcp-echo-interval=20
 lcp-echo-timeout=60
 
@@ -520,7 +629,8 @@ def list_interfaces():
               "peer_id": occupied.get((proto, address)), "available": proto == "wireguard" or sstp}
              for proto in ("wireguard", "sstp") for address, uplinks in by_address.items()]
     return {"interfaces": addresses, "exits": exits, "slots": slots,
-            "sstp": sstp, "host": socket.gethostname()}
+            "sstp": sstp, "host": socket.gethostname(),
+            "create_options": ["port", "dns", "mtu", "client_address", "listen_port", "username", "password", "request_id"]}
 
 
 def update_node(node, settings):

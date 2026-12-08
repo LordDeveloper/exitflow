@@ -250,35 +250,165 @@ test('SSTP editor generates an unused name and path, but preserves saved setting
     }
 });
 
-test('new WireGuard modal requests only a config file and generates an unused name', async () => {
-    const nodes = new Map();
-    const fields = new Map();
-    const namedItem = name => {
-        if (!fields.has(name)) fields.set(name, {});
-        return fields.get(name);
-    };
+test('new WireGuard creation opens server provisioning while the existing editor stays available', async () => {
+    const opened = [];
     const ctx = vm.createContext({
-        document: { getElementById: key => {
-            if (!nodes.has(key)) nodes.set(key, {});
-            return nodes.get(key);
-        } },
-        interfaceEditForm: { reset() {}, elements: { namedItem } },
-        interfaceEditMode: { options: [{}, {}] }, interfaceEditSubmit: {},
-        interfacePeerEditors: { replaceChildren() {} }, makePeerEditor: () => ({}),
-        interfaceEditor: { showModal() { this.open = true; } },
-        sstpSession: () => ({}), interfaceToolConnected: () => true,
-        sstpList: async () => [{ name: 'wireguard-1' }, { name: 'wireguard-2' }],
-        paintInterfaceEditMode() {}, interfaceEditTarget: {}
+        openTunnelCreate: async protocol => opened.push(protocol)
     });
-    vm.runInContext(html.slice(html.indexOf('    function configureInterfaceEditor('),
+    vm.runInContext(html.slice(html.indexOf('    async function openNewWireguardInterface('),
         html.indexOf('    async function openInterfaceEditor(')), ctx);
     await vm.runInContext('openNewWireguardInterface()', ctx);
-    assert.equal(namedItem('name').value, 'wireguard-3');
-    assert.equal(ctx.interfaceEditor.open, true);
-    assert.equal(ctx.interfaceEditMode.value, 'file');
-    assert.equal(nodes.get('interfaceEditNameField').hidden, true);
-    assert.equal(nodes.get('interfaceEditModeField').hidden, true);
-    vm.runInContext('configureInterfaceEditor(false)', ctx);
-    assert.equal(nodes.get('interfaceEditNameField').hidden, false);
-    assert.equal(nodes.get('interfaceEditModeField').hidden, false);
+    assert.deepEqual(opened, ['wireguard']);
+    assert.ok(html.includes("openTunnelCreate('sstp')"));
+});
+
+test('SSTP client creation rolls back on a policy failure and reuses its identity on retry', async () => {
+    let failing = true;
+    const { ctx, get, run } = fixture({ memberships: [], fail: (method, url) =>
+        failing && method === 'PUT' && url === '/ip/firewall/nat' });
+    ctx.first = config();
+    ctx.fields = { name: 'sstp-created', comment: 'Exitflow SSTP ' + JSON.stringify(ctx.first),
+        'connect-to': ctx.first.endpoint, 'add-default-route': 'no' };
+    await assert.rejects(run('sstpTransaction(undo => createSstpRouter(sstpSession(), first, fields, "secret", undo))'));
+    assert.equal(get(path).length, 0);
+    failing = false;
+    await run('sstpTransaction(undo => createSstpRouter(sstpSession(), first, fields, "secret", undo))');
+    await run('sstpTransaction(undo => createSstpRouter(sstpSession(), first, fields, "secret", undo))');
+    assert.equal(get(path).length, 1);
+    assert.equal(get(path)[0].disabled, 'no');
+});
+
+function provisioningFixture() {
+    const nodes = new Map();
+    const node = key => {
+        if (!nodes.has(key)) nodes.set(key, { value: '', disabled: false, textContent: '',
+            addEventListener() {}, replaceChildren() {}, getAttribute(name) { return this[name]; },
+            setAttribute(name, value) { this[name] = value; }, focus() { this.focused = true; } });
+        return nodes.get(key);
+    };
+    const namedItem = key => node('field:' + key);
+    Object.assign(node('tunnelCreateForm'), { elements: { namedItem }, querySelectorAll: () => [], reset() {} });
+    Object.assign(node('tunnelCreateDialog'), { showModal() { this.open = true; }, close() { this.open = false; } });
+    const tabs = ['new', 'legacy'].map(group => Object.assign(node(group + 'Tab'), {
+        dataset: { wireguardTab: group }, 'aria-controls': group + 'Panel'
+    }));
+    const calls = [];
+    const ctx = vm.createContext({ document: { getElementById: node, querySelectorAll: () => tabs },
+        crypto: webcrypto, atob, Uint8Array,
+        setText: (element, text) => { element.textContent = text; },
+        FormData: class { constructor() { return new Map(Object.entries({ server: '1', address: '0',
+            name: '', endpoint: '', port: '', mtu: '', dns: '', client_address: '', listen_port: '' })); } },
+        interfaceToolConnected: () => true, validateInterfaceName: name => name,
+        sstpList: async () => [], agentCall: async request => {
+            calls.push(request);
+            return request.action === 'create' ? { id: 'ef-wg-test', label: 'wireguard-1' } : { config: 'config' };
+        }, showWireguardGroup() {}, showTab() {}, loadInterfacePanel: async () => {}, refreshSstp: async () => {},
+        showRelayToast() {}
+    });
+    vm.runInContext(html.slice(html.indexOf('    const tunnelCreateDialog ='),
+        html.indexOf('    function bindServerAgents(')), ctx);
+    return { ctx, node, tabs, calls, run: source => vm.runInContext(source, ctx) };
+}
+
+test('WireGuard subtabs show one content panel and maintain keyboard focus', () => {
+    const { tabs, node, run } = provisioningFixture();
+    run('showWireguardGroup("legacy", true)');
+    assert.equal(node('newPanel').hidden, true);
+    assert.equal(node('legacyPanel').hidden, false);
+    assert.equal(tabs[0]['aria-selected'], 'false');
+    assert.equal(tabs[0].tabIndex, -1);
+    assert.equal(tabs[1]['aria-selected'], 'true');
+    assert.equal(tabs[1].focused, true);
+});
+
+test('a router failure retains the Linux exit and retry does not create another server exit', async () => {
+    const { ctx, node, calls, run } = provisioningFixture();
+    await run(`tunnelDraft = { protocol: 'wireguard', session: {}, connection: { id: 1 },
+        addresses: [{ address: '203.0.113.8', interface: 'eth0' }] };
+        connectProvisionedTunnel = async () => { throw new Error('router unavailable'); };
+        createTunnel();`);
+    assert.equal(calls.filter(call => call.action === 'create').length, 1);
+    assert.equal(node('tunnelCreateSave').textContent, 'تلاش مجدد اتصال روتر');
+    assert.ok(node('tunnelCreateStatus').textContent.includes('ef-wg-test'));
+    assert.equal(run('tunnelDraft.node.id'), 'ef-wg-test');
+    ctx.connected = 0;
+    await run('connectProvisionedTunnel = async () => { connected++; }; createTunnel();');
+    assert.equal(calls.filter(call => call.action === 'create').length, 1);
+    assert.equal(ctx.connected, 1);
+    assert.equal(run('tunnelDraft'), null);
+    assert.equal(calls[0].port, undefined);
+});
+
+test('a lost server response is retried with the same provisioning identity', async () => {
+    const { ctx, node, run } = provisioningFixture();
+    const requests = [];
+    ctx.agentCall = async request => {
+        if (request.action === 'export') return { config: 'config' };
+        requests.push(structuredClone(request));
+        if (requests.length === 1) throw new Error('response lost');
+        return { id: 'recovered-exit', label: request.label };
+    };
+    await run(`tunnelDraft = { protocol: 'wireguard', session: {}, connection: { id: 1 },
+        addresses: [{ address: '203.0.113.8', interface: 'eth0' }] };
+        connectProvisionedTunnel = async () => {}; createTunnel();`);
+    assert.ok(node('tunnelCreateStatus').textContent.includes('response lost'));
+    assert.match(requests[0].request_id, /^[a-f0-9]{32}$/);
+    await run('createTunnel()');
+    assert.deepEqual(requests[0], requests[1]);
+    assert.equal(run('tunnelDraft'), null);
+});
+
+test('router listen port conflicts fail before Linux exit provisioning', async () => {
+    const { ctx, calls, node, run } = provisioningFixture();
+    ctx.FormData = class { constructor() { return new Map(Object.entries({ server: '1', address: '0',
+        name: '', endpoint: '', dns: '', listen_port: '51820' })); } };
+    ctx.wireguardPath = '/interface/wireguard';
+    ctx.sstpList = async (session, path) => path.startsWith('/interface/wireguard') ? [{ 'listen-port': '51820' }] : [];
+    await run(`tunnelDraft = { protocol: 'wireguard', session: {}, connection: { id: 1 },
+        addresses: [{ address: '203.0.113.8', interface: 'eth0' }] }; createTunnel();`);
+    assert.equal(calls.length, 0);
+    assert.ok(node('tunnelCreateStatus').textContent.includes('Listen Port'));
+    assert.equal(run('tunnelDraft.createRequest'), undefined);
+});
+
+test('SSTP CA import trusts only the exact exported certificate and removes its temporary file', async () => {
+    const { ctx, run } = provisioningFixture();
+    const pem = '-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n';
+    const fingerprint = Buffer.from(await webcrypto.subtle.digest('SHA-256', new Uint8Array([1, 2, 3]))).toString('hex');
+    for (const matching of [true, false]) {
+        const calls = [];
+        let imported = false;
+        ctx.pem = pem;
+        ctx.isTrue = value => ['true', 'yes', true].includes(value);
+        ctx.sstpRowPath = (path, row) => path + '/' + row['.id'];
+        ctx.sstpList = async (session, path) => path.startsWith('/file') ? [{ '.id': '*F', name: calls[0][2].name }]
+            : imported ? [{ '.id': '*C', name: 'server-ca', authority: 'true', trusted: 'false',
+                fingerprint: matching ? fingerprint : 'different' }] : [];
+        ctx.sstpApi = async (session, path, method, body) => {
+            calls.push([path, method, body]);
+            if (path === '/certificate/import') imported = true;
+        };
+        if (matching) assert.equal(await run('importTunnelCa({}, pem)'), 'server-ca');
+        else await assert.rejects(run('importTunnelCa({}, pem)'));
+        assert.ok(calls.some(([path, method]) => path === '/file/*F' && method === 'DELETE'));
+        assert.equal(calls.some(([path, method]) => path === '/certificate/*C' && method === 'PATCH'), matching);
+    }
+});
+
+test('WireGuard DNS settings survive router metadata and preserve legacy classification', () => {
+    const ctx = vm.createContext({ isIpv4: value => /^\d{1,3}(\.\d{1,3}){3}$/.test(value) });
+    vm.runInContext(html.slice(html.indexOf('    const upstreamInterfaceTag ='),
+        html.indexOf('    const upstreamRouteTag =')), ctx);
+    vm.runInContext(html.slice(html.indexOf('    const CONSOLE_DNS_SLOTS ='),
+        html.indexOf('    const CONSOLE_DNS_ANCHOR =')), ctx);
+    const run = source => vm.runInContext(source, ctx);
+    ctx.iface = { comment: 'Exitflow WireGuard interface ' + JSON.stringify({ dns: ['9.9.9.9', '149.112.112.112'] }) };
+    assert.equal(run('isNewWireguardInterface(iface)'), true);
+    assert.deepEqual(Array.from(run('wireguardDnsSlots(iface)'), slot => slot.upstream), ['9.9.9.9', '149.112.112.112']);
+    ctx.iface = { comment: 'Exitflow WireGuard interface ' + JSON.stringify({ dns: ['8.8.8.8'] }) };
+    assert.deepEqual(Array.from(run('wireguardDnsSlots(iface)'), slot => slot.upstream), ['8.8.8.8', '8.8.8.8']);
+    ctx.iface = { comment: 'Exitflow WireGuard uplink' };
+    assert.equal(run('isNewWireguardInterface(iface)'), false);
+    assert.equal(run('isManagedWireguardInterface(iface)'), true);
+    assert.deepEqual(Array.from(run('wireguardDnsSlots(iface)'), slot => slot.upstream), ['1.1.1.1', '1.0.0.1']);
 });

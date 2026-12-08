@@ -389,6 +389,197 @@ class AgentTests(unittest.TestCase):
             "peer_id": None, "available": True,
         }])
 
+    def provisioning_host(self, routes=(), listeners=""):
+        def host_command(*args, **kwargs):
+            if args[:5] == ("ip", "-j", "-4", "route", "get"):
+                output = '[{"dev":"eth0","gateway":"203.0.113.1"}]'
+            elif args[:5] == ("ip", "-j", "-4", "route", "show"):
+                output = json.dumps([{"dst": route} for route in routes])
+            elif args[0] == "ss":
+                output = listeners
+            else:
+                output = "key-material\n"
+            return subprocess.CompletedProcess(args, 0, output)
+
+        return self.enterContext(patch.object(agent, "command", side_effect=host_command))
+
+    def create_peer(self, **fields):
+        return agent.operate({"action": "create", "label": "Optional fields", "protocol": "wireguard",
+                              **self.addresses[0], **fields})
+
+    def test_wireguard_optional_values_reach_server_and_export(self):
+        self.provisioning_host()
+        node = self.create_peer(port=51820, dns=["9.9.9.9", "1.0.0.1"], mtu="1380",
+                                client_address="10.77.8.1/30", listen_port="52999")
+        self.assertEqual((node["pool"], node["local"], node["remote"]),
+                         ("10.77.8.0/30", "10.77.8.2", "10.77.8.1"))
+        self.assertEqual(agent.read_node(node["id"])["mtu"], 1380)
+        config = agent.operate({"action": "export", "id": node["id"]})["config"]
+        for setting in ("DNS = 9.9.9.9, 1.0.0.1", "MTU = 1380", "Address = 10.77.8.1/30",
+                        "ListenPort = 52999", "Endpoint = 203.0.113.8:51820"):
+            self.assertIn(setting, config)
+        server = (agent.node_dir(node) / (node["id"] + ".conf")).read_text()
+        for setting in ("Address = 10.77.8.2/30", "AllowedIPs = 10.77.8.1/32", "MTU = 1380"):
+            self.assertIn(setting, server)
+
+    def test_blank_wireguard_values_allocate_and_keep_legacy_export_defaults(self):
+        self.provisioning_host()
+        with patch.object(agent.secrets, "randbelow", return_value=0):
+            node = self.create_peer(port=" ", dns="", mtu=None, client_address="", listen_port="")
+        self.assertEqual(node["port"], 49152)
+        config = agent.operate({"action": "export", "id": node["id"]})["config"]
+        for setting in ("DNS = 1.1.1.1", "MTU = 1420", f"Address = {node['remote']}/32"):
+            self.assertIn(setting, config)
+        self.assertNotIn("ListenPort", config)
+        legacy = {key: value for key, value in node.items()
+                  if key not in {"dns", "mtu", "client_address", "listen_port"}}
+        agent.configure_wireguard(legacy)
+        self.assertEqual((agent.node_dir(node) / "client.conf").read_text(), config)
+
+    def test_dns_accepts_single_and_comma_separated_ipv4(self):
+        for value, expected in (("9.9.9.9", "9.9.9.9"),
+                                ("9.9.9.9, 1.1.1.1", "9.9.9.9, 1.1.1.1")):
+            with self.subTest(value=value):
+                self.assertEqual(agent.provisioning_fields({"dns": value}, "wireguard")["dns"], expected)
+
+    def test_invalid_optional_values_fail_before_provisioning_side_effects(self):
+        invalid = [{"dns": value} for value in ("example.org", "::1", "1.1.1.1\nMTU=1200", ["1.1.1.1", 2])]
+        invalid += [{"mtu": value} for value in (True, 0, 575, 9001, "1400\n", 1420.0)]
+        invalid += [{"client_address": value} for value in
+                    ("10.5.0.0/30", "10.5.0.3/30", "10.5.0.2/24", "10.5.0.2", "::1/32", 32)]
+        invalid += [{key: value} for key in ("port", "listen_port") for value in (0, 65536, True, "abc")]
+        with patch.object(agent, "command") as command, patch.object(agent, "save_node") as save:
+            for fields in invalid:
+                with self.subTest(fields=fields), self.assertRaises(agent.AgentError):
+                    self.create_peer(**fields)
+            command.assert_not_called()
+            save.assert_not_called()
+        self.assertFalse((self.root / "exits").exists())
+
+    def test_custom_pool_checks_host_routes_and_other_peers(self):
+        self.provisioning_host(routes=["10.77.0.0/16"])
+        with self.assertRaisesRegex(agent.ExitConflict, "overlaps"):
+            self.create_peer(client_address="10.77.8.2/32")
+        self.assertFalse((self.root / "exits").exists())
+        first = self.create_peer(client_address="10.78.8.2/32")
+        with self.assertRaisesRegex(agent.ExitConflict, "overlaps"):
+            self.create_peer(**self.addresses[1], client_address="10.78.8.1/30")
+        self.assertEqual(len(agent.nodes()), 1)
+        self.assertEqual(agent.nodes()[0]["id"], first["id"])
+
+    def test_port_allocator_checks_protocol_address_and_managed_reservations(self):
+        listeners = "UNCONN 0 0 0.0.0.0:49152 0.0.0.0:*\nLISTEN 0 128 [::]:443 [::]:*\n"
+        self.provisioning_host(listeners=listeners)
+        existing = [{"protocol": "wireguard", "port": 49153, **self.addresses[1]}]
+        with patch.object(agent.secrets, "randbelow", return_value=0):
+            self.assertEqual(agent.select_port(existing, "wireguard", "203.0.113.8", "203.0.113.8", None), 49154)
+            self.assertEqual(agent.select_port([], "sstp", "203.0.113.8", "203.0.113.8", ""), 49153)
+        for proto, port in (("sstp", 443), ("wireguard", 49152), ("wireguard", 49153)):
+            with self.subTest(proto=proto, port=port), self.assertRaises(agent.ExitConflict):
+                agent.select_port(existing, proto, "203.0.113.8", "203.0.113.8", port)
+        self.assertEqual(agent.select_port([], "sstp", "203.0.113.8", "203.0.113.8", 8443), 8443)
+
+    def test_sstp_prefers_443_and_allows_listener_on_another_ipv4(self):
+        self.provisioning_host(listeners="LISTEN 0 128 203.0.113.9:443 0.0.0.0:*\n")
+        self.assertEqual(agent.select_port([], "sstp", "203.0.113.8", "203.0.113.8", None), 443)
+
+    def test_unavailable_listeners_fail_before_files_or_metadata_are_written(self):
+        with patch.object(agent, "command", side_effect=agent.AgentError("ss failed")):
+            with self.assertRaisesRegex(agent.AgentError, "inspect host listeners"):
+                self.create_peer()
+        self.assertEqual(agent.nodes(), [])
+        self.assertFalse((self.root / "exits").exists())
+
+    def test_removed_peer_releases_custom_pool_port_and_routing_table(self):
+        self.provisioning_host()
+        first = self.create_peer(port=51820, client_address="10.77.8.2/32")
+        with patch.object(agent, "down") as down:
+            self.assertEqual(agent.operate({"action": "remove", "id": first["id"]}), {"removed": first["id"]})
+        down.assert_called_once()
+        self.assertEqual(agent.nodes(), [])
+        self.assertFalse(agent.node_dir(first).exists())
+        second = self.create_peer(port=51820, client_address="10.77.8.2/32")
+        self.assertEqual((second["pool"], second["table"], second["port"]),
+                          (first["pool"], first["table"], first["port"]))
+
+    def test_create_request_id_recovers_a_lost_response_without_reprovisioning(self):
+        self.provisioning_host()
+        request_id = "1234567890abcdef" * 2
+        first = self.create_peer(request_id=request_id)
+        with patch.object(agent, "command") as command:
+            second = self.create_peer(request_id=request_id)
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(len(agent.nodes()), 1)
+        self.assertEqual(command.call_count, 2)
+        self.assertTrue(all(call.args[0] == "systemctl" and call.args[1] in ("is-active", "is-enabled")
+                            for call in command.call_args_list))
+        with self.assertRaises(agent.ExitConflict):
+            self.create_peer(request_id=request_id, label="Another exit")
+        with self.assertRaises(agent.AgentError):
+            self.create_peer(request_id="invalid")
+
+    def test_failed_provisioning_releases_allocations_for_retry(self):
+        self.provisioning_host()
+        with patch.object(agent, "service", side_effect=[agent.AgentError("start failed"),
+                                                        subprocess.CompletedProcess([], 0, "")]):
+            with self.assertRaisesRegex(agent.AgentError, "start failed"):
+                self.create_peer(port=51820, client_address="10.77.8.2/32")
+        self.assertEqual(agent.nodes(), [])
+        self.assertEqual(list((self.root / "exits").iterdir()), [])
+        self.create_peer(port=51820, client_address="10.77.8.2/32")
+
+    def test_sstp_credentials_validate_before_tls_generation(self):
+        self.enterContext(patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")))
+        with patch.object(agent, "command") as command, patch.object(agent, "generate_tls") as tls:
+            for key in ("username", "password"):
+                for value in ("line\nbreak", "has spaces", 'quote"', "slash\\", "#comment", "x" * 257, 4):
+                    with self.subTest(key=key, value=value), self.assertRaises(agent.AgentError):
+                        self.create_peer(protocol="sstp", **{key: value})
+            command.assert_not_called()
+            tls.assert_not_called()
+        self.assertFalse((self.root / "exits").exists())
+
+    def test_sstp_optional_credentials_mtu_and_address_reach_export(self):
+        self.provisioning_host()
+        self.enterContext(patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")))
+        cert, key = self.root / "cert.pem", self.root / "key.pem"
+        cert.write_text("certificate")
+        key.write_text("private key")
+        with patch.object(agent, "validate_sstp_certificate"):
+            node = self.create_peer(protocol="sstp", username="router-user", password="router-secret",
+                                    mtu=1380, client_address="10.77.8.1/32", cert=str(cert), key=str(key))
+        self.assertEqual(node["port"], 443)
+        directory = agent.node_dir(node)
+        config = json.loads(agent.operate({"action": "export", "id": node["id"]})["config"])
+        self.assertEqual((config["user"], config["password"], config["mtu"], config["client_address"]),
+                         ("router-user", "router-secret", 1380, "10.77.8.1/32"))
+        self.assertEqual((directory / "chap-secrets").read_text(), "router-user * router-secret 10.77.8.1\n")
+        self.assertIn("mtu=1380\nmru=1380", (directory / "sstp.conf").read_text())
+        self.assertNotIn("password", agent.read_node(node["id"]))
+        self.assertNotIn("router-secret", json.dumps(agent.operate({"action": "list"})))
+        self.assertIn("client_address", agent.operate({"action": "list"})["create_options"])
+        with patch.object(agent, "down"):
+            agent.operate({"action": "remove", "id": node["id"]})
+        self.assertFalse(directory.exists())
+
+    def test_blank_sstp_credentials_generate_independently(self):
+        cert, key = self.root / "cert.pem", self.root / "key.pem"
+        cert.write_text("certificate")
+        key.write_text("private key")
+        node = {"id": "ef00000001", "endpoint": "203.0.113.8", "address": "203.0.113.8",
+                "port": 443, "local": "10.245.0.1", "remote": "10.245.0.2"}
+        agent.node_dir(node).mkdir(parents=True)
+        for user, password, expected_user, expected_password in (("", " ", node["id"], "generated-secret"),
+                                                                ("router", None, "router", "generated-secret"),
+                                                                (None, "custom-secret", node["id"], "custom-secret")):
+            with self.subTest(user=user, password=password), patch.object(agent, "validate_sstp_certificate"), \
+                    patch.object(agent.secrets, "token_urlsafe", return_value="generated-secret"):
+                agent.configure_sstp(node, {"username": user, "password": password, "cert": str(cert), "key": str(key)})
+            profile = json.loads((agent.node_dir(node) / "client.json").read_text())
+            self.assertEqual((profile["user"], profile["password"]), (expected_user, expected_password))
+            self.assertEqual(profile["mtu"], 1460)
+            self.assertEqual(profile["client_address"], "10.245.0.2/32")
+
     def test_edit_wireguard_endpoint_keeps_keys_and_rolls_back(self):
         node = {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8",
                 "endpoint": "203.0.113.8", "port": 51820, "label": "Old"}

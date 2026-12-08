@@ -125,12 +125,12 @@
         h2 { margin: 0; font-size: 16px; color: var(--text); font-weight: 700; }
         .grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
             gap: 12px;
         }
         .peers-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
             gap: 14px;
         }
         .peer-card {
@@ -786,7 +786,7 @@
         .relay-icon[data-icon="remove"] { background: #3c2226; color: #ffdad6; border-color: #6e353c; }
         .relay-icon[data-icon="install"], .relay-icon[data-icon="extract"] { background: #1e3328; color: #d8f3e4; border-color: #35664c; }
         .relay-icon svg { width: 17px; height: 17px; }
-        .relay-board-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+        .relay-board-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
         .relay-board-head p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
         .relay-board-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
         .relay-board-count { padding: 4px 10px; border-radius: 999px; background: #241c1e; color: #f3e8ea; font-size: 12px; font-weight: 700; white-space: nowrap; }
@@ -907,7 +907,42 @@
         }
         #agentNodeForm[hidden], #agentNodeForm [hidden] { display: none; }
         #agentNodeFormTitle, #agentTlsHint { grid-column: 1 / -1; }
-        .wireguard-tab-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .wireguard-tab-actions, .section-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+        .wireguard-subtabs { display: flex; gap: 8px; padding: 6px; margin-block: 16px 20px; background: var(--card-inner); border: 1px solid var(--border); border-radius: 12px; }
+        .wireguard-subtabs button { flex: 1; min-width: 0; min-height: 44px; background: transparent; border-color: transparent; box-shadow: none; }
+        .wireguard-subtabs [aria-selected="true"] { background: #2a3d33; border-color: #476554; color: #d8f3e4; }
+        .wireguard-group[hidden] { display: none; }
+        #wireguardLegacyCards { margin-top: 20px; }
+        #tunnelCreateDialog { width: min(760px, calc(100% - 24px)); }
+        #tunnelCreateForm .tunnel-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 20px; }
+        #tunnelCreateForm .tunnel-wide { grid-column: 1 / -1; }
+        #tunnelCreateForm :is(input, select) { width: 100%; min-width: 0; max-width: none; min-height: 44px; }
+        #tunnelCreateForm label { align-content: start; gap: 8px; }
+        #tunnelCreateForm details { border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+        #tunnelCreateForm summary { cursor: pointer; font-size: 13px; font-weight: 700; }
+        #tunnelCreateForm details .tunnel-fields { margin-top: 18px; }
+        #tunnelCreateForm .interface-edit-body { gap: 20px; }
+        #tunnelCreateForm footer { flex-shrink: 0; }
+        #tunnelCreateStatus:not(:empty) { margin-bottom: 14px; max-height: 20vh; overflow: auto; }
+        #tunnelCreateForm .interface-edit-actions { gap: 12px; }
+        #tunnelCreateForm .interface-edit-actions button { min-height: 44px; padding-inline: 18px; }
+        #tunnelCreateForm .tunnel-help { line-height: 1.9; }
+        #tunnelCreateForm .tunnel-router-path { display: grid; gap: 18px; }
+        #tunnelCreateForm [hidden] { display: none; }
+        .grid > *, .peers-grid > *, .card, .tab-panel { min-width: 0; }
+        :is(input, select, textarea) { max-width: 100%; }
+        .exit-config { gap: 16px; margin-block: 18px; align-items: end; }
+        .exit-config-name { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+        #sstpTools { width: min(640px, calc(100% - 24px)); max-height: calc(100dvh - 24px); overflow: auto; }
+        #sstpProbeForm { display: grid; gap: 14px; }
+        #sstpProbeForm label { display: grid; gap: 8px; min-width: 0; }
+        #sstpProbeForm :is(input, select) { width: 100%; min-width: 0; min-height: 44px; }
+        #sstpCards .section-actions { margin-top: auto; }
+        @media (max-width: 560px) {
+            #tunnelCreateForm .tunnel-fields { grid-template-columns: minmax(0, 1fr); }
+            .wireguard-tab-actions, .section-actions { width: 100%; }
+            .wireguard-tab-actions button, .section-actions button { flex: 1 1 auto; }
+        }
         #interfaceCards .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         .uplink-dns { display: grid; gap: 4px; margin-top: 8px; }
         .uplink-dns-head { display: flex; align-items: center; gap: 8px; }
@@ -1005,13 +1040,13 @@
         #interfaceEditor input[type="checkbox"] { margin: 0; width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
         #interfaceEditor small { color: var(--muted); font-size: 11px; }
         .interface-edit-footer { border-top: 1px solid var(--border); }
-        .interface-edit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .interface-edit-actions { display: flex; flex-wrap: wrap; gap: 12px; }
         .interface-edit-actions button[type="submit"] { background: var(--accent); color: var(--bg); font-weight: 700; }
         #interfaceEditStatus { margin: 0 0 8px; max-height: 20vh; overflow: auto; font-size: 13px; }
         #interfaceEditStatus:empty { display: none; }
         .interface-tool-dialog label, .interface-game-test { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
         .interface-tool-dialog [hidden] { display: none; }
-        .interface-tool-dialog input { width: 100%; min-width: 0; min-height: 40px; }
+        .interface-tool-dialog input, .interface-tool-dialog select { width: 100%; min-width: 0; min-height: 44px; }
         .interface-tool-dialog input[type="number"] { max-width: 150px; }
         .interface-tool-dialog p { margin: 0; }
         .interface-tool-dialog header p, .interface-tool-dialog small { color: var(--muted); font-size: 12px; }
@@ -1353,7 +1388,7 @@
         <section class="card">
             <div class="relay-board-head">
                 <h2>SSTP Interfaces</h2>
-                <div>
+                <div class="section-actions">
                     <button id="sstpAdd" type="button" class="success compact">ایجاد اینترفیس جدید</button>
                     <button id="sstpRefresh" type="button" class="info compact">همگام‌سازی</button>
                 </div>
@@ -1365,11 +1400,11 @@
             <form id="sstpForm">
                 <header>
                 <h2 id="sstpEditorTitle">تنظیمات SSTP</h2>
-                <p id="sstpEditorHint" class="muted">آدرس سرور، نام کاربری و رمز دریافتی از سرویس‌دهنده را وارد کنید. نام اتصال و تنظیمات فنی آماده می‌شوند.</p>
+                <p id="sstpEditorHint" class="muted">تنظیمات اتصال ذخیره‌شده روی روتر را ویرایش کنید.</p>
                 </header>
                 <div class="sstp-body">
                 <div class="sstp-fields">
-                    <label class="sstp-wide">آدرس سرور <input name="endpoint" required dir="ltr" placeholder="vpn.example.com" autocomplete="off" spellcheck="false"><small>IPv4 عمومی یا نام دامنه‌ای که سرویس‌دهنده به شما داده است.</small></label>
+                    <label class="sstp-wide">آدرس سرور <input name="endpoint" required dir="ltr" placeholder="vpn.example.com" autocomplete="off" spellcheck="false"><small>IPv4 عمومی یا نام دامنهٔ سرور ExitFlow.</small></label>
                     <label>نام کاربری <input name="user" required maxlength="128" dir="ltr" autocomplete="off" spellcheck="false"></label>
                     <label>رمز عبور <input name="password" type="password" autocomplete="new-password" maxlength="256"><small id="sstpPasswordHint">رمز حساب SSTP روی سرور را وارد کنید.</small></label>
                     <label id="sstpAliasField" hidden>نام نمایشی (اختیاری) <input name="alias" maxlength="60" placeholder="مثلاً سرور آلمان"><small>برای تشخیص راحت‌تر اتصال در فهرست.</small></label>
@@ -1378,7 +1413,7 @@
                 </div>
                 <details id="sstpAdvanced" hidden>
                     <summary>تنظیمات پیشرفته و امنیت</summary>
-                    <p class="muted">مقادیر آماده برای شروع مناسب‌اند؛ فقط اگر سرویس‌دهنده مقدار دیگری داده است، تغییرشان دهید.</p>
+                    <p class="muted">مقادیر اتصال و مسیر مستقیم روتر را در صورت نیاز تغییر دهید.</p>
                     <div class="sstp-fields">
                     <label>نام اینترفیس <input name="name" required pattern="[A-Za-z0-9._\-]{1,30}" dir="ltr"></label>
                     <label>پورت TCP <input name="port" type="number" min="1" max="65535" value="443" required></label>
@@ -1440,13 +1475,16 @@
                 </div>
             </section>
             <p id="mullvadUpstreamStatus" role="status"></p>
+            <div class="wireguard-subtabs" role="tablist" aria-label="گروه اینترفیس‌های وایرگارد">
+                <button type="button" id="wireguardNewTab" role="tab" aria-selected="true" aria-controls="wireguardNewPanel" data-wireguard-tab="new">اینترفیس‌های جدید</button>
+                <button type="button" id="wireguardLegacyTab" role="tab" aria-selected="false" aria-controls="wireguardLegacyPanel" data-wireguard-tab="legacy" tabindex="-1">اینترفیس‌های قدیمی</button>
+            </div>
             <div id="interfaceCards">
-                <section class="wireguard-group" aria-labelledby="wireguardNewHeading">
+                <section id="wireguardNewPanel" class="wireguard-group" role="tabpanel" aria-labelledby="wireguardNewTab" tabindex="0">
                     <h3 id="wireguardNewHeading">اینترفیس‌های جدید WireGuard</h3>
                     <div id="wireguardNewCards" class="client-cards"></div>
                 </section>
-                <hr class="wireguard-groups-divider">
-                <section class="wireguard-group" aria-labelledby="wireguardLegacyHeading">
+                <section id="wireguardLegacyPanel" class="wireguard-group" role="tabpanel" aria-labelledby="wireguardLegacyTab" tabindex="0" hidden>
                     <h3 id="wireguardLegacyHeading">اینترفیس‌های قدیمی WireGuard</h3>
                     <p class="muted">هر اینترفیس دو آدرس DNS دارد. هر دو را در تنظیمات کنسول وارد کنید و مسیر کنسول را روی اینترنت عادی بگذارید. پرس‌وجوی DNS و ترافیک سرورهای بازی همان کنسول از این خروجی می‌رود؛ مثل GearUP بقیهٔ تونل کامل روشن نمی‌شود. نقطهٔ سبز وقتی چشمک می‌زند که کلاینتی در حال استفاده از این DNS است.</p>
                     <form id="exitConfigForm" class="exit-config">
@@ -1603,6 +1641,50 @@
 </div>
 
 <!-- Diagnostic & MTR Modal -->
+<dialog id="tunnelCreateDialog" class="interface-tool-dialog" aria-labelledby="tunnelCreateTitle" aria-describedby="tunnelCreateHint">
+    <form id="tunnelCreateForm">
+        <header>
+            <h2 id="tunnelCreateTitle">ایجاد اینترفیس</h2>
+            <p id="tunnelCreateHint" class="tunnel-help">سرور ExitFlow را انتخاب کنید. اینترفیس روی سرور ساخته می‌شود و روتر به آن متصل می‌شود. فیلدهای اختیاریِ خالی خودکار مقداردهی می‌شوند.</p>
+        </header>
+        <div class="interface-edit-body">
+            <div class="tunnel-fields">
+                <label class="tunnel-wide">سرور ExitFlow <select name="server" required></select><small>سرورها را از بخش «سرورهای ExitFlow» و با لینک اتصال ثبت کنید.</small></label>
+                <label class="tunnel-wide">آدرس خروجی سرور <select name="address" required></select><small id="tunnelSlotHint">هر آدرس سرور برای هر پروتکل یک خروجی دارد.</small></label>
+                <label class="tunnel-wide" id="tunnelEndpointField" hidden>IPv4 عمومی سرور <input name="endpoint" dir="ltr" placeholder="203.0.113.10"><small>برای سرور پشت NAT، آدرس عمومی متناظر با خروجی انتخاب‌شده را وارد کنید.</small></label>
+                <label class="tunnel-wide">نام اینترفیس (اختیاری) <input name="name" dir="ltr" pattern="[A-Za-z0-9._\-]{1,30}" maxlength="30" placeholder="خودکار" autocomplete="off"><small>نام یکتا برای این اتصال روی روتر.</small></label>
+            </div>
+            <div id="tunnelRouterPath" class="tunnel-router-path" hidden>
+                <div class="tunnel-fields">
+                    <label>مسیر اینترنت مستقیم <select name="uplink"></select></label>
+                    <label>دروازهٔ اینترنت <input name="gateway" dir="ltr" placeholder="192.168.1.1"></label>
+                </div>
+                <small>مسیر اتصال روتر به سرور؛ از مسیر فعال اینترنت تشخیص داده می‌شود و قابل تغییر است.</small>
+            </div>
+            <details>
+                <summary>تنظیمات اختیاری اتصال</summary>
+                <div class="tunnel-fields">
+                    <label>پورت سرور <input name="port" type="number" min="1" max="65535" dir="ltr" placeholder="انتخاب خودکار پورت آزاد"></label>
+                    <label>MTU <input name="mtu" type="number" min="1280" max="1500" dir="ltr" placeholder="مقدار مناسب پروتکل"></label>
+                    <label>DNS <input name="dns" dir="ltr" placeholder="1.1.1.1"><small id="tunnelDnsHint">IPv4 عمومی DNS.</small></label>
+                    <label>Address روتر در تونل <input name="client_address" dir="ltr" placeholder="10.245.0.2/30"><small>خالی: انتخاب خودکار شبکهٔ خصوصی بدون تداخل؛ مقدار دستی یک آدرس میزبان با /30 یا /32 است.</small></label>
+                    <label data-tunnel-wg>Listen Port روتر <input name="listen_port" type="number" min="1" max="65535" dir="ltr" placeholder="انتخاب خودکار"></label>
+                    <label data-tunnel-sstp hidden>نام کاربری (اختیاری) <input name="username" dir="ltr" maxlength="128" autocomplete="off" placeholder="ساخت خودکار"></label>
+                    <label data-tunnel-sstp hidden>رمز عبور (اختیاری) <input name="password" type="password" maxlength="256" autocomplete="new-password" placeholder="ساخت خودکار"></label>
+                </div>
+            </details>
+        </div>
+        <footer class="interface-edit-footer">
+            <p id="tunnelCreateStatus" role="status" aria-live="polite"></p>
+            <div class="interface-edit-actions">
+                <button type="submit" id="tunnelCreateSave" class="success">ساخت روی سرور و اتصال روتر</button>
+                <button type="button" id="tunnelCreateCancel">بستن</button>
+                <button type="button" id="tunnelCreateAbandon" hidden>صرف‌نظر از اتصال روتر</button>
+            </div>
+        </footer>
+    </form>
+</dialog>
+
 <div class="modal-backdrop" id="diagModal" hidden role="dialog" aria-modal="true" aria-labelledby="diagModalTitle">
     <div class="modal-card">
         <div class="modal-head">
@@ -2141,7 +2223,7 @@
     const newWireguardInterfaceTag = 'Exitflow WireGuard interface';
 
     function isNewWireguardInterface(iface) {
-        return iface.comment === newWireguardInterfaceTag;
+        return iface.comment === newWireguardInterfaceTag || String(iface.comment || '').startsWith(newWireguardInterfaceTag + ' ');
     }
 
     function isManagedWireguardInterface(iface) {
@@ -2423,6 +2505,318 @@
         paintAgentServers();
     }
 
+    const tunnelCreateDialog = document.getElementById('tunnelCreateDialog');
+    const tunnelCreateForm = document.getElementById('tunnelCreateForm');
+    const tunnelCreateStatus = document.getElementById('tunnelCreateStatus');
+    let tunnelDraft = null;
+    let tunnelCreating = false;
+    let tunnelInventoryRequest = 0;
+
+    function showWireguardGroup(group, focus = false) {
+        const tabs = [...document.querySelectorAll('[data-wireguard-tab]')];
+        for (const tab of tabs) {
+            const selected = tab.dataset.wireguardTab === group;
+            tab.setAttribute('aria-selected', String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+            document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+            if (selected && focus) tab.focus();
+        }
+    }
+
+    async function loadTunnelAddresses() {
+        const request = ++tunnelInventoryRequest;
+        const fields = tunnelCreateForm.elements;
+        const connection = agentServers.find(server => String(server.id) === fields.namedItem('server').value);
+        const select = fields.namedItem('address');
+        select.replaceChildren(new Option('در حال دریافت آدرس‌های سرور…', ''));
+        select.disabled = true;
+        document.getElementById('tunnelCreateSave').disabled = true;
+        setText(tunnelCreateStatus, '');
+        try {
+            const inventory = await agentCall({ action: 'list' }, connection);
+            if (request !== tunnelInventoryRequest || !tunnelDraft) return;
+            if (!inventory.create_options?.includes('request_id')) {
+                throw new Error('نسخهٔ ExitFlow سرور از فرم جدید پشتیبانی نمی‌کند؛ ابتدا از منوی Update روی سرور، آن را به‌روزرسانی کنید.');
+            }
+            tunnelDraft.connection = connection;
+            tunnelDraft.inventory = inventory;
+            tunnelDraft.addresses = agentPeerSlots(inventory).filter(slot => slot.protocol === tunnelDraft.protocol
+                && slot.available && !slot.peer_id).flatMap(slot => slot.uplinks.map(uplink => ({
+                    address: slot.address, interface: uplink
+                })));
+            select.replaceChildren(new Option('انتخاب آدرس خروجی', ''), ...tunnelDraft.addresses.map((row, index) =>
+                new Option(row.address + ' · ' + row.interface, String(index))));
+            if (tunnelDraft.addresses.length === 1) select.value = '0';
+            select.disabled = !tunnelDraft.addresses.length;
+            document.getElementById('tunnelCreateSave').disabled = !tunnelDraft.addresses.length;
+            document.getElementById('tunnelSlotHint').textContent = inventory.sstp === false && tunnelDraft.protocol === 'sstp'
+                ? 'SSTP روی این سرور نصب نشده است؛ نصب سرور را با پشتیبانی SSTP تکمیل کنید.'
+                : tunnelDraft.addresses.length ? 'آدرس و کارت شبکه‌ای که ترافیک تونل از آن خارج می‌شود.'
+                    : 'آدرس خالی برای این پروتکل وجود ندارد؛ خروجی‌های موجود را در بخش سرورها مدیریت کنید.';
+            updateTunnelEndpoint();
+        } catch (error) {
+            if (request === tunnelInventoryRequest) {
+                select.replaceChildren(new Option('دریافت آدرس‌ها ناموفق بود', ''));
+                setText(tunnelCreateStatus, error.message);
+            }
+        }
+    }
+
+    function updateTunnelEndpoint() {
+        const fields = tunnelCreateForm.elements;
+        const index = fields.namedItem('address').value;
+        const address = index === '' ? '' : tunnelDraft?.addresses?.[Number(index)]?.address;
+        const needed = Boolean(address && !sstpPublicIp(address));
+        document.getElementById('tunnelEndpointField').hidden = !needed;
+        fields.namedItem('endpoint').required = needed;
+        if (!needed) fields.namedItem('endpoint').value = '';
+    }
+
+    async function openTunnelCreate(protocol) {
+        if (!monitoring) throw new Error('ابتدا به روتر متصل شوید.');
+        if ((tunnelDraft?.node || tunnelDraft?.createRequest) && tunnelDraft.protocol !== protocol) {
+            throw new Error('اتصال قبلی روی سرور ساخته شده است؛ ابتدا اتصال همان پروتکل را تکمیل کنید.');
+        }
+        if (tunnelDraft?.node || tunnelDraft?.createRequest) {
+            tunnelCreateDialog.showModal();
+            return;
+        }
+        await readAgentServers();
+        tunnelCreateForm.reset();
+        tunnelCreateForm.querySelector('details').open = false;
+        const session = sstpSession();
+        const draft = tunnelDraft = { protocol, session };
+        const fields = tunnelCreateForm.elements;
+        for (const field of tunnelCreateForm.querySelectorAll('input, select')) field.disabled = false;
+        const sstp = protocol === 'sstp';
+        tunnelCreateForm.querySelectorAll('[data-tunnel-wg]').forEach(field => { field.hidden = sstp; });
+        tunnelCreateForm.querySelectorAll('[data-tunnel-sstp]').forEach(field => { field.hidden = !sstp; });
+        document.getElementById('tunnelCreateTitle').textContent = 'ایجاد اینترفیس جدید ' + (sstp ? 'SSTP' : 'WireGuard');
+        document.getElementById('tunnelDnsHint').textContent = sstp ? 'یک IPv4 عمومی DNS.' : 'یک یا دو IPv4 برای DNS این خروجی، جداشده با ویرگول.';
+        document.getElementById('tunnelRouterPath').hidden = !sstp;
+        fields.namedItem('uplink').required = fields.namedItem('gateway').required = sstp;
+        const picker = fields.namedItem('server');
+        picker.replaceChildren(new Option('انتخاب سرور ثبت‌شده', ''),
+            ...agentServers.map(server => new Option(server.label + ' · ' + server.host, String(server.id))));
+        const current = agentServers[Number(agentPicker.value)] || agentServers[0];
+        if (current) picker.value = String(current.id);
+        document.getElementById('tunnelCreateSave').textContent = 'ساخت روی سرور و اتصال روتر';
+        document.getElementById('tunnelCreateAbandon').hidden = true;
+        document.getElementById('tunnelCreateSave').disabled = true;
+        setText(tunnelCreateStatus, agentServers.length ? '' : 'ابتدا سرور ExitFlow را در بخش سرورها ثبت کنید.');
+        tunnelCreateDialog.showModal();
+        if (sstp) {
+            try {
+                const [capabilities, routes, addresses] = await Promise.all([
+                    sstpCapabilities(session),
+                    sstpList(session, '/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled,distance'),
+                    sstpList(session, '/ip/address?.proplist=address,interface,disabled')
+                ]);
+                if (tunnelDraft !== draft || !tunnelCreateDialog.open) return;
+                draft.capabilities = capabilities;
+                const choices = sstpPathChoices(routes, addresses, capabilities.uplinks);
+                const uplink = fields.namedItem('uplink');
+                uplink.replaceChildren(new Option('انتخاب مسیر اینترنت', ''),
+                    ...capabilities.uplinks.map(row => new Option(row.name, row.name)));
+                const path = sstpPreferredPath(choices);
+                if (path) uplink.value = path.uplink;
+                uplink.onchange = () => { fields.namedItem('gateway').value = sstpPreferredPath(choices, uplink.value)?.gateway || ''; };
+                uplink.onchange();
+            } catch (error) {
+                if (tunnelDraft === draft) setText(tunnelCreateStatus, error.message);
+                return;
+            }
+        }
+        if (current) await loadTunnelAddresses();
+    }
+
+    async function importTunnelCa(session, pem) {
+        if (!/^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*$/.test(pem)) {
+            throw new Error('گواهی CA دریافتی از سرور نامعتبر است.');
+        }
+        const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, '')), char => char.charCodeAt(0));
+        const fingerprint = [...new Uint8Array(await crypto.subtle.digest('SHA-256', der))]
+            .map(byte => byte.toString(16).padStart(2, '0')).join('');
+        const find = async () => (await sstpList(session, '/certificate?.proplist=.id,name,fingerprint,authority,trusted'))
+            .find(row => String(row.fingerprint || '').replace(/:/g, '').toLowerCase() === fingerprint && isTrue(row.authority));
+        let certificate = await find();
+        if (!certificate) {
+            const name = 'exitflow-ca-' + crypto.randomUUID().replaceAll('-', '') + '.pem';
+            let file;
+            try {
+                await sstpApi(session, '/file', 'PUT', { name, type: 'file' });
+                file = (await sstpList(session, '/file?.proplist=.id,name')).find(row => row.name === name);
+                if (!file) throw new Error('ساخت فایل موقت گواهی روی روتر تأیید نشد.');
+                await sstpApi(session, sstpRowPath('/file', file), 'PATCH', { contents: pem });
+                await sstpApi(session, '/certificate/import', 'POST', { 'file-name': name, passphrase: '' });
+                certificate = await find();
+                if (!certificate) throw new Error('اثر انگشت گواهی واردشده با سرور مطابقت ندارد.');
+            } finally {
+                if (file) await sstpApi(session, sstpRowPath('/file', file), 'DELETE');
+            }
+        }
+        if (!isTrue(certificate.trusted)) {
+            await sstpApi(session, sstpRowPath('/certificate', certificate), 'PATCH', { trusted: 'yes' });
+        }
+        return certificate.name;
+    }
+
+    async function connectProvisionedTunnel(draft, result) {
+        const session = draft.session;
+        if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرده است؛ به روتر قبلی وصل شوید و دوباره تلاش کنید.');
+        if (draft.protocol === 'wireguard') {
+            const config = parseExitConfig(result.config);
+            if (draft.values.listen_port) config.settings['listen-port'] = draft.values.listen_port;
+            else delete config.settings['listen-port'];
+            const interfaces = await sstpList(session, wireguardPath + '?.proplist=.id,name,comment,private-key');
+            const target = interfaces.find(row => row.name === draft.name);
+            if (target && (!draft.routerStarted || !isNewWireguardInterface(target)
+                || target['private-key'] !== config.settings['private-key'])) {
+                throw new Error('نام اینترفیس روی روتر استفاده شده است.');
+            }
+            draft.routerStarted = true;
+            const tag = newWireguardInterfaceTag + ' ' + JSON.stringify({ dns: config.dns || ['1.1.1.1', '1.0.0.1'] });
+            await applyExitConfig(config, draft.name, target || null, !target, tag);
+        } else {
+            const profile = JSON.parse(result.config);
+            const ca = result.ca ? await importTunnelCa(session, result.ca) : '';
+            const capabilities = await sstpCapabilities(session);
+            const data = new Map(Object.entries({
+                name: draft.name, alias: draft.values.name || draft.node.label, endpoint: profile.endpoint,
+                port: String(profile.port), user: profile.user, password: profile.password,
+                auth: 'mschap2', ca, verify: true, mtu: String(draft.values.mtu || 1460),
+                mru: String(draft.values.mtu || 1460), keepalive: '60', dns: draft.values.dns || '1.1.1.1',
+                gateway: draft.values.gateway, uplink: draft.values.uplink, lan: '', notes: ''
+            }));
+            const { config, fields, password } = parseSstpForm(data, null, capabilities);
+            config.id = draft.sstpId ||= config.id;
+            fields.comment = SSTP_OWN + JSON.stringify(config);
+            await sstpTransaction(undo => createSstpRouter(session, config, fields, password, undo));
+        }
+    }
+
+    async function createTunnel() {
+        if (tunnelCreating || !tunnelDraft) return;
+        tunnelCreating = true;
+        const draft = tunnelDraft;
+        const save = document.getElementById('tunnelCreateSave');
+        const submitted = Object.fromEntries(new FormData(tunnelCreateForm));
+        for (const field of tunnelCreateForm.querySelectorAll('input, select')) field.disabled = true;
+        save.disabled = document.getElementById('tunnelCreateCancel').disabled = true;
+        document.getElementById('tunnelCreateAbandon').disabled = true;
+        try {
+            if (!interfaceToolConnected(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            if (!draft.node && !draft.createRequest) {
+                const values = submitted;
+                const address = values.address === '' ? null : draft.addresses?.[Number(values.address)];
+                if (!address || !draft.connection) throw new Error('سرور و آدرس خروجی را انتخاب کنید.');
+                const interfaces = await sstpList(draft.session, '/interface?.proplist=name');
+                const names = new Set(interfaces.map(row => row.name));
+                let suffix = 1;
+                while (names.has(draft.protocol + '-' + suffix)) suffix++;
+                draft.name = validateInterfaceName(values.name.trim() || draft.protocol + '-' + suffix);
+                if (!/^[A-Za-z0-9._-]{1,30}$/.test(draft.name) || names.has(draft.name)) {
+                    throw new Error('نام اینترفیس معتبر و یکتا نیست.');
+                }
+                if (draft.protocol === 'wireguard' && values.dns.trim()) {
+                    const dns = values.dns.split(',').map(value => value.trim());
+                    if (dns.length > 2 || dns.some(value => !isIpv4(value))) throw new Error('یک یا دو IPv4 معتبر برای DNS وارد کنید.');
+                }
+                if (draft.protocol === 'wireguard' && values.listen_port) {
+                    const ports = await sstpList(draft.session, wireguardPath + '?.proplist=listen-port');
+                    if (ports.some(row => Number(row['listen-port']) === Number(values.listen_port))) {
+                        throw new Error('Listen Port انتخاب‌شده روی روتر در حال استفاده است؛ آن را تغییر دهید یا خالی بگذارید.');
+                    }
+                }
+                if (draft.protocol === 'sstp') {
+                    const validation = new Map(Object.entries({ ...values, name: draft.name, endpoint: values.endpoint || address.address,
+                        user: 'generated', password: 'generated', auth: 'mschap2', verify: true, port: values.port || '443',
+                        mtu: values.mtu || '1460', mru: values.mtu || '1460', keepalive: '60', dns: values.dns || '1.1.1.1' }));
+                    parseSstpForm(validation, null, draft.capabilities);
+                }
+                draft.values = values;
+                const optional = {};
+                for (const key of ['port', 'mtu', 'dns', 'client_address', ...(draft.protocol === 'sstp' ? ['username', 'password'] : ['listen_port'])]) {
+                    if (values[key]?.trim()) optional[key] = values[key].trim();
+                }
+                draft.createRequest = { action: 'create', protocol: draft.protocol, label: draft.name,
+                    ...address, endpoint: values.endpoint.trim() || address.address, ...optional,
+                    request_id: crypto.randomUUID().replaceAll('-', '') };
+            } else if (draft.values) {
+                for (const key of draft.protocol === 'wireguard' ? ['listen_port'] : ['uplink', 'gateway']) {
+                    if (Object.hasOwn(submitted, key)) draft.values[key] = submitted[key];
+                }
+            }
+            if (!draft.node) {
+                setText(tunnelCreateStatus, 'در حال ساخت یا بازیابی اینترفیس روی سرور…');
+                draft.node = await agentCall(draft.createRequest, draft.connection);
+            }
+            setText(tunnelCreateStatus, 'اینترفیس روی سرور ساخته شد؛ در حال پیکربندی اتصال روتر…');
+            const result = await agentCall({ action: 'export', id: draft.node.id }, draft.connection);
+            await connectProvisionedTunnel(draft, result);
+            tunnelDraft = null;
+            tunnelCreateDialog.close();
+            if (draft.protocol === 'wireguard') {
+                showWireguardGroup('new');
+                showTab('interfaces');
+                await loadInterfacePanel();
+            } else {
+                showTab('sstp');
+                await refreshSstp(true);
+            }
+            showRelayToast('اتصال جدید', 'اینترفیس روی سرور ساخته و اتصال روی روتر پیکربندی شد.');
+        } catch (error) {
+            setText(tunnelCreateStatus, error.message + (draft.node
+                ? ' · خروجی سرور حفظ شده است. مسیر مستقیم یا پورت روتر را می‌توانید اصلاح و دوباره تلاش کنید. شناسه: ' + draft.node.id
+                : draft.createRequest ? ' · تلاش مجدد همان درخواست را بازیابی می‌کند. برای تغییر تنظیمات سرور، از اتصال صرف‌نظر کرده و فرم تازه باز کنید.' : ''));
+            save.textContent = draft.node ? 'تلاش مجدد اتصال روتر' : draft.createRequest ? 'تلاش مجدد ساخت و اتصال' : 'ساخت روی سرور و اتصال روتر';
+        } finally {
+            tunnelCreating = false;
+            if (!draft.node && !draft.createRequest) {
+                for (const field of tunnelCreateForm.querySelectorAll('input, select')) field.disabled = false;
+            } else {
+                for (const key of draft.protocol === 'wireguard' ? ['listen_port'] : ['uplink', 'gateway']) {
+                    tunnelCreateForm.elements.namedItem(key).disabled = false;
+                }
+            }
+            document.getElementById('tunnelCreateAbandon').hidden = !tunnelDraft?.createRequest;
+            document.getElementById('tunnelCreateAbandon').disabled = false;
+            save.disabled = document.getElementById('tunnelCreateCancel').disabled = false;
+        }
+    }
+
+    tunnelCreateForm.elements.namedItem('server').addEventListener('change', () => void loadTunnelAddresses());
+    tunnelCreateForm.elements.namedItem('address').addEventListener('change', updateTunnelEndpoint);
+    tunnelCreateForm.addEventListener('invalid', event => {
+        const advanced = event.target.closest('details');
+        if (advanced) advanced.open = true;
+    }, true);
+    tunnelCreateForm.addEventListener('submit', event => { event.preventDefault(); void createTunnel(); });
+    document.getElementById('tunnelCreateCancel').addEventListener('click', () => tunnelCreateDialog.close());
+    document.getElementById('tunnelCreateAbandon').addEventListener('click', () => {
+        tunnelDraft = null;
+        tunnelCreateDialog.close();
+        showRelayToast('اتصال روتر متوقف شد', 'خروجی احتمالی سرور حفظ شده است و از بخش سرورها قابل مدیریت است.');
+    });
+    tunnelCreateDialog.addEventListener('cancel', event => { if (tunnelCreating) event.preventDefault(); });
+    tunnelCreateDialog.addEventListener('close', () => {
+        tunnelInventoryRequest++;
+        if (!tunnelDraft?.node && !tunnelDraft?.createRequest) {
+            tunnelDraft = null;
+            tunnelCreateForm.reset();
+        }
+    });
+    for (const tab of document.querySelectorAll('[data-wireguard-tab]')) {
+        tab.addEventListener('click', () => showWireguardGroup(tab.dataset.wireguardTab));
+        tab.addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const group = event.key === 'Home' ? 'new' : event.key === 'End' ? 'legacy'
+                : tab.dataset.wireguardTab === 'new' ? 'legacy' : 'new';
+            showWireguardGroup(group, true);
+        });
+    }
+
     function bindServerAgents() {
         paintAgentServers();
         void readAgentServers().catch(error => agentResult(error.message));
@@ -2655,7 +3049,7 @@
         const [resource, interfaces, certificates] = await Promise.all([
             sstpApi(session, '/system/resource?.proplist=version'),
             sstpList(session, '/interface?.proplist=name,type,disabled'),
-            sstpList(session, '/certificate?.proplist=name,trusted,ca,expires-after')
+            sstpList(session, '/certificate?.proplist=name,trusted,authority,expires-after')
         ]);
         const version = (Array.isArray(resource) ? resource[0] : resource)?.version || '';
         if (!/^\d+\./.test(version) || parseInt(version, 10) < 7) throw new Error('SSTP به RouterOS 7 نیاز دارد.');
@@ -2663,7 +3057,7 @@
         return { version, sni: sstpHasSni(version, sample), port: Boolean(sample && Object.hasOwn(sample, 'port')),
             peerDns: Boolean(sample && Object.hasOwn(sample, 'use-peer-dns')),
             uplinks: interfaces.filter(row => sstpUplinkTypes.has(row.type) && !isTrue(row.disabled)),
-            cas: certificates.filter(row => isTrue(row.trusted) && isTrue(row.ca)) };
+            cas: certificates.filter(row => isTrue(row.trusted) && isTrue(row.authority)) };
     }
 
     async function sstpTransaction(action) {
@@ -3070,6 +3464,16 @@
         sstpEditor.showModal();
     }
 
+    async function createSstpRouter(session, config, fields, password, undo) {
+        const existing = (await readSstp(session)).get(config.id)?.row;
+        const result = existing || await sstpApi(session, SSTP_PATH, 'PUT', { ...fields, password, disabled: 'yes' });
+        const row = isInternalId(asId(result)) ? { '.id': asId(result) } : (await readSstp(session)).get(config.id)?.row;
+        if (!row) throw new Error('ایجاد اینترفیس SSTP تأیید نشد.');
+        if (!existing) undo.push(() => sstpApi(session, sstpRowPath(SSTP_PATH, row), 'DELETE'));
+        await sstpEnsurePath(session, config, undo, !existing, fields.name);
+        await sstpApi(session, sstpRowPath(SSTP_PATH, row), 'PATCH', { disabled: 'no' });
+    }
+
     async function saveSstp() {
         const session = sstpSession();
         const interfaces = await readSstp(session);
@@ -3097,13 +3501,7 @@
                 await sstpEnsurePath(session, config, undo, false, fields.name);
                 await sstpApi(session, path, 'PATCH', { ...fields, disabled, ...(password ? { password } : {}) });
             } else {
-                // Capture only the response ID. Never read unfiltered SSTP records.
-                const result = await sstpApi(session, SSTP_PATH, 'PUT', { ...fields, password, disabled: 'yes' });
-                const row = isInternalId(asId(result)) ? { '.id': asId(result) } : (await readSstp(session)).get(config.id)?.row;
-                if (!row) throw new Error('ایجاد اینترفیس SSTP تأیید نشد.');
-                undo.push(() => sstpApi(session, sstpRowPath(SSTP_PATH, row), 'DELETE'));
-                await sstpEnsurePath(session, config, undo, true, fields.name);
-                await sstpApi(session, sstpRowPath(SSTP_PATH, row), 'PATCH', { disabled: 'no' });
+                await createSstpRouter(session, config, fields, password, undo);
             }
         });
         sstpForm.elements.namedItem('password').value = '';
@@ -3219,7 +3617,7 @@
             card.className = 'client-card';
             card.innerHTML = '<div class="relay-board-head"><strong data-name></strong><span data-state></span></div>'
                 + '<p data-connection dir="ltr"></p><p data-live dir="ltr"></p><p data-probe dir="ltr"></p>'
-                + '<p data-detail></p><div data-actions></div>';
+                + '<p data-detail></p><div data-actions class="section-actions"></div>';
             return card;
         }, (card, id) => {
             const config = sstpInterfaces.get(id);
@@ -3418,7 +3816,7 @@
     }
 
     function bindSstp() {
-        document.getElementById('sstpAdd').addEventListener('click', () => void runSstpAction(() => openSstpEditor()));
+        document.getElementById('sstpAdd').addEventListener('click', () => void runSstpAction(() => openTunnelCreate('sstp')));
         document.getElementById('sstpRefresh').addEventListener('click', () => void refreshSstp(true));
         document.getElementById('sstpCancel').addEventListener('click', () => sstpEditor.close());
         sstpEditor.addEventListener('close', () => { sstpForm.elements.namedItem('password').value = ''; });
@@ -11432,6 +11830,16 @@
         { secondary: false, upstream: '1.1.1.1' },
         { secondary: true, upstream: '1.0.0.1' }
     ];
+
+    function wireguardDnsSlots(iface) {
+        try {
+            const dns = JSON.parse(String(iface.comment || '').slice(newWireguardInterfaceTag.length + 1)).dns;
+            if (isNewWireguardInterface(iface) && Array.isArray(dns) && dns.length && dns.every(isIpv4)) {
+                return CONSOLE_DNS_SLOTS.map((slot, index) => ({ ...slot, upstream: dns[index] || dns[0] }));
+            }
+        } catch { /* Existing interfaces use the default DNS pair. */ }
+        return CONSOLE_DNS_SLOTS;
+    }
     const CONSOLE_DNS_ANCHOR = '192.0.2.255';
     const CONSOLE_DNS_USE_MS = 20000;
     let interfaceDnsByName = new Map();
@@ -11490,8 +11898,8 @@
                 .some(prefix => prefixContainsIp(prefix, upstream)));
     }
 
-    function tunnelDnsWarning(peers, name) {
-        const missing = CONSOLE_DNS_SLOTS.filter(slot => !tunnelAllowsUpstream(peers, name, slot.upstream));
+    function tunnelDnsWarning(peers, name, slots = CONSOLE_DNS_SLOTS) {
+        const missing = slots.filter(slot => !tunnelAllowsUpstream(peers, name, slot.upstream));
         if (!missing.length) return '';
         const addresses = missing.map(slot => slot.upstream).join(' و ');
         return 'Peer فعال ' + addresses + ' را در AllowedIPs ندارد؛ تا باز نشود این DNS جواب نمی‌دهد';
@@ -11958,7 +12366,7 @@
             const disabled = isTrue(iface.disabled);
             try {
                 const slots = [];
-                for (const slot of CONSOLE_DNS_SLOTS) {
+                for (const slot of wireguardDnsSlots(iface)) {
                     const ip = await ensureConsoleDnsAddress(iface.name, addresses, slot.secondary);
                     const comment = consoleDnsComment(iface.name, slot.secondary);
                     await ensureConsoleDnsVip(iface.name, ip, lists, comment);
@@ -11982,7 +12390,7 @@
                 await ensureMarkedDnsRules(iface.name, slots, snapshot);
                 await ensureDnsGameJoin(iface.name, slots);
                 await ensureDnsGameRoute(iface.name);
-                const detail = tunnelDnsWarning(peers, iface.name);
+                const detail = tunnelDnsWarning(peers, iface.name, slots);
                 result.set(iface.name, { ips, ip: ips[0], state: detail ? 'warn' : 'ready', detail });
             } catch (error) {
                 result.set(iface.name, { state: 'error', detail: error.message });
@@ -12031,7 +12439,8 @@
 
     async function provisionConsoleDns(interfaces, router) {
         const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name));
-        const signature = 'dns4|' + uplinks.map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1')).sort().join('|');
+        const signature = 'dns5|' + uplinks.map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1')
+            + ':' + wireguardDnsSlots(iface).map(slot => slot.upstream).join(',')).sort().join('|');
         if (signature === consoleDnsSignature) return true;
         const ticket = ++consoleDnsTicket;
         const current = () => ticket === consoleDnsTicket && monitoring && getBaseUrl() === router;
@@ -13692,7 +14101,7 @@
             throw new Error('PersistentKeepalive نامعتبر است.');
         }
         return {
-            settings, addresses, host,
+            settings, addresses, host, dns: iface.get('dns')?.split(',').map(value => value.trim()).filter(isIpv4),
             peer: {
                 'public-key': publicKey, 'preshared-key': psk || '',
                 'endpoint-address': host, 'endpoint-port': String(port),
@@ -14278,20 +14687,7 @@
     }
 
     async function openNewWireguardInterface() {
-        const session = sstpSession();
-        const interfaces = await sstpList(session, '/interface?.proplist=name');
-        if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
-        interfaceEditTarget = null;
-        configureInterfaceEditor(true);
-        const names = new Set(interfaces.map(row => row.name));
-        let suffix = 1;
-        while (names.has('wireguard-' + suffix)) suffix++;
-        interfaceEditForm.elements.namedItem('name').value = 'wireguard-' + suffix;
-        interfaceEditMode.value = 'file';
-        interfaceEditForm.elements.namedItem('mtu').value = '1420';
-        interfacePeerEditors.replaceChildren(makePeerEditor({ 'persistent-keepalive': '25s' }, 0));
-        paintInterfaceEditMode();
-        interfaceEditor.showModal();
+        await openTunnelCreate('wireguard');
     }
 
     async function openInterfaceEditor(target) {

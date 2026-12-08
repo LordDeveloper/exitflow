@@ -886,7 +886,11 @@
         .uplink-modem { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
         .uplink-modem small { line-height: 1.5; }
         .relay-peer .uplink-modem { margin-top: 2px; }
-        #interfaceCards { margin-top: 12px; }
+        #interfaceCards { margin-top: 16px; }
+        .wireguard-groups-divider { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
+        .wireguard-group h3 { margin: 0 0 10px; }
+        .wireguard-group .empty { margin: 0; }
+        .wireguard-tab-actions { display: flex; flex-wrap: wrap; gap: 8px; }
         #interfaceCards .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         .uplink-dns { display: grid; gap: 4px; margin-top: 8px; }
         .uplink-dns-head { display: flex; align-items: center; gap: 8px; }
@@ -1284,7 +1288,7 @@
             <div class="relay-board-head">
                 <h2>SSTP Interfaces</h2>
                 <div>
-                    <button id="sstpAdd" type="button" class="success compact">افزودن SSTP</button>
+                    <button id="sstpAdd" type="button" class="success compact">ایجاد اینترفیس جدید</button>
                     <button id="sstpRefresh" type="button" class="info compact">همگام‌سازی</button>
                 </div>
             </div>
@@ -1348,28 +1352,40 @@
             <section class="relay-settings-panel" aria-label="تنظیمات خروجی">
                 <div class="relay-board-head">
                     <h2>WireGuard Interfaces</h2>
-                    <button type="button" id="interfacePingAllBtn" class="info compact" disabled>پینگ همگانی</button>
+                    <div class="wireguard-tab-actions">
+                        <button type="button" id="wireguardAdd" class="success compact">ایجاد اینترفیس جدید</button>
+                        <button type="button" id="interfacePingAllBtn" class="info compact" disabled>پینگ همگانی</button>
+                    </div>
                 </div>
-                <p class="muted">هر اینترفیس دو آدرس DNS دارد. هر دو را در تنظیمات کنسول وارد کنید و مسیر کنسول را روی اینترنت عادی بگذارید. پرس‌وجوی DNS و ترافیک سرورهای بازی همان کنسول از این خروجی می‌رود؛ مثل GearUP بقیهٔ تونل کامل روشن نمی‌شود. نقطهٔ سبز وقتی چشمک می‌زند که کلاینتی در حال استفاده از این DNS است.</p>
-                <form id="exitConfigForm" class="exit-config">
-                    <label class="exit-drop" for="exitConfigFile">
-                        <span class="exit-drop-title">فایل کانفیگ WireGuard</span>
-                        <span class="exit-drop-hint" id="exitConfigName">فایل‌های کانفیگ را اینجا رها کنید یا برای انتخاب کلیک کنید</span>
-                        <input type="file" id="exitConfigFile" accept=".conf,.ini,text/plain" multiple required>
-                    </label>
-                    <label class="exit-config-name"><span>نام اینترفیس</span>
-                        <input id="exitInterfaceName" dir="ltr" required maxlength="63" autocomplete="off">
-                    </label>
-                    <button type="submit">اعمال کانفیگ</button>
-                    <label class="exit-keepalive">Persistent Keepalive (ثانیه)
-                        <input id="exitKeepalive" type="number" min="0" max="65535" step="1" dir="ltr" value="1" placeholder="۱ ثانیه">
-                    </label>
-                </form>
-
             </section>
-            <button type="button" id="applyConsoleDnsBtn">اعمال تنظیمات DNS کنسول</button>
             <p id="mullvadUpstreamStatus" role="status"></p>
-            <div id="interfaceCards" class="client-cards"></div>
+            <div id="interfaceCards">
+                <section class="wireguard-group" aria-labelledby="wireguardNewHeading">
+                    <h3 id="wireguardNewHeading">اینترفیس‌های جدید WireGuard</h3>
+                    <div id="wireguardNewCards" class="client-cards"></div>
+                </section>
+                <hr class="wireguard-groups-divider">
+                <section class="wireguard-group" aria-labelledby="wireguardLegacyHeading">
+                    <h3 id="wireguardLegacyHeading">اینترفیس‌های قدیمی WireGuard</h3>
+                    <p class="muted">هر اینترفیس دو آدرس DNS دارد. هر دو را در تنظیمات کنسول وارد کنید و مسیر کنسول را روی اینترنت عادی بگذارید. پرس‌وجوی DNS و ترافیک سرورهای بازی همان کنسول از این خروجی می‌رود؛ مثل GearUP بقیهٔ تونل کامل روشن نمی‌شود. نقطهٔ سبز وقتی چشمک می‌زند که کلاینتی در حال استفاده از این DNS است.</p>
+                    <form id="exitConfigForm" class="exit-config">
+                        <label class="exit-drop" for="exitConfigFile">
+                            <span class="exit-drop-title">فایل کانفیگ WireGuard</span>
+                            <span class="exit-drop-hint" id="exitConfigName">فایل‌های کانفیگ را اینجا رها کنید یا برای انتخاب کلیک کنید</span>
+                            <input type="file" id="exitConfigFile" accept=".conf,.ini,text/plain" multiple required>
+                        </label>
+                        <label class="exit-config-name"><span>نام اینترفیس</span>
+                            <input id="exitInterfaceName" dir="ltr" required maxlength="63" autocomplete="off">
+                        </label>
+                        <button type="submit">اعمال کانفیگ</button>
+                        <label class="exit-keepalive">Persistent Keepalive (ثانیه)
+                            <input id="exitKeepalive" type="number" min="0" max="65535" step="1" dir="ltr" value="1" placeholder="۱ ثانیه">
+                        </label>
+                    </form>
+                    <button type="button" id="applyConsoleDnsBtn">اعمال تنظیمات DNS کنسول</button>
+                    <div id="wireguardLegacyCards" class="client-cards"></div>
+                </section>
+            </div>
         </section>
     </div>
 
@@ -1721,7 +1737,7 @@
                 <label>نام اینترفیس
                     <input id="interfaceEditName" name="name" dir="ltr" maxlength="63" required autofocus>
                 </label>
-                <label>روش ویرایش
+                <label><span id="interfaceEditModeLabel">روش ویرایش</span>
                     <select id="interfaceEditMode">
                         <option value="manual">ویرایش دستی</option>
                         <option value="file">جایگزینی کانفیگ از فایل</option>
@@ -2040,6 +2056,15 @@
     }
 
     const upstreamInterfaceTag = 'Exitflow WireGuard uplink';
+    const newWireguardInterfaceTag = 'Exitflow WireGuard interface';
+
+    function isNewWireguardInterface(iface) {
+        return iface.comment === newWireguardInterfaceTag;
+    }
+
+    function isManagedWireguardInterface(iface) {
+        return isNewWireguardInterface(iface) || iface.comment === upstreamInterfaceTag;
+    }
     const upstreamRouteTag = 'Exitflow Mullvad upstream';
     let mullvadUpstream = '';
     let upstreamInterfaces = new Set();
@@ -2169,7 +2194,8 @@
                 const result = await agentCall({ action: 'export', id: node.id });
                 if (result.protocol === 'wireguard') {
                     if (!confirm('این خروجی WireGuard به MikroTik متصل شود؟')) return;
-                    await applyExitConfig(parseExitConfig(result.config), node.id, null, true);
+                    await applyExitConfig(parseExitConfig(result.config), node.id, null, true, newWireguardInterfaceTag);
+                    await loadInterfacePanel();
                     await refreshAll();
                     showTab('interfaces');
                 } else {
@@ -3360,7 +3386,8 @@
         consoleDnsUse = new Map();
         consoleDnsSignature = '';
         consoleDnsTicket += 1;
-        interfaceCards.replaceChildren();
+        wireguardNewCards.replaceChildren();
+        wireguardLegacyCards.replaceChildren();
         interfacePingAllBtn.disabled = true;
         for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close('cancel');
         for (const backdrop of document.querySelectorAll('.modal-backdrop:not([hidden])')) backdrop.hidden = true;
@@ -7983,7 +8010,7 @@
         ]);
 
         if (!monitoring || getBaseUrl() !== router) return false;
-        upstreamInterfaces = new Set(wgList.filter(item => item.comment === upstreamInterfaceTag
+        upstreamInterfaces = new Set(wgList.filter(item => isManagedWireguardInterface(item)
             || item.name === mullvadUpstream).map(item => item.name));
         mvExitUplinks = wgList
             .filter(item => item.name && !/^mv-wg-/i.test(item.name) && !isTrue(item.disabled))
@@ -11064,6 +11091,8 @@
     }
 
     const interfaceCards = document.getElementById('interfaceCards');
+    const wireguardNewCards = document.getElementById('wireguardNewCards');
+    const wireguardLegacyCards = document.getElementById('wireguardLegacyCards');
     const interfacePingAllBtn = document.getElementById('interfacePingAllBtn');
     const CONSOLE_DNS_BRIDGE = 'ef-dns';
     const CONSOLE_DNS_NET = '172.31.253.';
@@ -12401,7 +12430,9 @@
     }
 
     function renderInterfaceCards(interfaces) {
-        const cards = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)).map(iface => {
+        const newCards = [];
+        const legacyCards = [];
+        for (const iface of interfaces.filter(iface => !/^mv-wg-/i.test(iface.name))) {
             const selected = iface.name === mullvadUpstream;
             const disabled = isTrue(iface.disabled);
             const card = document.createElement('article');
@@ -12472,15 +12503,17 @@
                 () => openInterfaceMtu(iface, true), disabled);
             card.querySelector('footer').append(route, power, restart, ping, continuous, publicIp, traffic, mtu, game, edit, remove);
             paintUplinkDns(card, interfaceDnsByName.get(iface.name));
-            return card;
-        });
-        if (!cards.length) {
-            const empty = document.createElement('p');
-            empty.className = 'empty';
-            empty.textContent = 'هنوز اینترفیس خروجی اضافه نشده است.';
-            cards.push(empty);
+            (isNewWireguardInterface(iface) ? newCards : legacyCards).push(card);
         }
-        interfaceCards.replaceChildren(...cards);
+        for (const [container, cards] of [[wireguardNewCards, newCards], [wireguardLegacyCards, legacyCards]]) {
+            if (!cards.length) {
+                const empty = document.createElement('p');
+                empty.className = 'empty';
+                empty.textContent = 'اینترفیس WireGuard وجود ندارد.';
+                cards.push(empty);
+            }
+            container.replaceChildren(...cards);
+        }
         updateInterfaceCardStats();
     }
 
@@ -13073,7 +13106,8 @@
 
     async function loadInterfacePanel({ provisionDns = false } = {}) {
         if (!monitoring) {
-            interfaceCards.replaceChildren();
+            wireguardNewCards.replaceChildren();
+            wireguardLegacyCards.replaceChildren();
             uplinkStatus.textContent = 'ابتدا به روتر متصل شوید.';
             return false;
         }
@@ -13096,7 +13130,7 @@
                 document.getElementById('modemTabStatus').textContent = error.message;
             }
             mullvadUpstream = getMullvadUpstream(interfaces, routes);
-            upstreamInterfaces = new Set(interfaces.filter(iface => iface.comment === upstreamInterfaceTag
+            upstreamInterfaces = new Set(interfaces.filter(iface => isManagedWireguardInterface(iface)
                 || iface.name === mullvadUpstream).map(iface => iface.name));
             renderInterfaceCards(interfaces);
             const current = interfaces.find(iface => iface.name === mullvadUpstream && !isTrue(iface.disabled));
@@ -13384,9 +13418,10 @@
         }
     }
 
-    async function applyExitConfig(config, name, target = null, importOnly = false) {
-        const interfaces = await apiList(wireguardPath + '?.proplist=.id,name,listen-port,disabled' + (importOnly ? ',private-key' : ''));
-        if (importOnly) {
+    async function applyExitConfig(config, name, target = null, importOnly = false, interfaceTag = upstreamInterfaceTag) {
+        const checkPrivateKey = importOnly && config.settings['private-key'];
+        const interfaces = await apiList(wireguardPath + '?.proplist=.id,name,listen-port,disabled' + (checkPrivateKey ? ',private-key' : ''));
+        if (checkPrivateKey) {
             if (interfaces.some(row => !/^[A-Za-z0-9+/]{43}=$/.test(row['private-key'] || ''))) {
                 throw new Error('CHR اجازهٔ خواندن PrivateKey اینترفیس‌های موجود را نداد. برای بررسی تکراری بودن، مجوز sensitive لازم است.');
             }
@@ -13418,7 +13453,7 @@
         const editingDefault = iface && currentUplink === ifaceName;
         const updates = config.peers ?? [{ fields: config.peer, id: currentPeers[0]?.['.id'] }];
         if (!config.peers && currentPeers.length > 1) throw new Error('اینترفیس چند Peer دارد. برای ویرایش جداگانه از حالت دستی استفاده کنید.');
-        if (config.peers && (updates.length !== currentPeers.length
+        if (iface && config.peers && (updates.length !== currentPeers.length
             || updates.some(update => !currentPeers.some(peer => peer['.id'] === update.id)))) {
             throw new Error('فهرست Peerها تغییر کرده است. دوباره فرم ویرایش را باز کنید.');
         }
@@ -13446,7 +13481,7 @@
             if (!iface) {
                 await apiFetch(wireguardPath, 'PUT', {
                     'listen-port': config.settings['listen-port'] ?? availableWireGuardPort(interfaces),
-                    ...config.settings, name: ifaceName, comment: upstreamInterfaceTag
+                    ...config.settings, name: ifaceName, comment: interfaceTag
                 });
             }
             stage = 'آدرس‌های تونل';
@@ -13865,7 +13900,7 @@
 
     function makePeerEditor(peer, index) {
         const group = document.createElement('fieldset');
-        group.dataset.peerId = peer['.id'];
+        if (peer['.id']) group.dataset.peerId = peer['.id'];
         group.innerHTML = `
             <legend>پیر ${index + 1}</legend>
             <div class="interface-fields">
@@ -13896,6 +13931,30 @@
         return group;
     }
 
+    function configureInterfaceEditor(creating) {
+        interfaceEditForm.reset();
+        document.getElementById('interfaceEditorTitle').textContent =
+            creating ? 'ایجاد اینترفیس جدید WireGuard' : 'ویرایش اینترفیس';
+        document.getElementById('interfaceEditModeLabel').textContent = creating ? 'روش ایجاد' : 'روش ویرایش';
+        document.getElementById('interfacePrivateKeyHint').textContent = creating
+            ? 'با خالی گذاشتن فیلد، روتر کلید را می‌سازد.'
+            : 'برای حفظ کلید فعلی، فیلد را خالی بگذارید.';
+        interfaceEditMode.options[0].textContent = creating ? 'تنظیم دستی' : 'ویرایش دستی';
+        interfaceEditMode.options[1].textContent = creating ? 'وارد کردن کانفیگ از فایل' : 'جایگزینی کانفیگ از فایل';
+        interfaceEditSubmit.textContent = creating ? 'ایجاد اینترفیس' : 'ذخیره تغییرات';
+        interfaceEditForm.elements.namedItem('listen-port').required = !creating;
+    }
+
+    function openNewWireguardInterface() {
+        interfaceEditTarget = null;
+        configureInterfaceEditor(true);
+        interfaceEditMode.value = 'file';
+        interfaceEditForm.elements.namedItem('mtu').value = '1420';
+        interfacePeerEditors.replaceChildren(makePeerEditor({ 'persistent-keepalive': '25s' }, 0));
+        paintInterfaceEditMode();
+        interfaceEditor.showModal();
+    }
+
     async function openInterfaceEditor(target) {
         const [[interfaces], peers, addresses] = await Promise.all([
             readUplinks(),
@@ -13905,7 +13964,7 @@
         const iface = interfaces.find(row => row['.id'] === target['.id'] && row.name === target.name);
         if (!iface || !monitoring) throw new Error('اینترفیس در روتر پیدا نشد.');
         interfaceEditTarget = iface;
-        interfaceEditForm.reset();
+        configureInterfaceEditor(false);
         const fields = interfaceEditForm.elements;
         fields.namedItem('name').value = iface.name;
         fields.namedItem('mtu').value = iface.mtu ?? '';
@@ -13919,7 +13978,8 @@
 
     function readManualInterfaceConfig() {
         const fields = new FormData(interfaceEditForm);
-        const settings = { mtu: fields.get('mtu'), 'listen-port': fields.get('listen-port'), disabled: fields.has('interface-disabled') ? 'yes' : 'no' };
+        const settings = { mtu: fields.get('mtu'), disabled: fields.has('interface-disabled') ? 'yes' : 'no' };
+        if (fields.get('listen-port')) settings['listen-port'] = fields.get('listen-port');
         const key = value => {
             if (!/^[A-Za-z0-9+/]{43}=$/.test(value)) throw new Error('فرمت یکی از کلیدهای WireGuard نامعتبر است.');
             return value;
@@ -13952,6 +14012,8 @@
         return { settings, addresses: [...new Map(addresses.map(row => [row.address, row])).values()], peers };
     }
 
+    document.getElementById('wireguardAdd').addEventListener('click', () =>
+        void runInterfaceAction(openNewWireguardInterface));
     interfaceEditMode.addEventListener('change', paintInterfaceEditMode);
     interfaceEditCancel.addEventListener('click', () => interfaceEditor.close());
     interfaceEditor.addEventListener('cancel', event => {
@@ -13964,7 +14026,7 @@
     });
     interfaceEditForm.addEventListener('submit', async event => {
         event.preventDefault();
-        if (!interfaceEditTarget || interfaceBusy || relayBusy || !monitoring) return;
+        if (interfaceBusy || relayBusy || !monitoring) return;
         interfaceBusy = relayBusy = true;
         interfaceEditSubmit.disabled = interfaceEditCancel.disabled = true;
         interfaceEditStatus.textContent = 'در حال ذخیره روی روتر…';
@@ -13975,8 +14037,8 @@
             if (fromFile && (!file || file.size > 65536)) throw new Error('یک فایل کانفیگ حداکثر ۶۴ کیلوبایتی انتخاب کنید.');
             const config = fromFile ? parseExitConfig(await file.text()) : readManualInterfaceConfig();
             const target = interfaceEditTarget;
-            await applyExitConfig(config, name, target);
-            if (name !== target.name) {
+            await applyExitConfig(config, name, target, !target, newWireguardInterfaceTag);
+            if (target && name !== target.name) {
                 moveInterfacePing(target.name, name);
                 const previousIp = interfacePublicIps.get(target.name);
                 if (previousIp) {
@@ -13985,10 +14047,12 @@
                     saveInterfacePublicIps();
                 }
             }
-            peerTrafficTests.delete(target.name);
+            if (target) peerTrafficTests.delete(target.name);
             interfaceEditor.close();
             consoleDnsSignature = '';
-            if (await loadInterfacePanel({ provisionDns: true })) uplinkStatus.textContent = 'تغییرات ' + name + ' ذخیره شد.';
+            if (await loadInterfacePanel({ provisionDns: Boolean(target) })) {
+                uplinkStatus.textContent = target ? 'تغییرات ' + name + ' ذخیره شد.' : 'اینترفیس ' + name + ' ایجاد شد.';
+            }
             void loadWireguardSection();
         } catch (error) {
             interfaceEditStatus.textContent = error.message;

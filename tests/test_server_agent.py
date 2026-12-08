@@ -36,21 +36,30 @@ class ServiceMenuTests(unittest.TestCase):
         command.assert_any_call("systemctl", "restart", "exitflow-agent.service")
         command.assert_any_call("systemctl", "stop", "exitflow-agent.service")
         command.assert_any_call("journalctl", "--unit=exitflow-agent.service", "--grep=^HTTP ",
-                               "--lines=100", "--no-pager", "--output=short-iso", check=False)
-        output.assert_any_call("HTTP 203.0.113.8 GET /api/interfaces 200 0.001s")
+                               "--lines=100", "--follow", "--no-pager", "--output=short-iso", live=True, timeout=None)
+        output.assert_any_call("\nExitFlow HTTP server logs (live). Press Ctrl+C to return to Status.", flush=True)
 
-    def test_http_log_empty_result_and_read_failure(self):
-        for code, stderr in [(1, ""), (1, "Permission denied")]:
-            with self.subTest(stderr=stderr), patch.object(agent.terminal, "interactive", return_value=False), \
+    def test_live_http_logs_interrupt_and_read_failure_return_to_menu(self):
+        for error in (KeyboardInterrupt(), agent.AgentError("Could not run journalctl.")):
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(agent.terminal, "interactive", return_value=False), \
                     patch("builtins.input", side_effect=["3", "q"]), \
-                    patch.object(agent, "command", return_value=subprocess.CompletedProcess([], code, "", stderr)), \
-                    patch("builtins.print") as output:
+                    patch.object(agent, "command", side_effect=error) as command, patch("builtins.print") as output:
                 agent.service_menu(INFO_FOR_MENU)
-            if stderr:
-                self.assertTrue(any(str(call.args[0]) == "Could not read the HTTP server logs."
-                                    for call in output.call_args_list if call.kwargs.get("file") is sys.stderr))
-            else:
-                output.assert_any_call("No HTTP server logs recorded yet.")
+            command.assert_called_once()
+            if isinstance(error, agent.AgentError):
+                output.assert_any_call(error, file=sys.stderr)
+
+    def test_live_log_interrupt_returns_directly_to_interactive_menu(self):
+        with patch.dict(agent.os.environ, TERM="xterm"), \
+                patch.object(agent.terminal, "interactive", return_value=True), \
+                patch.object(agent.terminal, "choose", side_effect=["3", "q"]) as choose, \
+                patch.object(agent, "command", side_effect=[subprocess.CompletedProcess([], 0),
+                             KeyboardInterrupt(), subprocess.CompletedProcess([], 0)]), \
+                patch("builtins.input") as pause, patch("builtins.print"):
+            agent.service_menu(INFO_FOR_MENU)
+        pause.assert_not_called()
+        self.assertEqual(choose.call_args_list[1].args[3], "3")
 
     def test_service_action_failure_stays_in_submenu(self):
         with patch.object(agent.terminal, "interactive", return_value=False), \

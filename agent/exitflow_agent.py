@@ -1166,12 +1166,12 @@ def service_menu(info):
         selected = choice
         try:
             if action == "status":
-                result = command("journalctl", "--unit=exitflow-agent.service", "--grep=^HTTP ",
-                                 "--lines=100", "--no-pager", "--output=short-iso", check=False)
-                if result.returncode and (result.returncode != 1 or result.stderr.strip()):
-                    raise AgentError("Could not read the HTTP server logs.")
-                print("\nExitFlow HTTP server logs (last 100 entries)")
-                print((result.stdout or "No HTTP server logs recorded yet.").strip())
+                print("\nExitFlow HTTP server logs (live). Press Ctrl+C to return to Status.", flush=True)
+                try:
+                    command("journalctl", "--unit=exitflow-agent.service", "--grep=^HTTP ",
+                            "--lines=100", "--follow", "--no-pager", "--output=short-iso", live=True, timeout=None)
+                except KeyboardInterrupt:
+                    continue
             else:
                 command("systemctl", action, "exitflow-agent.service")
                 print("ExitFlow agent service " + ("restarted." if action == "restart" else "stopped."))

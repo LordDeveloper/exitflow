@@ -28,7 +28,7 @@ MENU = (
 STATUS_MENU = (
     ("1", "Restart", "Restart the ExitFlow agent service", "normal"),
     ("2", "Stop", "Stop the ExitFlow agent service", "danger"),
-    ("3", "Status", "Show the latest HTTP server request logs", "normal"),
+    ("3", "Status", "Follow live HTTP server logs; Ctrl+C returns here", "normal"),
     ("q", "Back", "Return to the main menu", "normal"),
 )
 

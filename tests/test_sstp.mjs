@@ -676,7 +676,8 @@ test('SSTP CA import trusts only the exact exported certificate and removes its 
         };
         if (matching) assert.equal(await run('importTunnelCa({}, pem)'), 'server-ca');
         else await assert.rejects(run('importTunnelCa({}, pem)'));
-        assert.ok(calls.some(([path, method]) => path === '/file/*F' && method === 'DELETE'));
+        assert.ok(calls.some(([path, method, body]) => path === '/file/remove' && method === 'POST'
+            && body.numbers === calls[0][2].name));
         assert.equal(calls.some(([path, method]) => path === '/certificate/*C' && method === 'PATCH'), matching);
     }
 });

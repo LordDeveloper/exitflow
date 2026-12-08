@@ -36,6 +36,15 @@ function fixture({ shape = row => ({ '.id': row['.id'] }), rowId = '*A', existin
         apiFetch: async (url, method, body) => {
             calls.push({ url, method, body });
             const resource = url.split('?')[0];
+            if (resource === '/file/remove') {
+                assert.equal(method, 'POST');
+                if (fail(method, resource)) throw new Error('HTTP 400: secret detail');
+                const files = get('/file');
+                const index = files.findIndex(row => row.name === body.numbers);
+                if (index < 0) throw new Error('HTTP 400: file not found');
+                files.splice(index, 1);
+                return null;
+            }
             if (resource === '/certificate/import') {
                 get('/certificate').push({ ...(certificateId === undefined ? {} : { '.id': certificateId }),
                     name: 'CA / #?% تست', fingerprint, authority: 'yes', trusted: 'no' });
@@ -200,6 +209,51 @@ test('already trusted matching CA needs no row mutation or temporary file', asyn
     const { ctx, calls } = fixture({ trusted: true });
     assert.equal(await ctx.importTunnelCa({}, pem), 'existing CA');
     assert.ok(calls.every(call => call.method === 'GET'));
+});
+
+test('CA cleanup uses the remove command with the exact temporary filename', async () => {
+    const { ctx, calls, get } = fixture({ named: true });
+    await ctx.importTunnelCa({}, pem);
+    const upload = calls.find(call => call.method === 'PUT' && call.url === '/file');
+    const cleanup = calls.find(call => call.url === '/file/remove');
+    assert.equal(cleanup.method, 'POST');
+    assert.equal(cleanup.body.numbers, upload.body.name);
+    assert.ok(!calls.some(call => call.method === 'DELETE'));
+    assert.equal(get('/file').length, 0);
+});
+
+test('CA cleanup failure does not block a verified import or reuse on retry', async () => {
+    const { ctx, get, calls } = fixture({ named: true,
+        fail: (method, resource) => resource === '/file/remove' });
+    assert.equal(await ctx.importTunnelCa({}, pem), 'CA / #?% تست');
+    assert.equal(get('/certificate')[0].trusted, 'yes');
+    assert.equal(get('/file').length, 1);
+    assert.equal(await ctx.importTunnelCa({}, pem), 'CA / #?% تست');
+    assert.equal(calls.filter(call => call.url === '/certificate/import').length, 1);
+});
+
+test('CA cleanup failure preserves the original upload or import error', async () => {
+    for (const stage of ['PATCH', 'IMPORT']) {
+        const { ctx, calls } = fixture({ named: true, fail: (method, resource) =>
+            resource === '/file/remove' || (stage === 'PATCH'
+                ? method === 'PATCH' && resource.startsWith('/file/')
+                : resource === '/certificate/import') });
+        await assert.rejects(ctx.importTunnelCa({}, pem), error =>
+            error.message.startsWith(stage === 'PATCH' ? 'RouterOS PATCH /file/' : 'RouterOS POST /certificate/import')
+                && !error.message.includes('secret'));
+        assert.ok(calls.some(call => call.url === '/file/remove'));
+        assert.ok(!calls.some(call => call.method === 'PATCH' && call.url.startsWith('/certificate/')));
+    }
+});
+
+test('CA cleanup runs even when the upload succeeds but file lookup fails', async () => {
+    const { ctx, get } = fixture({ named: true });
+    ctx.sstpList = async (session, resource) => {
+        if (resource.startsWith('/file?')) throw new Error('file lookup failed');
+        return [];
+    };
+    await assert.rejects(ctx.importTunnelCa({}, pem), /file lookup failed/);
+    assert.equal(get('/file').length, 0);
 });
 
 test('CA upload and trust failures clean temporary files and allow a safe retry', async () => {

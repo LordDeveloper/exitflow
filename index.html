@@ -2740,7 +2740,11 @@
                 certificate = await find();
                 if (!certificate) throw new Error('اثر انگشت گواهی واردشده با سرور مطابقت ندارد.');
             } finally {
-                if (file) await sstpApi(session, sstpRowPath('/file', file), 'DELETE');
+                try {
+                    await sstpApi(session, '/file/remove', 'POST', { numbers: name });
+                } catch {
+                    // A leftover public CA file must not mask the import result or prevent retry.
+                }
             }
         }
         if (!isTrue(certificate.trusted)) {

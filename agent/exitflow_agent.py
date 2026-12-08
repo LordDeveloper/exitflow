@@ -8,6 +8,7 @@ import fcntl
 import ipaddress
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import secrets
@@ -22,6 +23,7 @@ from urllib.request import urlopen
 
 from agent import http_service
 from src.agent_transport import parse_link
+from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import signal
 import tempfile
 
@@ -61,7 +63,7 @@ def command(*args, data=None, check=True, live=False, timeout=90):
 
 def require_root():
     if os.geteuid() != 0:
-        raise AgentError("Run as root, for example sudo exitflow tui.")
+        raise AgentError("Run as root, for example sudo exitflow.")
 
 
 def write(path, content, mode=0o600):
@@ -716,19 +718,97 @@ WantedBy=multi-user.target
     print_link()
 
 
+def agent_version():
+    try:
+        return Path(__file__).with_name("agent-version.txt").read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return "0.0.0"
+
+
+def update_binary():
+    if not BINARY.is_file() or Path(sys.executable).resolve() != BINARY:
+        raise AgentError("Run the installed ExitFlow command to update it.")
+    try:
+        release = json.loads(read_url(LATEST, 1024 * 1024))
+        tag = release["tag_name"]
+        candidate_version = version(tag)
+        if tag != "v" + ".".join(map(str, candidate_version)):
+            raise ValueError
+        if candidate_version <= version(agent_version()):
+            print(f"ExitFlow {agent_version()} is up to date.")
+            return False
+    except (ValueError, KeyError, TypeError, OSError):
+        raise AgentError("Could not check the latest ExitFlow release on GitHub.") from None
+
+    arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
+    if not arch:
+        raise AgentError("No ExitFlow release is available for this architecture.")
+    asset = f"exitflow-agent-linux-{arch}"
+    base = f"{RELEASES}/{tag}"
+    print(f"Downloading ExitFlow {tag}…", flush=True)
+    try:
+        entries = read_url(f"{base}/exitflow-agent-SHA256SUMS", 4096).decode("ascii").splitlines()
+        matches = [match[1] for line in entries if
+                   (match := re.fullmatch(rf"([a-f0-9]{{64}})  {re.escape(asset)}", line))]
+        if len(matches) != 1:
+            raise ValueError
+        binary = read_url(f"{base}/{asset}", 64 * 1024 * 1024)
+        if digest(binary) != matches[0]:
+            raise ValueError
+    except (ValueError, OSError):
+        raise AgentError("Could not download and verify the ExitFlow update.") from None
+
+    with locked(), tempfile.TemporaryDirectory(prefix=".exitflow-update-", dir=BINARY.parent) as temp:
+        staged = Path(temp) / "exitflow"
+        staged.write_bytes(binary)
+        staged.chmod(0o755)
+        with staged.open("rb") as handle:
+            os.fsync(handle.fileno())
+        if command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(staged), "--version", timeout=30).stdout.strip() != tag[1:]:
+            raise AgentError("The downloaded binary does not match the release version.")
+        # Another session may have completed an update while this one downloaded the asset.
+        installed = command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(BINARY), "--version",
+                            timeout=30).stdout.strip()
+        try:
+            installed_version = version(installed)
+        except ValueError:
+            raise AgentError("The installed binary did not report a valid version.") from None
+        if candidate_version <= installed_version:
+            print(f"ExitFlow {installed} is up to date.")
+            return installed != agent_version()
+        backup = Path(temp) / "previous"
+        os.link(BINARY, backup)
+        os.replace(staged, BINARY)
+        try:
+            command("systemctl", "restart", "exitflow-agent.service")
+        except (AgentError, KeyboardInterrupt):
+            os.replace(backup, BINARY)
+            try:
+                command("systemctl", "restart", "exitflow-agent.service")
+            except AgentError:
+                raise AgentError("The previous binary was restored. The management service could not restart.") from None
+            raise AgentError("The update could not start. The previous binary and management service were restored.") from None
+    print(f"ExitFlow {tag} installed.", flush=True)
+    return True
+
+
 def tui():
     while True:
         with locked():
             info = operate({"action": "list"})
-        print("\nExitFlow Server · " + info["host"])
+        print(f"\nExitFlow Server {agent_version()} · {info['host']}")
         for node in info["exits"]:
             print(f"{node['id']}  {node['label']}  {node['protocol']}  {node['endpoint']}:{node['port']}  "
                   + ("active" if node["active"] else "stopped"))
-        print("[1] Add exit  [2] Start  [3] Stop  [4] Restart  [5] Export client  [6] Remove  [q] Quit")
+        print("[1] Add exit  [2] Start  [3] Stop  [4] Restart  [5] Export client  [6] Remove  [7] Update  [q] Quit")
         choice = input("> ").strip().lower()
         if choice == "q":
             return
         try:
+            if choice == "7":
+                if update_binary():
+                    os.execve(BINARY, [str(BINARY)], {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+                continue
             if choice == "1":
                 for index, row in enumerate(info["interfaces"], 1):
                     print(f"{index}. {row['address']} · {row['interface']}")
@@ -770,18 +850,19 @@ def tui():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=("install", "tui", "serve", "http-down", "link", "up", "down"))
+    parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "up", "down"))
     parser.add_argument("id", nargs="?")
     parser.add_argument("--wireguard-only", action="store_true")
+    parser.add_argument("--version", action="version", version=agent_version())
     args = parser.parse_args()
     os.umask(0o077)
     try:
         require_root()
-        action = args.command or "install"
-        if action == "install":
-            wizard(args.wireguard_only)
-        elif action == "tui":
+        action = args.command
+        if action is None:
             tui()
+        elif action == "install":
+            wizard(args.wireguard_only)
         elif action == "serve":
             serve_http()
         elif action == "http-down":

@@ -72,6 +72,48 @@ class AgentTests(unittest.TestCase):
         self.assertIn(f"ExecStopPost={new} down %i", (units / "exitflow-exit@.service").read_text())
         mocked.assert_any_call("systemctl", "restart", "exitflow-agent.service")
 
+    def test_invocation_without_subcommand_opens_menu(self):
+        with patch.object(agent.sys, "argv", ["exitflow"]), patch.object(agent, "require_root"), \
+                patch.object(agent, "tui") as tui, patch.object(agent, "wizard") as wizard:
+            self.assertEqual(agent.main(), 0)
+        tui.assert_called_once_with()
+        wizard.assert_not_called()
+
+    def test_update_verifies_download_and_rolls_back_if_service_fails(self):
+        binary = self.root / "exitflow"
+        original, candidate = b"previous binary", b"new binary"
+        binary.write_bytes(original)
+        binary.chmod(0o755)
+        self.enterContext(patch.object(agent, "BINARY", binary))
+        self.enterContext(patch.object(agent.sys, "executable", str(binary)))
+        self.enterContext(patch.object(agent, "agent_version", return_value="1.2.40"))
+        self.enterContext(patch.object(agent.platform, "machine", return_value="x86_64"))
+        manifest = b'{"tag_name":"v1.2.41"}'
+        checksum = (hashlib.sha256(candidate).hexdigest() + "  exitflow-agent-linux-amd64\n").encode()
+        with patch.object(agent, "read_url", side_effect=[manifest, checksum, b"tampered"]), \
+                patch.object(agent, "command") as command:
+            with self.assertRaisesRegex(agent.AgentError, "verify"):
+                agent.update_binary()
+            command.assert_not_called()
+        self.assertEqual(binary.read_bytes(), original)
+
+        new_version = subprocess.CompletedProcess([], 0, "1.2.41\n")
+        old_version = subprocess.CompletedProcess([], 0, "1.2.40\n")
+        service_call = ("systemctl", "restart", "exitflow-agent.service")
+        with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
+                patch.object(agent, "command", side_effect=[new_version, old_version, agent.AgentError("restart"),
+                                                             subprocess.CompletedProcess([], 0, "")]) as command:
+            with self.assertRaisesRegex(agent.AgentError, "restored"):
+                agent.update_binary()
+            self.assertEqual([call.args for call in command.call_args_list[-2:]], [service_call, service_call])
+        self.assertEqual(binary.read_bytes(), original)
+
+        with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
+                patch.object(agent, "command", side_effect=[new_version, old_version, subprocess.CompletedProcess([], 0, "")]):
+            self.assertTrue(agent.update_binary())
+        self.assertEqual(binary.read_bytes(), candidate)
+        self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
+
     def test_multiple_ipv4s_get_independent_peers_and_source_nat(self):
         def host_command(*args, **kwargs):
             if args[:4] == ("ip", "-j", "-4", "route") and args[4] == "get":

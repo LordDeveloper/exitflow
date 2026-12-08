@@ -25,12 +25,18 @@ Change the credentials, bind IPv4, management host, or port in the root-only `/e
 ## Add a server and exits
 
 1. Configure each assigned IPv4 in the VPS provider and the operating system. On a multihomed host, configure the peer IP's source route through its intended physical gateway. The agent discovers configured addresses. It leaves provider networking and secondary IP attachment to the host administrator.
-2. In the ExitFlow desktop or local dashboard, open **Server management → Ordinary server · Manual node**. The Server management button is also on the MikroTik login screen. Paste the displayed enrollment link. The same operations are available on the server in `sudo exitflow tui`.
+2. In the ExitFlow desktop or local dashboard, open **Server management → Ordinary server · Manual node**. The Server management button is also on the MikroTik login screen. Paste the displayed enrollment link. The same operations are available on the server in `sudo exitflow`.
 3. Pick the IPv4, protocol, and tunnel port, then create the exit. WireGuard needs a unique UDP port across the entire Linux host. SSTP binds to its selected local IPv4, so multiple local IPs can use TCP 443 if each socket is free. If the provider DNATs a public address to the selected local address, enter that public address as the client endpoint and allow the tunnel protocol and port in the provider firewall.
 4. For SSTP, supply the existing PEM certificate chain and unencrypted server key paths or leave both blank to generate a dedicated CA and leaf certificate. For the generated certificate, download and import the CA into MikroTik and mark it Trusted. The generated leaf lasts 397 days. Before expiration, plan a replacement exit or use a maintained certificate. The agent validates the certificate against the public endpoint's IP SAN. SSTP clients use MS-CHAPv2. The listener accepts authenticated clients from changing upstream IPs. Use provider firewall restrictions if your client source ranges are stable.
 5. Export the client config, or use **Add to MikroTik** while signed into a router. WireGuard uses the existing config importer. For SSTP, the button opens the existing editor with server fields populated. Choose the MikroTik's direct uplink and gateway before saving. Finally assign your client device in the Clients tab.
 
-The dashboard stores the enrollment secret in its local application database and does not include it in dashboard backup exports. The server registry API shows only labels and addresses. Keep the enrollment link private. The server-side TUI remains available with `sudo exitflow tui`.
+The dashboard stores the enrollment secret in its local application database and does not include it in dashboard backup exports. The server registry API shows only labels and addresses. Keep the enrollment link private. The server-side TUI remains available with `sudo exitflow`.
+
+## Update the server agent
+
+Open the management menu with `sudo exitflow` and choose **7 · Update**. The agent checks the latest published GitHub release, selects the binary for the host CPU, and verifies its SHA-256 checksum. After replacing the executable it restarts the HTTPS management service and reopens the menu. If the restart fails, it restores the previous executable and attempts to restart that service. The update does not restart the WireGuard or SSTP exit units.
+
+To upgrade from a release that predates the menu update option, run the installer above once.
 
 ## Host configuration and troubleshooting
 

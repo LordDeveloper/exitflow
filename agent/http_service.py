@@ -1,10 +1,12 @@
-"""Bounded asynchronous HTTP/1.1 endpoint over TLS for the ExitFlow agent."""
+"""Bounded aiohttp endpoint over TLS for the ExitFlow agent."""
 
 import asyncio
 import hmac
 import json
 import re
 import ssl
+
+from aiohttp import web
 
 from src.agent_transport import MAX_REQUEST, auth_header
 
@@ -51,49 +53,37 @@ class AgentHTTP:
         self.waiting = 0
         self.write_lock = asyncio.Lock()
 
-    async def serve(self, reader, writer):
+    async def serve(self, request):
         self.connections += 1
         status, response = 400, {"error": "Invalid request."}
         try:
             if self.connections > 32:
                 status, response = 503, {}
             else:
-                status, response = await self.route(reader)
-        except (ValueError, EOFError, TimeoutError, asyncio.LimitOverrunError):
-            pass
-        except (ConnectionError, OSError):
+                status, response = await self.route(request)
+        except (ValueError, TimeoutError, web.HTTPRequestEntityTooLarge, ConnectionError, OSError):
             pass
         finally:
-            try:
-                headers = ""
-                if status == 405:
-                    headers = f"Allow: {response.pop('_allow')}\r\n"
-                elif status == 201:
-                    node_id = response.get("result", {}).get("id", "")
-                    if isinstance(node_id, str) and re.fullmatch(r"ef[0-9a-f]{8}", node_id):
-                        headers = f"Location: /api/interfaces/{node_id}\r\n"
-                data = json.dumps(response, ensure_ascii=False).encode()
-                reason = {200: "OK", 201: "Created", 400: "Bad Request", 401: "Unauthorized",
-                          404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 503: "Service Unavailable"}[status]
-                writer.write((f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
-                              f"{headers}Cache-Control: no-store\r\nConnection: close\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data)
-                await asyncio.wait_for(writer.drain(), 5)
-            except (OSError, TimeoutError):
-                pass
-            finally:
-                writer.close()
-                self.connections -= 1
+            self.connections -= 1
+        headers = {"Cache-Control": "no-store"}
+        if status == 405:
+            headers["Allow"] = response.pop("_allow")
+        elif status == 201:
+            node_id = response.get("result", {}).get("id", "")
+            if isinstance(node_id, str) and re.fullmatch(r"ef[0-9a-f]{8}", node_id):
+                headers["Location"] = f"/api/interfaces/{node_id}"
+        result = web.json_response(response, status=status, headers=headers)
+        result.force_close()
+        return result
 
-    async def route(self, reader):
+    async def route(self, request):
         async with asyncio.timeout(8):
-            raw = await reader.readuntil(b"\r\n\r\n")
-            request, *headers = raw[:-4].split(b"\r\n")
-            method, path, version = request.split(b" ")
-            if version != b"HTTP/1.1":
+            method, path = request.method.encode("ascii"), request.raw_path.encode("ascii")
+            if len(method) + len(path) + 16 + sum(len(key) + len(value) + 4
+                                                for key, value in request.raw_headers) > 8192:
                 raise ValueError
             fields = {}
-            for line in headers:
-                key, value = line.split(b":", 1)
+            for key, value in request.raw_headers:
                 key = key.lower()
                 if key in fields:
                     raise ValueError
@@ -109,7 +99,10 @@ class AgentHTTP:
                           or (method == b"PATCH" and INTERFACE_ROUTE.fullmatch(path)))
             if has_body != bool(needs_body) or (has_body and fields.get(b"content-type") != b"application/json"):
                 raise ValueError
-            body = json.loads(await reader.readexactly(int(size))) if has_body else {}
+            raw = await request.read()
+            if len(raw) != int(size):
+                raise ValueError
+            body = json.loads(raw) if has_body else {}
             if not isinstance(body, dict):
                 raise ValueError
             legacy = method == b"POST" and path == b"/v1/exits"
@@ -143,8 +136,22 @@ async def run(config, certificate, key, operate, error_type, ready):
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(certificate, key)
     handler = AgentHTTP(config, operate, error_type)
-    server = await asyncio.start_server(handler.serve, config["BIND"], int(config["PORT"]),
-                                        ssl=tls, ssl_handshake_timeout=6, limit=8192, backlog=32)
-    async with server:
+    runner = web.AppRunner(application(handler), access_log=None, keepalive_timeout=5, lingering_time=0)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, config["BIND"], int(config["PORT"]), ssl_context=tls, backlog=32)
+        await site.start()
         ready()
-        await server.serve_forever()
+        await asyncio.Event().wait()
+    finally:
+        await runner.cleanup()
+
+
+def application(handler):
+    # Bound parser allocations before authentication as well as the total in route().
+    app = web.Application(client_max_size=MAX_REQUEST, handler_args={
+        "max_headers": 8, "max_line_size": 1024, "max_field_size": 1024,
+        "auto_decompress": False,
+    })
+    app.router.add_route("*", "/{path:.*}", handler.serve)
+    return app

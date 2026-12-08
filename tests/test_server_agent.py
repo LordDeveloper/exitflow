@@ -13,6 +13,8 @@ from unittest.mock import patch
 if sys.platform == "linux":
     from agent import exitflow_agent as agent
 from agent.http_service import AgentHTTP
+from agent.http_service import application
+from aiohttp import web
 from src import agent_registry, agent_transport, storage
 
 
@@ -271,6 +273,31 @@ class AgentTests(unittest.TestCase):
                     cleanup.assert_not_called()
                 else:
                     cleanup.assert_called_once_with(expected)
+
+    def test_interactive_menu_preserves_selection_and_confirmation(self):
+        info = {"host": "test", "interfaces": [], "exits": [], "sstp": False}
+        result = subprocess.CompletedProcess([], 0, "active\n")
+        with patch.dict(agent.os.environ, TERM="xterm-256color"), \
+                patch.object(agent.terminal, "interactive", return_value=True), \
+                patch.object(agent.terminal, "choose", side_effect=["8", "q"]) as choose, \
+                patch.object(agent, "operate", return_value=info), \
+                patch.object(agent, "command", return_value=result), \
+                patch("builtins.input", side_effect=["RESET", ""]), \
+                patch.object(agent, "cleanup_installation") as cleanup:
+            agent.tui()
+        cleanup.assert_called_once_with(False)
+        self.assertEqual(choose.call_args_list[0].args[-1], "1")
+        self.assertEqual(choose.call_args_list[1].args[-1], "8")
+
+    def test_interactive_menu_falls_back_when_terminal_setup_fails(self):
+        with patch.dict(agent.os.environ, TERM="unknown"), \
+                patch.object(agent.terminal, "interactive", return_value=True), \
+                patch.object(agent.terminal, "choose", return_value=None), \
+                patch.object(agent, "operate", return_value={"host": "test", "exits": []}), \
+                patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, "")), \
+                patch("builtins.input", return_value="q") as prompt:
+            agent.tui()
+        prompt.assert_called_once_with("> ")
 
     def test_update_verifies_download_and_rolls_back_if_service_fails(self):
         binary = self.root / "exitflow"
@@ -651,9 +678,12 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                     return {"interfaces": [{"address": "203.0.113.8", "interface": "eth0"}], "exits": []}
                 return {"id": "ef00000001"}
             handler = AgentHTTP(config, operation, ValueError)
-            server = await asyncio.start_server(handler.serve, "127.0.0.1", 0, ssl=ctx, limit=8192)
-            async with server:
-                port = server.sockets[0].getsockname()[1]
+            runner = web.AppRunner(application(handler), access_log=None)
+            await runner.setup()
+            try:
+                site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=ctx)
+                await site.start()
+                port = runner.addresses[0][1]
                 prefix = f"exitflow://tester:secure-password@127.0.0.1:{port}?psk="
                 req = {"action": "list"}
 
@@ -678,6 +708,8 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                     req = operation
                     self.assertEqual(await run(config["PSK"]), {"id": "ef00000001"})
                     self.assertEqual(calls[-1], operation)
+            finally:
+                await runner.cleanup()
 
     async def test_registry_persists_without_returning_secrets(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(storage, "DB_PATH", Path(temp) / "exitflow.sqlite"):

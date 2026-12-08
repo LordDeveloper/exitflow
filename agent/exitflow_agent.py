@@ -15,14 +15,13 @@ import secrets
 import shutil
 import socket
 import ssl
-import sqlite3
 import subprocess
 import sys
 import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from agent import http_service, state
+from agent import http_service, state, terminal
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import signal
@@ -127,20 +126,20 @@ def peer_database():
     try:
         with state.database(ROOT) as db:
             yield db
-    except (sqlite3.Error, KeyError, ValueError, OSError):
+    except (state.DatabaseError, KeyError, ValueError, OSError):
         raise AgentError("Could not read or update agent.sqlite3. Check agent storage and legacy peer metadata.") from None
 
 
 def nodes():
     with peer_database() as db:
-        return [json.loads(row[0]) for row in db.execute("SELECT config FROM peers ORDER BY id")]
+        return [json.loads(row[0]) for row in db.execute_sql("SELECT config FROM peers ORDER BY id")]
 
 
 def read_node(node_id):
     if not isinstance(node_id, str) or not state.NODE_ID.fullmatch(node_id):
         raise AgentError("Invalid exit ID.")
     with peer_database() as db:
-        row = db.execute("SELECT config FROM peers WHERE id=?", (node_id,)).fetchone()
+        row = db.execute_sql("SELECT config FROM peers WHERE id=?", (node_id,)).fetchone()
         if row is None:
             raise ExitNotFound("Exit not found.")
         return json.loads(row[0])
@@ -153,7 +152,7 @@ def save_node(node):
 
 def delete_node(node_id):
     with peer_database() as db:
-        db.execute("DELETE FROM peers WHERE id=?", (node_id,))
+        db.execute_sql("DELETE FROM peers WHERE id=?", (node_id,))
 
 
 def node_dir(node):
@@ -1124,21 +1123,42 @@ def update_binary():
 
 
 def tui():
+    selected = "1"
     while True:
         with locked():
             info = operate({"action": "list"})
-        print(f"\nExitFlow Server {agent_version()} · {info['host']}")
-        for node in info["exits"]:
-            print(f"{node['id']}  {node['label']}  {node['protocol']}  {node['endpoint']}:{node['port']}  "
-                  + ("active" if node["active"] else "stopped"))
-        print("[1] Add exit  [2] Start  [3] Stop  [4] Restart  [5] Export client  [6] Remove  [7] Update  "
-              "[8] Reset exits  [9] Uninstall  [q] Quit")
-        choice = input("> ").strip().lower()
+        interactive = terminal.interactive() and os.environ.get("TERM", "dumb") != "dumb"
+        if interactive:
+            info["wireguard"] = shutil.which("wg", path=PATH) is not None
+            try:
+                running = command("systemctl", "is-active", "exitflow-agent.service", check=False).returncode == 0
+                status = "Running" if running else "Stopped"
+            except AgentError:
+                status = "Unknown"
+            choice = terminal.choose(info, agent_version(), status, selected)
+            if choice is None:
+                interactive = False
+        if not interactive:
+            print(f"\nExitFlow Server {agent_version()} · {info['host']}")
+            for node in info["exits"]:
+                print(f"{node['id']}  {node['label']}  {node['protocol']}  {node['endpoint']}:{node['port']}  "
+                      + ("active" if node["active"] else "stopped"))
+            print("  ".join(f"[{key}] {label}" for key, label, _, _ in terminal.MENU))
+            choice = input("> ").strip().lower()
         if choice == "q":
             return
+        selected = choice
+        leaving = False
         try:
+            if interactive:
+                print("\nExitFlow / " + next((row[1] for row in terminal.MENU if row[0] == choice), "Menu"))
+                if choice in {"2", "3", "4", "5", "6"}:
+                    for node in info["exits"]:
+                        print(f"{node['id']}  {node['label']}  {node['protocol']}  "
+                              + ("active" if node["active"] else "stopped"))
             if choice in {"8", "9"}:
                 if maintenance("reset" if choice == "8" else "uninstall") and choice == "9":
+                    leaving = True
                     return
                 continue
             if choice == "7":
@@ -1182,6 +1202,9 @@ def tui():
                 print(json.dumps(result, ensure_ascii=False))
         except (AgentError, OSError) as exc:
             print(exc if isinstance(exc, AgentError) else "Could not read or write the requested file.", file=sys.stderr)
+        finally:
+            if interactive and not leaving:
+                input("\nPress Enter to return to the menu...")
 
 
 def main():

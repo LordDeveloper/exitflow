@@ -1,0 +1,149 @@
+"""Keyboard-driven server menu using the standard Linux terminal library."""
+
+import sys
+
+
+BANNER = (
+    r" _____ __  __ ___ _____ _____ _     _____        __",
+    r"| ____|\ \/ /|_ _|_   _|  ___| |   / _ \ \      / /",
+    r"|  _|   \  /  | |  | | | |_  | |  | | | \ \ /\ / / ",
+    r"| |___  /  \  | |  | | |  _| | |__| |_| |\ V  V /  ",
+    r"|_____|/_/\_\|___| |_| |_|   |_____\___/  \_/\_/   ",
+)
+
+MENU = (
+    ("1", "Create VPN exit", "Set up a WireGuard or SSTP exit", "normal"),
+    ("2", "Start exit", "Start an existing VPN exit", "normal"),
+    ("3", "Stop exit", "Disconnect an existing VPN exit", "normal"),
+    ("4", "Restart exit", "Reconnect an existing VPN exit", "normal"),
+    ("5", "Export client config", "Save a client configuration and its CA when needed", "normal"),
+    ("6", "Remove exit", "Delete one exit and its client credentials", "danger"),
+    ("7", "Update ExitFlow", "Download and verify the latest release", "normal"),
+    ("8", "Reset all exits", "Remove all exits; keep management settings", "danger"),
+    ("9", "Uninstall ExitFlow", "Remove exits, management services and installed files", "danger"),
+    ("q", "Exit", "Return to the shell", "normal"),
+)
+
+
+def interactive():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def overview(info, version, service):
+    exits = info.get("exits", [])
+    addresses = list(dict.fromkeys(row["address"] for row in info.get("interfaces", [])))
+    active = sum(bool(node.get("active")) for node in exits)
+    return (
+        ("Version", version, "accent"),
+        ("GitHub", "LordDeveloper/exitflow", "accent"),
+        ("Host", info["host"], "normal"),
+        ("Host IPv4", ", ".join(addresses) or "No assigned IPv4", "normal"),
+        ("Agent service", service, "good" if service == "Running" else "danger"),
+        ("WireGuard", "Ready" if info.get("wireguard") else "Not installed", "good" if info.get("wireguard") else "muted"),
+        ("SSTP", "Ready" if info.get("sstp") else "Not installed", "good" if info.get("sstp") else "muted"),
+        ("VPN exits", f"{active} active / {len(exits)} configured", "good" if active else "muted"),
+    )
+
+
+def choose(info, version, service="Unknown", selected="1"):
+    # Keep curses out of noninteractive commands and Windows test imports.
+    import curses
+
+    index = next((i for i, item in enumerate(MENU) if item[0] == selected), 0)
+
+    def screen(window):
+        nonlocal index
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        colors = {name: 0 for name in ("normal", "accent", "good", "danger", "muted", "line", "selected")}
+        if curses.has_colors():
+            curses.start_color()
+            background = curses.COLOR_BLACK
+            try:
+                curses.use_default_colors()
+                background = -1
+            except curses.error:
+                pass
+            for number, (name, foreground) in enumerate((
+                ("normal", curses.COLOR_WHITE), ("accent", curses.COLOR_CYAN),
+                ("good", curses.COLOR_GREEN), ("danger", curses.COLOR_RED),
+                ("muted", curses.COLOR_WHITE), ("line", curses.COLOR_YELLOW),
+            ), 1):
+                curses.init_pair(number, foreground, background)
+                colors[name] = curses.color_pair(number)
+            curses.init_pair(7, curses.COLOR_BLACK, curses.COLOR_CYAN)
+            colors["selected"] = curses.color_pair(7) | curses.A_BOLD
+        else:
+            colors["selected"] = curses.A_REVERSE | curses.A_BOLD
+        window.keypad(True)
+
+        while True:
+            window.erase()
+            height, width = window.getmaxyx()
+
+            def put(y, text, style="normal", x=2):
+                if 0 <= y < height and x < width - 1:
+                    # Hostnames, labels and interface data must not inject terminal controls.
+                    text = "".join(char if char.isprintable() else " " for char in str(text))
+                    try:
+                        window.addnstr(y, x, text, max(0, width - x - 1), colors[style])
+                    except curses.error:
+                        pass
+
+            if height < 20 or width < 40:
+                put(0, "ExitFlow Server", "accent", 0)
+                put(2, "Enlarge terminal to at least 40 x 20.", x=0)
+                put(3, "Press q or Esc to exit.", "muted", 0)
+            else:
+                full = height >= 35 and width >= 58
+                y = 0
+                if full:
+                    for line in BANNER:
+                        put(y, line, "accent")
+                        y += 1
+                else:
+                    put(y, "EXITFLOW", "accent")
+                    y += 1
+                put(y, "VPN exit manager for WireGuard and SSTP", "muted")
+                y += 2
+                put(y, "=" * min(width - 4, 68), "line")
+                y += 1
+                rows = overview(info, version, service)
+                if not full:
+                    rows = (rows[0], rows[4], rows[-1])
+                for label, value, style in rows:
+                    put(y, f"{label + ':':<16}", "muted")
+                    put(y, value, style, 18)
+                    y += 1
+                put(y, "=" * min(width - 4, 68), "line")
+                y += 2
+                for item_index, (key, label, _, style) in enumerate(MENU):
+                    mark = ">" if item_index == index else " "
+                    put(y, f" {mark} {key}) {label}".ljust(min(width - 4, 68)),
+                        "selected" if item_index == index else style)
+                    y += 1
+                if y < height - 2:
+                    put(y + 1, MENU[index][2], "muted")
+                put(height - 1, "Up/Down move   Enter select   Esc back   1-9 shortcut", "muted")
+            window.refresh()
+            key = window.getch()
+            if key in (27, ord("q"), ord("Q"), ord("0")):
+                return "q"
+            if height < 20 or width < 40:
+                continue
+            if key in (curses.KEY_UP, ord("k")):
+                index = (index - 1) % len(MENU)
+            elif key in (curses.KEY_DOWN, ord("j")):
+                index = (index + 1) % len(MENU)
+            elif key in (10, 13, curses.KEY_ENTER):
+                return MENU[index][0]
+            elif ord("1") <= key <= ord("9"):
+                return chr(key)
+
+    try:
+        return curses.wrapper(screen)
+    except curses.error:
+        # A TTY can still lack a usable terminfo entry (for example in minimal containers).
+        return None

@@ -1,0 +1,789 @@
+"""Install and manage dedicated ExitFlow VPN exits on a Linux server."""
+
+import argparse
+import asyncio
+import hashlib
+from contextlib import contextmanager
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+from urllib.parse import quote, urlencode
+from urllib.request import urlopen
+
+from agent import http_service
+from src.agent_transport import parse_link
+import signal
+import tempfile
+
+ROOT = Path("/etc/exitflow")
+LEGACY_ROOT = Path("/etc/exitflow-agent")
+BINARY = Path("/usr/local/sbin/exitflow-agent")
+UNIT = "exitflow-exit@"
+ACCEL = Path("/opt/exitflow-accel-ppp")
+ACCEL_COMMIT = "d80cdc61e82f7beb578f6c8232644f508ec95bb5"
+NODE_ID = re.compile(r"ef[0-9a-f]{8}")
+PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
+
+
+class AgentError(Exception):
+    pass
+
+
+def command(*args, data=None, check=True, live=False, timeout=90):
+    env = {**os.environ, "PATH": PATH, "LC_ALL": "C"}
+    if args[0] == "apt-get":
+        env["DEBIAN_FRONTEND"] = "noninteractive"
+    if getattr(sys, "frozen", False):
+        env.pop("LD_LIBRARY_PATH", None)
+        if "LD_LIBRARY_PATH_ORIG" in env:
+            env["LD_LIBRARY_PATH"] = env.pop("LD_LIBRARY_PATH_ORIG")
+    try:
+        result = subprocess.run(args, input=data, text=True, capture_output=not live,
+                                env=env, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise AgentError(f"Could not run {Path(args[0]).name}.") from None
+    if check and result.returncode:
+        raise AgentError(f"{Path(args[0]).name} failed. Check service logs and existing host configuration.")
+    return result
+
+
+def require_root():
+    if os.geteuid() != 0:
+        raise AgentError("Run as root, for example sudo exitflow-agent tui.")
+
+
+def write(path, content, mode=0o600):
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            os.fchmod(handle.fileno(), mode)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+@contextmanager
+def locked():
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (ROOT / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def network(name):
+    value = str(name)
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", value):
+        raise AgentError("Invalid Linux interface name.")
+    return value
+
+
+def inventory():
+    rows = json.loads(command("ip", "-j", "-4", "address", "show", "up").stdout)
+    return [{"interface": row["ifname"], "address": item["local"]}
+            for row in rows if row["ifname"] != "lo" and not re.fullmatch(r"ef[0-9a-f]{8}[0-9]*", row["ifname"])
+            for item in row.get("addr_info", []) if item.get("scope") == "global"
+            and re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", row["ifname"])]
+
+
+def ipv4(value):
+    try:
+        address = ipaddress.IPv4Address(str(value))
+    except ValueError:
+        raise AgentError("Enter a valid IPv4 address.") from None
+    if address.is_loopback or address.is_multicast or address.is_unspecified or address.is_link_local:
+        raise AgentError("Use a routable, non-loopback IPv4 address.")
+    return str(address)
+
+
+def nodes():
+    exits = ROOT / "exits"
+    if not exits.exists():
+        return []
+    return [read_node(path.name) for path in sorted(exits.iterdir())
+            if NODE_ID.fullmatch(path.name) and (path / "node.json").is_file()]
+
+
+def read_node(node_id):
+    if not isinstance(node_id, str) or not NODE_ID.fullmatch(node_id):
+        raise AgentError("Invalid exit ID.")
+    try:
+        return json.loads((ROOT / "exits" / node_id / "node.json").read_text())
+    except FileNotFoundError:
+        raise AgentError("Exit not found.") from None
+
+
+def node_dir(node):
+    return ROOT / "exits" / node["id"]
+
+
+def service(node, *args, **kwargs):
+    return command("systemctl", *args, UNIT + node["id"] + ".service", **kwargs)
+
+
+def accel_binary():
+    version = ACCEL / ACCEL_COMMIT[:12]
+    daemon = version / "sbin" / "accel-pppd"
+    return daemon if daemon.is_file() and any(version.glob("lib*/accel-ppp/libsstp.so")) else None
+
+
+def select_pool(current):
+    routes = json.loads(command("ip", "-j", "-4", "route", "show", "table", "all").stdout)
+    used = [ipaddress.ip_network(row["pool"]) for row in current]
+    for route in routes:
+        destination = route.get("dst", "default")
+        try:
+            prefix = ipaddress.IPv4Network(destination, strict=False)
+        except ValueError:
+            continue
+        if prefix.prefixlen:
+            used.append(prefix)
+    for pool in ipaddress.IPv4Network("10.245.0.0/16").subnets(new_prefix=30):
+        if not any(pool.overlaps(item) for item in used):
+            return pool
+    raise AgentError("No unused pool in 10.245.0.0/16.")
+
+
+def create_node(data):
+    if not (ROOT / "installed").exists():
+        raise AgentError("Run the installation wizard on the server first.")
+    label = str(data.get("label", "")).strip()
+    if not label or len(label) > 60 or not label.isprintable():
+        raise AgentError("Enter an exit name of 1–60 printable characters.")
+    proto = data.get("protocol")
+    if proto not in ("wireguard", "sstp"):
+        raise AgentError("Use wireguard or sstp.")
+    if proto == "sstp" and not accel_binary():
+        raise AgentError("Run the wizard with SSTP support first.")
+    address, egress = ipv4(data.get("address")), network(data.get("interface"))
+    endpoint = ipv4(data.get("endpoint") or address)
+    if {"interface": egress, "address": address} not in inventory():
+        raise AgentError("Assign the selected IPv4 to the host interface before registering it.")
+    raw_port = str(data.get("port", 51820 if proto == "wireguard" else 443))
+    if not re.fullmatch(r"[0-9]{1,5}", raw_port):
+        raise AgentError("Invalid listen port.")
+    port = int(raw_port)
+    if not 1 <= port <= 65535:
+        raise AgentError("Invalid listen port.")
+    current = nodes()
+    if any(item["protocol"] == proto and (item["address"] == address or (
+        item["port"] == port and (proto == "wireguard" or item["endpoint"] == endpoint)
+    )) for item in current):
+        raise AgentError("An exit already uses that IP or port for this protocol.")
+    # Verify the host's route for this source address uses the interface that NAT will match.
+    route = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", address).stdout)
+    if not route or route[0].get("dev") != egress:
+        raise AgentError("Configure provider source routing for this address and interface first.")
+    pool = select_pool(current)
+    node_id = "ef" + secrets.token_hex(4)
+    while any(node["id"] == node_id for node in current):
+        node_id = "ef" + secrets.token_hex(4)
+    local, remote = map(str, pool.hosts())
+    node = {"id": node_id, "label": label, "address": address, "interface": egress,
+            "endpoint": endpoint, "protocol": proto, "port": port, "pool": str(pool),
+            "local": local, "remote": remote, "gateway": route[0].get("gateway", ""),
+            "table": 10000 + (int(pool.network_address) - int(ipaddress.IPv4Address("10.245.0.0"))) // 4}
+    directory = node_dir(node)
+    directory.mkdir(mode=0o700, parents=True)
+    try:
+        if proto == "wireguard":
+            configure_wireguard(node)
+        else:
+            configure_sstp(node, data)
+        write(directory / "node.json", json.dumps(node) + "\n")
+        service(node, "enable", "--now")
+    except (AgentError, OSError, ValueError):
+        if (directory / "node.json").exists():
+            result = service(node, "disable", "--now", check=False)
+            if result.returncode:
+                raise AgentError(f"Exit {node_id} could not be rolled back. Check its systemd unit.") from None
+        shutil.rmtree(directory)
+        raise
+    return public(node)
+
+
+def configure_wireguard(node):
+    directory = node_dir(node)
+    server_key = command("wg", "genkey").stdout.strip()
+    client_key = command("wg", "genkey").stdout.strip()
+    server_public = command("wg", "pubkey", data=server_key + "\n").stdout.strip()
+    client_public = command("wg", "pubkey", data=client_key + "\n").stdout.strip()
+    shared = command("wg", "genpsk").stdout.strip()
+    write(directory / (node["id"] + ".conf"), f"""[Interface]
+Address = {node['local']}/30
+ListenPort = {node['port']}
+PrivateKey = {server_key}
+Table = off
+
+[Peer]
+PublicKey = {client_public}
+PresharedKey = {shared}
+AllowedIPs = {node['remote']}/32
+""")
+    write(directory / "client.conf", f"""[Interface]
+PrivateKey = {client_key}
+Address = {node['remote']}/32
+DNS = 1.1.1.1
+
+[Peer]
+PublicKey = {server_public}
+PresharedKey = {shared}
+Endpoint = {node['endpoint']}:{node['port']}
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = 25
+""")
+
+
+def configure_sstp(node, data):
+    directory = node_dir(node)
+    cert = str(data.get("cert", ""))
+    key = str(data.get("key", ""))
+    generated = not cert and not key
+    if generated:
+        cert, key = generate_tls(directory, node["endpoint"])
+    if not Path(cert).is_absolute() or not Path(key).is_absolute():
+        raise AgentError("Provide absolute paths to the certificate chain and unencrypted private key.")
+    for path in (Path(cert), Path(key)):
+        if not path.is_file() or path.stat().st_size > 1024 * 1024:
+            raise AgentError("TLS inputs must be regular PEM files of at most 1 MiB.")
+    # Validate that the key matches and the leaf certificate identifies the public endpoint.
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key, password=lambda: "")
+        ip_check = command("openssl", "x509", "-in", cert, "-noout", "-checkip", node["endpoint"])
+        command("openssl", "x509", "-in", cert, "-noout", "-checkend", "0")
+        if " does match certificate" not in ip_check.stdout:
+            raise AgentError("The TLS certificate must include the public IPv4 in its SAN.")
+    except (OSError, ssl.SSLError):
+        raise AgentError("Could not load the TLS certificate and matching private key.") from None
+    if not generated:
+        write(directory / "server.pem", Path(cert).read_text())
+        write(directory / "server.key", Path(key).read_text())
+    username = node["id"]
+    password = secrets.token_urlsafe(27)
+    write(directory / "chap-secrets", f"{username} * {password} {node['remote']}\n")
+    write(directory / "client.json", json.dumps({"endpoint": node["endpoint"], "port": node["port"],
+                                                "user": username, "password": password}) + "\n")
+    write(directory / "sstp.conf", f"""[modules]
+log_syslog
+sstp
+auth_mschap_v2
+chap-secrets
+
+[core]
+thread-count=2
+
+[common]
+single-session=deny
+
+[log]
+syslog=exitflow-{node['id']},daemon
+level=3
+
+[client-ip-range]
+disable
+
+[ppp]
+ipv4=require
+ipv6=deny
+mtu=1460
+mru=1460
+lcp-echo-interval=20
+lcp-echo-timeout=60
+
+[sstp]
+bind={node['address']}
+port={node['port']}
+accept=ssl
+ppp-mode=async
+ssl-protocol=tls1.2,tls1.3
+ssl-pemfile={directory / 'server.pem'}
+ssl-keyfile={directory / 'server.key'}
+ifname={node['id']}%d
+
+[chap-secrets]
+gw-ip-address={node['local']}
+chap-secrets={directory / 'chap-secrets'}
+""")
+
+
+def generate_tls(directory, endpoint):
+    ca = directory / "ca.pem"
+    ca_key = directory / "ca.key"
+    leaf = directory / "server.pem"
+    key = directory / "server.key"
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        csr = Path(temp) / "server.csr"
+        extensions = Path(temp) / "server.ext"
+        write(extensions, f"subjectAltName=IP:{endpoint}\nextendedKeyUsage=serverAuth\n"
+                          "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n")
+        command("openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
+                "-subj", "/CN=ExitFlow " + directory.name + " CA", "-keyout", str(ca_key), "-out", str(ca),
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        try:
+            command("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + endpoint,
+                    "-keyout", str(key), "-out", str(csr))
+            command("openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key),
+                    "-set_serial", "0x" + secrets.token_hex(16), "-days", "397", "-out", str(leaf),
+                    "-extfile", str(extensions))
+        finally:
+            ca_key.unlink(missing_ok=True)
+    return str(leaf), str(key)
+
+
+def policy(node, add):
+    # A per-peer source rule chooses the same upstream for forwarding and source NAT.
+    table = str(node["table"])
+    remote = node["remote"] + "/32"
+    prio = table
+    routes = ["ip", "-4", "route"]
+    rules = ["ip", "-4", "rule"]
+    default = ["default", *(["via", node["gateway"]] if node["gateway"] else []),
+               "dev", node["interface"], "table", table, "proto", "242"]
+    exact = ["priority", prio, "from", remote, "lookup", table, "protocol", "242"]
+    if add:
+        used = command(*routes, "show", "table", table, check=False).stdout.strip()
+        occupied = command(*rules, "show", "priority", prio).stdout.strip()
+        if used or occupied:
+            raise AgentError("ExitFlow routing table or rule priority is already in use.")
+        command(*routes, "add", *default)
+        try:
+            command(*rules, "add", *exact)
+        except AgentError:
+            command(*routes, "del", *default, check=False)
+            raise
+    else:
+        command(*rules, "del", *exact, check=False)
+        command(*routes, "del", *default, check=False)
+
+
+def firewall(node, add):
+    node_id = node["id"]
+    # A trailing plus in an iptables interface matches the managed SSTP PPP prefix.
+    tunnel = node_id if node["protocol"] == "wireguard" else node_id + "+"
+    proto = "udp" if node["protocol"] == "wireguard" else "tcp"
+    wan, remote, address = node["interface"], node["remote"] + "/32", node["address"]
+    tag = ["-m", "comment", "--comment", "ExitFlow Agent " + node_id]
+    rules = [
+        ("filter", "INPUT", ["-d", address, "-p", proto, "--dport", str(node["port"])] + tag + ["-j", "ACCEPT"]),
+        ("filter", "INPUT", ["-i", tunnel] + tag + ["-j", "DROP"]),
+        ("filter", "FORWARD", ["-i", tunnel] + tag + ["-j", "DROP"]),
+        ("filter", "FORWARD", ["-i", tunnel, "-o", wan, "-s", remote] + tag + ["-j", "ACCEPT"]),
+        ("filter", "FORWARD", ["-i", wan, "-o", tunnel, "-d", remote, "-m", "conntrack",
+                               "--ctstate", "ESTABLISHED,RELATED"] + tag + ["-j", "ACCEPT"]),
+        ("nat", "POSTROUTING", ["-o", wan, "-s", remote] + tag + ["-j", "SNAT", "--to-source", address]),
+    ]
+    failed = False
+    for table, chain, fields in rules:
+        args = ["iptables", "-w", "5", "-t", table]
+        exists = command(*args, "-C", chain, *fields, check=False).returncode == 0
+        if add and not exists:
+            command(*args, "-I", chain, "1", *fields)
+        if not add and exists:
+            failed |= command(*args, "-D", chain, *fields, check=False).returncode != 0
+    if failed:
+        raise AgentError("Could not remove all ExitFlow firewall rules.")
+
+
+def up(node):
+    directory = node_dir(node)
+    policy(node, True)
+    try:
+        write(directory / "policy-owned", "1\n")
+    except OSError:
+        policy(node, False)
+        raise
+    firewall(node, True)
+    if node["protocol"] == "wireguard":
+        command("wg-quick", "up", str(directory / (node["id"] + ".conf")))
+        try:
+            command("ip", "link", "set", "dev", node["id"], "alias", "ExitFlow Agent " + node["id"])
+        except AgentError:
+            command("wg-quick", "down", str(directory / (node["id"] + ".conf")), check=False)
+            raise
+        command("systemd-notify", "--ready")
+        while True:
+            signal.pause()
+    daemon = accel_binary()
+    if not daemon:
+        raise AgentError("ACCEL-PPP binary is missing.")
+    env = dict(os.environ)
+    env.pop("LD_LIBRARY_PATH", None)
+    with subprocess.Popen([str(daemon), "-c", str(directory / "sstp.conf")], env=env) as process:
+        endpoint = f"{node['address']}:{node['port']}"
+        for _ in range(50):
+            if process.poll() is not None:
+                raise AgentError("The SSTP daemon exited during startup.")
+            sockets = command("ss", "-Hlnpt").stdout.splitlines()
+            if any(endpoint in line.split() and f"pid={process.pid}," in line for line in sockets):
+                command("systemd-notify", "--ready")
+                return process.wait()
+            time.sleep(.2)
+        process.terminate()
+        raise AgentError("The SSTP daemon did not open its configured listener.")
+
+
+def down(node):
+    directory = node_dir(node)
+    try:
+        if node["protocol"] == "wireguard":
+            result = command("ip", "-j", "link", "show", "dev", node["id"], check=False)
+            links = json.loads(result.stdout) if result.returncode == 0 else []
+            if any(row.get("ifalias") == "ExitFlow Agent " + node["id"] for row in links):
+                command("wg-quick", "down", str(directory / (node["id"] + ".conf")))
+    finally:
+        try:
+            firewall(node, False)
+        finally:
+            marker = directory / "policy-owned"
+            if marker.exists():
+                policy(node, False)
+                marker.unlink()
+
+
+def public(node):
+    out = {**node, "active": service(node, "is-active", check=False).returncode == 0,
+           "enabled": service(node, "is-enabled", check=False).returncode == 0}
+    return out
+
+
+def operate(payload):
+    if not isinstance(payload, dict):
+        raise AgentError("Expected a JSON object.")
+    action = payload.get("action")
+    if action == "list":
+        return {"interfaces": inventory(), "exits": [public(node) for node in nodes()],
+                "sstp": bool(accel_binary()), "host": socket.gethostname()}
+    if action == "create":
+        return create_node(payload)
+    if action not in ("start", "stop", "restart", "remove", "export"):
+        raise AgentError("Unsupported action.")
+    node = read_node(payload.get("id"))
+    if action == "export":
+        path = node_dir(node) / ("client.conf" if node["protocol"] == "wireguard" else "client.json")
+        ca = node_dir(node) / "ca.pem"
+        return {"protocol": node["protocol"], "config": path.read_text(), "id": node["id"],
+                **({"ca": ca.read_text()} if ca.is_file() else {})}
+    if action == "start":
+        service(node, "enable", "--now")
+    elif action == "stop":
+        service(node, "disable", "--now")
+    elif action == "restart":
+        if not public(node)["active"]:
+            raise AgentError("Start the exit before restarting.")
+        service(node, "restart")
+    else:
+        service(node, "disable", "--now")
+        down(node)
+        shutil.rmtree(node_dir(node))
+        return {"removed": node["id"]}
+    return public(node)
+
+
+def setup_accel():
+    if accel_binary():
+        return
+    with tempfile.TemporaryDirectory(prefix="exitflow-accel-") as work:
+        source = str(Path(work) / "src")
+        build = str(Path(work) / "build")
+        prefix = ACCEL / ACCEL_COMMIT[:12]
+        command("git", "init", "-q", source)
+        command("git", "-C", source, "fetch", "--depth", "1",
+                "https://github.com/accel-ppp/accel-ppp.git", ACCEL_COMMIT, live=True, timeout=300)
+        command("git", "-C", source, "checkout", "--detach", "FETCH_HEAD")
+        if command("git", "-C", source, "rev-parse", "HEAD").stdout.strip() != ACCEL_COMMIT:
+            raise AgentError("Unexpected ACCEL-PPP source revision.")
+        command("cmake", "-S", source, "-B", build, "-DCMAKE_INSTALL_PREFIX=" + str(prefix),
+                "-DCMAKE_INSTALL_SYSCONFDIR=" + str(prefix / "etc"), "-DBUILD_TESTING=OFF",
+                "-DRADIUS=OFF", "-DCMAKE_BUILD_TYPE=Release", live=True, timeout=180)
+        command("cmake", "--build", build, "--parallel", "2", live=True, timeout=900)
+        command("cmake", "--install", build, live=True, timeout=120)
+        if not accel_binary():
+            raise AgentError("ACCEL-PPP did not install its daemon.")
+
+
+def public_host():
+    configured = os.environ.get("EXITFLOW_PUBLIC_HOST")
+    if configured:
+        return configured
+    try:
+        with urlopen("https://api.ipify.org/", timeout=5) as response:
+            return ipv4(response.read(64).decode().strip())
+    except (AgentError, OSError, ValueError):
+        addresses = inventory()
+        if addresses:
+            return addresses[0]["address"]
+        raise AgentError("Set EXITFLOW_PUBLIC_HOST to the public address for the dashboard link.") from None
+
+
+def load_config():
+    values = {}
+    try:
+        for line in (ROOT / ".env").read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, value = line.split("=", 1)
+            if not key.startswith("EXITFLOW_") or key[9:] in values:
+                raise ValueError
+            values[key[9:]] = value.strip()
+        for key in ("PUBLIC_HOST", "BIND", "PORT", "USER", "PASSWORD", "PSK"):
+            if not values[key]:
+                raise ValueError
+        ipaddress.IPv4Address(values["BIND"])
+        parse_link(make_link(values))
+    except (ValueError, KeyError, OSError):
+        raise AgentError("Check the agent settings in /etc/exitflow/.env.") from None
+    return values
+
+
+def make_link(values, pin=""):
+    query = {"psk": values["PSK"]}
+    if pin:
+        query["pin"] = pin
+    user = quote(values["USER"], safe="")
+    password = quote(values["PASSWORD"], safe="")
+    return f"exitflow://{user}:{password}@{values['PUBLIC_HOST']}:{values['PORT']}?" + urlencode(query)
+
+
+def print_link():
+    values = load_config()
+    certificate = ssl.PEM_cert_to_DER_cert((ROOT / "https.pem").read_text())
+    print(make_link(values, hashlib.sha256(certificate).hexdigest()), flush=True)
+
+
+def migrate_configuration():
+    if not LEGACY_ROOT.exists() or LEGACY_ROOT.is_symlink():
+        return
+    if ROOT.exists():
+        raise AgentError("Both /etc/exitflow and /etc/exitflow-agent exist. Resolve the old configuration directory first.")
+    LEGACY_ROOT.rename(ROOT)
+    # Earlier SSTP files reference certificate and secret paths in the old directory.
+    LEGACY_ROOT.symlink_to(ROOT, target_is_directory=True)
+
+
+def configure_http():
+    env = ROOT / ".env"
+    if not env.exists():
+        config = {"PUBLIC_HOST": public_host(), "BIND": "0.0.0.0",
+                  "PORT": os.environ.get("EXITFLOW_PORT", "8443"), "USER": "ef-" + secrets.token_hex(6),
+                  "PASSWORD": secrets.token_urlsafe(27), "PSK": secrets.token_urlsafe(32)}
+        parse_link(make_link(config))
+        write(env, "# Restart exitflow-agent after editing. Values are literal, without quotes.\n" +
+              "".join(f"EXITFLOW_{key}={value}\n" for key, value in config.items()))
+    config = load_config()
+    certificate, key = ROOT / "https.pem", ROOT / "https.key"
+    if not certificate.exists() or not key.exists():
+        command("openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
+                "-subj", "/CN=ExitFlow Agent", "-keyout", str(key), "-out", str(certificate))
+    write(Path("/etc/systemd/system/exitflow-agent.service"), f"""[Unit]
+Description=ExitFlow asynchronous HTTPS management agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+UMask=0077
+ExecStart={BINARY} serve
+ExecStopPost={BINARY} http-down
+Restart=on-failure
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target
+""", 0o644)
+    return config
+
+
+def management_firewall(port, add):
+    rule = ["-p", "tcp", "--dport", str(port), "-m", "comment", "--comment",
+            "ExitFlow Agent HTTPS", "-j", "ACCEPT"]
+    prefix = ["iptables", "-w", "5"]
+    exists = command(*prefix, "-C", "INPUT", *rule, check=False).returncode == 0
+    if add and not exists:
+        command(*prefix, "-I", "INPUT", "1", *rule)
+    elif not add and exists:
+        command(*prefix, "-D", "INPUT", *rule)
+
+
+def serve_http():
+    config = load_config()
+
+    def operation(request):
+        with locked():
+            return operate(request)
+
+    def ready():
+        port = int(config["PORT"])
+        write(ROOT / "https-port", str(port))
+        management_firewall(port, True)
+        command("systemd-notify", "--ready")
+
+    asyncio.run(http_service.run(config, ROOT / "https.pem", ROOT / "https.key", operation, AgentError, ready))
+
+
+def stop_http():
+    marker = ROOT / "https-port"
+    if marker.is_file():
+        management_firewall(int(marker.read_text()), False)
+        marker.unlink()
+
+
+def wizard(wireguard_only=False):
+    if not getattr(sys, "frozen", False):
+        raise AgentError("Build the standalone agent binary before installing.")
+    if not Path("/run/systemd/system").is_dir():
+        raise AgentError("Installation requires a systemd host.")
+    if not Path("/usr/bin/apt-get").exists():
+        raise AgentError("This installer supports Debian and Ubuntu hosts.")
+    print("ExitFlow server installation")
+    print("Install WireGuard tools, iproute2 and iptables, enable IPv4 forwarding and register systemd exit units.")
+    if not wireguard_only:
+        print("Build pinned ACCEL-PPP for SSTP. Existing services keep their own configuration.")
+    packages = ["wireguard-tools", "iproute2", "iptables", "ca-certificates", "kmod", "openssl"]
+    if not wireguard_only:
+        packages += ["git", "cmake", "build-essential", "libssl-dev", "libpcre2-dev", "ppp"]
+    migrate_configuration()
+    with locked():
+        command("apt-get", "update", live=True, timeout=600)
+        command("apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold", *packages, live=True, timeout=1200)
+        if not wireguard_only:
+            setup_accel()
+        command("modprobe", "wireguard")
+        if not wireguard_only:
+            command("modprobe", "ppp_generic")
+            command("modprobe", "ppp_async")
+            if not Path("/dev/ppp").exists():
+                raise AgentError("The host must provide /dev/ppp for ACCEL-PPP.")
+        if Path(sys.executable).resolve() != BINARY:
+            temporary = BINARY.with_name(".exitflow-agent-" + secrets.token_hex(6))
+            try:
+                shutil.copyfile(sys.executable, temporary)
+                temporary.chmod(0o755)
+                os.replace(temporary, BINARY)
+            finally:
+                temporary.unlink(missing_ok=True)
+        write(Path("/etc/sysctl.d/90-exitflow-agent.conf"), "net.ipv4.ip_forward = 1\n", 0o644)
+        command("sysctl", "-p", "/etc/sysctl.d/90-exitflow-agent.conf")
+        write(Path("/etc/systemd/system/exitflow-exit@.service"), f"""[Unit]
+Description=ExitFlow VPN exit %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+UMask=0077
+ExecStart={BINARY} up %i
+ExecStopPost={BINARY} down %i
+TimeoutStartSec=45
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+""", 0o644)
+        configure_http()
+        command("systemctl", "daemon-reload")
+        write(ROOT / "installed", "1\n")
+        command("systemctl", "enable", "exitflow-agent.service")
+        command("systemctl", "restart", "exitflow-agent.service")
+    print_link()
+
+
+def tui():
+    while True:
+        with locked():
+            info = operate({"action": "list"})
+        print("\nExitFlow Server · " + info["host"])
+        for node in info["exits"]:
+            print(f"{node['id']}  {node['label']}  {node['protocol']}  {node['endpoint']}:{node['port']}  "
+                  + ("active" if node["active"] else "stopped"))
+        print("[1] Add exit  [2] Start  [3] Stop  [4] Restart  [5] Export client  [6] Remove  [q] Quit")
+        choice = input("> ").strip().lower()
+        if choice == "q":
+            return
+        try:
+            if choice == "1":
+                for index, row in enumerate(info["interfaces"], 1):
+                    print(f"{index}. {row['address']} · {row['interface']}")
+                selection = input("Host IPv4 number: ").strip()
+                if not selection.isdecimal() or not 1 <= int(selection) <= len(info["interfaces"]):
+                    raise AgentError("Select an assigned host IPv4.")
+                fields = dict(info["interfaces"][int(selection) - 1])
+                protocol = input("Protocol [wireguard/sstp]: ").strip().lower()
+                fields.update(action="create", label=input("Exit name: ").strip(), protocol=protocol)
+                endpoint = input(f"Public endpoint IPv4 [{fields['address']}]: ").strip()
+                port = "443" if protocol == "sstp" else "51820"
+                fields.update(endpoint=endpoint, port=input(f"Port [{port}]: ").strip() or port)
+                if protocol == "sstp":
+                    fields["cert"] = input("PEM certificate chain path [generate dedicated CA]: ").strip()
+                    fields["key"] = input("PEM key path [generate]: ").strip() if fields["cert"] else ""
+            elif choice in {"2", "3", "4", "5", "6"}:
+                action = {"2": "start", "3": "stop", "4": "restart", "5": "export", "6": "remove"}[choice]
+                fields = {"action": action, "id": input("Exit ID: ").strip()}
+                if action == "remove" and input("Remove this exit and its client credentials? [y/N] ").strip().lower() != "y":
+                    continue
+            else:
+                continue
+            with locked():
+                result = operate(fields)
+            if fields["action"] == "export":
+                destination = Path(input("Write client config to file: ").strip())
+                with open(destination, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
+                    handle.write(result["config"])
+                if result.get("ca"):
+                    ca_path = destination.with_name(destination.name + ".ca.pem")
+                    with ca_path.open("x", encoding="utf-8") as handle:
+                        handle.write(result["ca"])
+                print("Client configuration saved.")
+            else:
+                print(json.dumps(result, ensure_ascii=False))
+        except (AgentError, OSError) as exc:
+            print(exc if isinstance(exc, AgentError) else "Could not read or write the requested file.", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", nargs="?", choices=("install", "tui", "serve", "http-down", "link", "up", "down"))
+    parser.add_argument("id", nargs="?")
+    parser.add_argument("--wireguard-only", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        require_root()
+        action = args.command or "install"
+        if action == "install":
+            wizard(args.wireguard_only)
+        elif action == "tui":
+            tui()
+        elif action == "serve":
+            serve_http()
+        elif action == "http-down":
+            stop_http()
+        elif action == "link":
+            print_link()
+        else:
+            return (up if action == "up" else down)(read_node(args.id)) or 0
+    except (AgentError, OSError, ValueError, EOFError, KeyboardInterrupt) as exc:
+        error = str(exc) if isinstance(exc, AgentError) else "ExitFlow operation could not complete."
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

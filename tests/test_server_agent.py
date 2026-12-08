@@ -1,0 +1,153 @@
+import json
+import asyncio
+import hashlib
+import ssl
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+if sys.platform == "linux":
+    from agent import exitflow_agent as agent
+from agent.http_service import AgentHTTP
+from src import agent_registry, agent_transport, storage
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux server agent")
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temp)
+        self.enterContext(patch.object(agent, "ROOT", self.root))
+        (self.root / "installed").touch()
+        self.addresses = [
+            {"address": "203.0.113.8", "interface": "eth0"},
+            {"address": "203.0.113.9", "interface": "eth0"},
+        ]
+        self.enterContext(patch.object(agent, "inventory", return_value=self.addresses))
+
+    def test_multiple_ipv4s_get_independent_peers_and_source_nat(self):
+        def host_command(*args, **kwargs):
+            if args[:4] == ("ip", "-j", "-4", "route") and args[4] == "get":
+                return subprocess.CompletedProcess(args, 0, '[{"dev":"eth0","gateway":"203.0.113.1"}]')
+            if args[:4] == ("ip", "-j", "-4", "route"):
+                return subprocess.CompletedProcess(args, 0, '[{"dst":"10.245.0.0/30"}]')
+            if args[:2] == ("wg", "genkey"):
+                return subprocess.CompletedProcess(args, 0, "private-key-material\n")
+            if args[:2] in (("wg", "genpsk"), ("wg", "pubkey")):
+                return subprocess.CompletedProcess(args, 0, "key-material\n")
+            if args[0] == "iptables" and "-C" in args:
+                return subprocess.CompletedProcess(args, 1, "")
+            return subprocess.CompletedProcess(args, 0, "")
+
+        with patch.object(agent, "command", side_effect=host_command) as mocked:
+            first = agent.operate({"action": "create", "protocol": "wireguard",
+                                   "label": "First", "port": 51820, **self.addresses[0]})
+            second = agent.operate({"action": "create", "protocol": "wireguard",
+                                    "label": "Second", "port": 51821, **self.addresses[1]})
+            self.assertNotEqual(first["id"], second["id"])
+            self.assertNotEqual(first["pool"], second["pool"])
+            self.assertEqual(first["pool"], "10.245.0.4/30")
+            self.assertNotIn("private-key-material", json.dumps(agent.operate({"action": "list"})))
+            for node in [first, second]:
+                agent.firewall(node, True)
+                client = agent.operate({"action": "export", "id": node["id"]})
+                self.assertIn(f"Endpoint = {node['address']}:{node['port']}", client["config"])
+                self.assertEqual((agent.node_dir(node) / "client.conf").stat().st_mode & 0o777, 0o600)
+            nat = [call.args for call in mocked.call_args_list if "-I" in call.args and "SNAT" in call.args]
+            self.assertEqual([args[-1] for args in nat], ["203.0.113.8", "203.0.113.9"])
+            with self.assertRaises(agent.AgentError):
+                agent.operate({"action": "create", "protocol": "wireguard",
+                               "label": "Duplicate", "port": 51820, **self.addresses[1]})
+
+    def test_policy_does_not_replace_existing_table(self):
+        node = {"table": 11000, "remote": "10.245.0.2", "gateway": "203.0.113.1", "interface": "eth0"}
+        with patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, "existing")) as mocked:
+            with self.assertRaisesRegex(agent.AgentError, "already in use"):
+                agent.policy(node, True)
+            self.assertTrue(all("show" in call.args for call in mocked.call_args_list))
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires openssl")
+    def test_generated_sstp_certificate_and_secrets(self):
+        node = {"id": "efabcd0123", "address": "203.0.113.8", "endpoint": "203.0.113.8",
+                "port": 443, "local": "10.245.0.1", "remote": "10.245.0.2"}
+        directory = agent.node_dir(node)
+        directory.mkdir(parents=True)
+        agent.configure_sstp(node, {})
+        settings = (directory / "sstp.conf").read_text()
+        self.assertIn("bind=203.0.113.8", settings)
+        self.assertIn("ifname=efabcd0123%d", settings)
+        self.assertIn("auth_mschap_v2", settings)
+        self.assertIn("[client-ip-range]\ndisable", settings)
+        self.assertNotIn("Private Key", (directory / "ca.pem").read_text())
+        self.assertFalse((directory / "ca.key").exists())
+        self.assertEqual((directory / "chap-secrets").stat().st_mode & 0o777, 0o600)
+        profile = json.loads((directory / "client.json").read_text())
+        self.assertEqual(profile["user"], node["id"])
+        self.assertNotIn(profile["password"], settings)
+
+
+class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(shutil.which("openssl"), "requires openssl")
+    async def test_real_https_requires_auth_and_checks_pin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cert, key = Path(temp) / "cert.pem", Path(temp) / "key.pem"
+            subprocess.run(["openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-subj", "/CN=agent-test", "-keyout", str(key), "-out", str(cert)],
+                           check=True, capture_output=True)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cert, key)
+            pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+            config = {"USER": "tester", "PASSWORD": "secure-password", "PSK": "psk-123456"}
+            calls = []
+            def operation(request):
+                calls.append(request)
+                return {"exits": []}
+            handler = AgentHTTP(config, operation, ValueError)
+            server = await asyncio.start_server(handler.serve, "127.0.0.1", 0, ssl=ctx, limit=8192)
+            async with server:
+                port = server.sockets[0].getsockname()[1]
+                prefix = f"exitflow://tester:secure-password@127.0.0.1:{port}?psk="
+                req = {"action": "list"}
+
+                async def run(psk, fingerprint=pin):
+                    return await asyncio.to_thread(agent_transport.dispatch,
+                                                   {"link": prefix + psk + "&pin=" + fingerprint, "request": req})
+                with self.assertRaisesRegex(agent_transport.AgentTransportError, "certificate differs"):
+                    await run(config["PSK"], "0" * 64)
+                with self.assertRaisesRegex(agent_transport.AgentTransportError, "authentication failed"):
+                    await run("wrong-password")
+                self.assertEqual(calls, [])
+                self.assertEqual(await run(config["PSK"]), {"exits": []})
+                self.assertEqual(calls, [req])
+
+    async def test_registry_persists_without_returning_secrets(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(storage, "DB_PATH", Path(temp) / "exitflow.sqlite"):
+            storage.initialize_database()
+            link = "exitflow://tester:secret-password@agent.example:8443?psk=test-secret"
+            with patch.object(agent_transport, "dispatch", return_value={"exits": []}) as agent_call:
+                registered = agent_registry.dispatch("POST", {"action": "register", "label": "node", "link": link})
+                result = agent_registry.dispatch("GET", {})
+                self.assertEqual(result["servers"], [{"id": registered["id"], "label": "node",
+                                                     "host": "agent.example", "port": 8443}])
+                agent_registry.dispatch("POST", {"action": "request", "id": registered["id"],
+                                                 "request": {"action": "list"}})
+                self.assertEqual(agent_call.call_args.args[0]["link"], link)
+                agent_registry.dispatch("POST", {"action": "forget", "id": registered["id"]})
+                self.assertEqual(agent_registry.dispatch("GET", {}), {"servers": []})
+
+    def test_invalid_urls_are_rejected(self):
+        for link in [
+            "http://tester:some-password@node.example:8443?psk=test-secret",
+            "exitflow://tester:some-password@node.example:8443?psk=test-secret&psk=duplicate",
+            "exitflow://tester:some-password@node.example:8443/api?psk=test-secret",
+        ]:
+            with self.subTest(link=link), self.assertRaises(ValueError):
+                agent_transport.parse_link(link)
+
+
+if __name__ == "__main__":
+    unittest.main()

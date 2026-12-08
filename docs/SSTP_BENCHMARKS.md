@@ -1,0 +1,9 @@
+# Benchmarks
+
+Open **SSTP Interfaces → Ping and diagnostics → Compare paths**. Select the existing relay-based WireGuard interface and enter a single IPv4 destination that answers ICMP on all three paths. Use a host you control if available. The comparison runs 20 evenly spaced ICMP probes per path using the existing WireGuard table, SSTP-only probe table, and physical uplink table. It reports minimum, mean, median, maximum, nearest-rank P95, mean absolute change between adjacent successful RTT samples, and loss. A path without an active matching default route is reported as unavailable. Device assignments stay in place during this comparison.
+
+Run several cycles and vary the time of day. Preserve the same packet size, packet count, and destination. Record throughput, PPP uptime, and reconnects. Repeat with bounded concurrent traffic from an isolated test device. For end-to-end testing, use a test client that can be reassigned without affecting gaming or production sessions. Record router CPU utilization, uplink queueing, and retransmission counters on the remote server.
+
+For UDP round-trip testing, run a tool such as IRTT on an authorized destination and the isolated client. Restrict its listener to expected sources and use the tool's shared-key HMAC option if supported. Run matched-duration tests using all three paths and log median/P95, jitter, and loss. For bulk UDP and TCP load tests, an authorized iperf3 server can provide repeatable load. These tools run separately from ExitFlow. UDP load generation and continuous stability testing are outside the dashboard comparison.
+
+SSTP carries UDP inside an ordered TCP transport. Packet loss on the outer connection can delay subsequent packets and inflate tail latency. The direct path can eliminate the intermediate relay's overhead where connectivity permits. Compare measurements under load before choosing an exit or changing MTU, MRU, MSS clamping, or queue policy.

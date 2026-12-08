@@ -1,0 +1,17 @@
+# SSTP routing on RouterOS 7
+
+Choose an enabled physical uplink or physical WAN VLAN/bridge and its directly connected IPv4 gateway. The gateway must resolve on that interface. Keep an initial route to the destination in the main FIB for RouterOS output policy routing. This release expects the selected uplink in the main VRF and a stable gateway. Update SSTP settings if the WAN gateway changes.
+
+For a generated SSTP ID, ExitFlow creates three FIB tables named after the ID, its WAN suffix, and its probe suffix. An output mangle rule steers router-originated TCP for the pinned server IP and port into the WAN table. The WAN default uses the configured physical gateway, and endpoint source NAT is scoped to the endpoint and uplink. Two tunnels using the same IP and port must use the same physical path.
+
+The client table has a default route via the PPP interface and a higher-distance blackhole. Optional direct fallback adds an intermediate-distance physical route. The separate probe table has the PPP route and blackhole, so SSTP probes cannot silently use fallback. RouterOS reacts to the PPP interface state directly. ExitFlow does not install a default route in the main table.
+
+Client IPv4 addresses use the existing firewall address-list inventory. Policy rules match that list. Router-local destinations and the interface's local exclusion list stay outside the general tunnel policy. The exclusion list contains private and link-local ranges, connected LAN prefixes captured at provisioning, the endpoint, and extra management prefixes from the editor. Reconcile after changing LAN subnets. Routed IPv4 connections receive an SSTP connection mark and interface-scoped masquerade. An established/related bypass for that mark goes before existing FastTrack.
+
+RouterOS redirects TCP and UDP port 53 from assigned IPv4 devices to the configured resolver, including queries originally sent to the router. This rule takes precedence over local-destination exclusions for port 53. DNS follows direct fallback if enabled. Other DNS protocols follow ordinary routing. Test devices that need local DNS zones. DNS sent directly to a same-segment resolver or to an alternate gateway is outside MikroTik policy routing.
+
+SSTP is IPv4-only here. Assignment requires the device's DHCP or ARP MAC and blocks IPv6 forwarding from that MAC. Put the device on a directly attached client segment so its MAC identifies IPv6 traffic. Existing IPv6 FastTrack must be inactive before a new assignment, because running FastTrack entries bypass forward filters. Same-link IPv6 and alternate gateways are outside the policy.
+
+Switching clears the device's tracked connections and may interrupt a session. A dynamic DHCP lease is pinned when assigned. Changing exit policy does not undo that reservation. Remove all assigned devices via Clients before deleting a tunnel. A failed create or edit attempts compensating operations. RouterOS REST does not offer a cross-resource transaction. If a timeout makes state uncertain, check the router before retrying. Reconcile to restore tagged rules or repeat an interrupted deletion. Deletion leaves externally referenced tables in place.
+
+Only use one dashboard to change the same router at a time. Avoid editing managed rules or comments directly. On a customized router, check mangle, routing rules, raw/NOTRACK, output filtering, IPv6 policy, and NAT ordering before enabling an assignment. A reconnect or fallback transition can break connections whose source NAT has changed.

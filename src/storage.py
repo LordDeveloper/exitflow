@@ -40,6 +40,11 @@ def initialize_database():
             connection.execute("BEGIN IMMEDIATE")
             connection.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
             connection.execute("CREATE TABLE IF NOT EXISTS migrations (filename TEXT PRIMARY KEY, digest TEXT NOT NULL)")
+            connection.execute("""CREATE TABLE IF NOT EXISTS server_agents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL,
+                host TEXT NOT NULL, port INTEGER NOT NULL, link TEXT NOT NULL,
+                UNIQUE (host, port)
+            )""")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS credentials (

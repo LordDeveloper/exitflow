@@ -63,11 +63,41 @@ jobs:
   desktop:
     uses: ./.github/workflows/desktop-build.yml
 
+  agent:
+    name: Build Linux server agent (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test server agent
+        run: python -m unittest discover -s tests
+      - name: Build and verify standalone agent
+        run: |
+          python -m pip install PyInstaller==6.22.3
+          python packaging/build_agent.py
+          dist/exitflow-agent --help
+          mkdir -p release-assets
+          install -m 755 dist/exitflow-agent release-assets/exitflow-agent-linux-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exitflow-agent-linux-${{ matrix.arch }}
+          path: release-assets/exitflow-agent-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
   release:
     name: Attach to GitHub Release
     permissions:
       contents: write
-    needs: [build, desktop]
+    needs: [build, desktop, agent]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -83,6 +113,8 @@ jobs:
           mkdir -p release-files
           find artifacts -type f -print -exec cp {} release-files/ \;
           python3 packaging/update_manifest.py "${GITHUB_REF_NAME#v}" release-files/exitflow-update.json
+          cp packaging/install-exitflow-agent.sh release-files/install-exitflow-agent.sh
+          (cd release-files && sha256sum exitflow-agent-linux-amd64 exitflow-agent-linux-arm64 > exitflow-agent-SHA256SUMS)
           ls -lh release-files
 
       - name: Publish GitHub Release

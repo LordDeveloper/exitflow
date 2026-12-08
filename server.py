@@ -3,12 +3,13 @@ import json
 import re
 import shutil
 import sqlite3
-from src import storage
+from src import agent_registry, agent_transport, storage
 import http.server
 import socketserver
 import ssl
 import urllib.request
 import urllib.error
+from urllib.parse import urlsplit
 import os
 
 ASSET_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +40,19 @@ PROXY_INJECT_SCRIPT = """
 })();
 </script>
 """
+
+def filter_sstp_response(data):
+    """Strip secrets even when RouterOS ignores a REST projection or echoes a write."""
+    def clean(value):
+        if isinstance(value, dict):
+            return {key: clean(item) for key, item in value.items()
+                    if not any(term in key.lower() for term in ("password", "secret", "private-key"))}
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        return value
+
+    return json.dumps(clean(json.loads(data))).encode("utf-8")
+
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
@@ -198,6 +212,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     data = updater.apply(payload.get("version"))
                 else:
                     raise LookupError
+            elif self.path == "/dashboard/server-agent":
+                data = agent_registry.dispatch(method, payload)
             else:
                 data = storage.dispatch(self.path, method, payload)
             status = 200
@@ -206,7 +222,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
         except (ValueError, AttributeError) as error:
             data, status = {"error": str(error)}, 400
-        except storage.CatalogFetchError as error:
+        except (storage.CatalogFetchError, agent_transport.AgentTransportError) as error:
             data, status = {"error": str(error)}, 502
         except (OSError, sqlite3.Error):
             data, status = {"error": "خواندن یا ذخیرهٔ دیتابیس محلی ناموفق بود. دسترسی پوشهٔ storage/database را بررسی کنید."}, 500
@@ -233,6 +249,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             target_url = "http://" + raw[len("http/"):]
         else:
             target_url = "http://" + raw
+        # SSTP REST mutations may echo credentials in success and error responses.
+        sstp = urlsplit(target_url).path.rstrip("/").split("/")[:4] == ["", "rest", "interface", "sstp-client"]
         content_len = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_len) if content_len > 0 else None
 
@@ -251,6 +269,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         try:
             with opener.open(req, timeout=15) as resp:
                 resp_data = resp.read()
+                if sstp and resp_data:
+                    resp_data = filter_sstp_response(resp_data)
                 self.send_response(resp.status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Access-Control-Allow-Origin", "*")
@@ -260,13 +280,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(e.code)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            self.wfile.write(e.read())
+            self.wfile.write(b'{"error":"SSTP request failed"}' if sstp else e.read())
         except Exception as e:
             self.send_response(502)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            self.wfile.write(f"Router Connection Error: {e}".encode("utf-8"))
+            self.wfile.write(b"SSTP router connection failed" if sstp else f"Router Connection Error: {e}".encode("utf-8"))
 
 def run():
     try:

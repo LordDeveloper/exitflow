@@ -1045,7 +1045,10 @@
         .relay-country-options button { min-height: 36px; border-radius: 6px; }
         .relay-country-options button:hover { background: #2a3036; }
         .relay-toolbar > * { min-width: 0; }
-        body:not(.is-authenticated) > .container > :not(#loginCard),
+        body:not(.is-authenticated):not(.is-agent-only) > .container > #tabServerAgents { display: none !important; }
+        body.is-agent-only > .container > #loginCard { display: none; }
+        body:not(.is-agent-only) #agentBackToLogin { display: none; }
+        body:not(.is-authenticated) > .container > :not(#loginCard):not(#tabServerAgents),
         body:not(.is-authenticated) > :is(#relayToasts, .modal-backdrop, dialog) { display: none !important; }
         .relay-toasts { position: fixed; top: 16px; right: 16px; z-index: 150; display: grid; gap: 8px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
         .relay-toast { display: grid; gap: 5px; padding: 11px 14px; border: 1px solid #33795b; border-inline-start: 4px solid #50cf8c; border-radius: 10px; background: #142a24; color: #e1f8eb; box-shadow: 0 8px 24px #02080c88; overflow-wrap: anywhere; }
@@ -1106,6 +1109,7 @@
                 <button type="button" id="connectBtn">اتصال و شروع مانیتورینگ</button>
             </div>
         </div>
+        <button type="button" class="info compact" id="agentStandalone">مدیریت سرورها</button>
         <div id="loginStatus" role="status" aria-live="polite" style="margin-top: 10px; font-size: 13px; color: #fbbf24; min-height: 1.2em;"></div>
     </div>
 
@@ -1121,7 +1125,9 @@
             <button type="button" class="tab" data-tab="modems" role="tab" aria-selected="false" aria-controls="tabModems">مودم‌ها</button>
             <button type="button" class="tab" data-tab="chr" role="tab" aria-selected="false" aria-controls="tabChr">تنظیمات DHCP</button>
             <button type="button" class="tab" data-tab="wireguard" role="tab" aria-selected="false" aria-controls="tabWireguard">اینترفیس‌های مولواد <span class="tab-count" id="wgTabCount">0</span></button>
-            <button type="button" class="tab" data-tab="interfaces" role="tab" aria-selected="false" aria-controls="tabInterfaces">مدیریت اینترفیس‌ها</button>
+            <button type="button" class="tab" data-tab="interfaces" role="tab" aria-selected="false" aria-controls="tabInterfaces">WireGuard Interfaces</button>
+            <button type="button" class="tab" data-tab="sstp" role="tab" aria-selected="false" aria-controls="tabSstp">SSTP Interfaces</button>
+            <button type="button" class="tab" data-tab="serverAgents" role="tab" aria-selected="false" aria-controls="tabServerAgents">مدیریت سرورها</button>
             <button type="button" class="tab" data-tab="backup" role="tab" aria-selected="false" aria-controls="tabBackup">پشتیبان‌گیری</button>
             <button type="button" class="tab" data-tab="credentials" role="tab" aria-selected="false" aria-controls="tabCredentials">کلیدهای Mullvad <span class="tab-count" id="credentialsTabCount">0</span></button>
         </div>
@@ -1237,11 +1243,111 @@
         </section>
     </div>
 
+    <div id="tabServerAgents" class="tab-panel" role="tabpanel" hidden>
+        <section class="card">
+            <div class="relay-board-head"><h2>مدیریت سرورها</h2>
+                <button type="button" class="compact" id="agentBackToLogin">بازگشت به اتصال MikroTik</button>
+            </div>
+            <form id="agentServerForm" class="exit-config">
+                <label>نام سرور <input name="label" maxlength="60" required></label>
+                <label>لینک اتصال ExitFlow
+                    <input type="password" name="link" maxlength="4096" autocomplete="off" dir="ltr"
+                           placeholder="exitflow://user:password@ip:port?psk=…" required>
+                </label>
+                <button type="submit" class="success compact">افزودن سرور</button>
+            </form>
+            <p class="muted">لینکی را وارد کنید که ایجنت پس از نصب روی سرور چاپ می‌کند.</p>
+            <label>سرور ثبت‌شده <select id="agentServerPicker"></select></label>
+            <button type="button" class="info compact" id="agentRefresh">به‌روزرسانی</button>
+            <button type="button" class="compact" id="agentForget">برداشتن از فهرست</button>
+            <p id="agentStatus" role="status"></p>
+        </section>
+        <section class="card" id="agentNodePanel" hidden>
+            <div class="relay-board-head"><h2>سرور عادی · نود دستی</h2></div>
+            <form id="agentNodeForm" class="exit-config">
+                <label>نام خروجی <input name="label" maxlength="60" required></label>
+                <label>IPv4 محلی سرور <select name="address" required></select></label>
+                <label>IPv4 عمومی Endpoint (اختیاری) <input name="endpoint" dir="ltr"></label>
+                <label>پروتکل <select name="protocol"><option value="wireguard">WireGuard</option><option value="sstp">SSTP</option></select></label>
+                <label>پورت تونل <input name="port" type="number" min="1" max="65535" value="51820" required></label>
+                <label data-agent-tls hidden>مسیر PEM گواهی روی سرور <input name="cert" dir="ltr"></label>
+                <label data-agent-tls hidden>مسیر کلید گواهی روی سرور <input name="key" dir="ltr"></label>
+                <button type="submit" class="success compact">ساخت خروجی</button>
+            </form>
+            <p class="muted" id="agentTlsHint" hidden>برای صدور گواهی با CA اختصاصی، فیلدهای PEM را خالی بگذارید. CA را در MikroTik وارد و Trusted کنید.</p>
+            <div id="agentNodes" class="client-cards"></div>
+        </section>
+    </div>
+
+    <div id="tabSstp" class="tab-panel" role="tabpanel" hidden>
+        <section class="card">
+            <div class="relay-board-head">
+                <h2>SSTP Interfaces</h2>
+                <div>
+                    <button id="sstpAdd" type="button" class="success compact">افزودن SSTP</button>
+                    <button id="sstpRefresh" type="button" class="info compact">همگام‌سازی</button>
+                </div>
+            </div>
+            <p id="sstpStatus" role="status"></p>
+            <div id="sstpCards" class="client-cards"></div>
+        </section>
+        <dialog id="sstpEditor" class="card">
+            <form id="sstpForm">
+                <h2 id="sstpEditorTitle">تنظیمات SSTP</h2>
+                <div class="exit-config">
+                    <label>نام اینترفیس <input name="name" required pattern="[A-Za-z0-9._\-]{1,30}" dir="ltr"></label>
+                    <label>نام نمایشی <input name="alias" maxlength="60"></label>
+                    <label>IPv4 عمومی یا نام میزبان سرور <input name="endpoint" required dir="ltr"></label>
+                    <label>پورت TCP <input name="port" type="number" min="1" max="65535" value="443" required></label>
+                    <label>نام کاربری <input name="user" required maxlength="128" dir="ltr"></label>
+                    <label>رمز عبور <input name="password" type="password" autocomplete="new-password" maxlength="256"></label>
+                    <label>احراز هویت <select name="auth"><option value="mschap2">MS-CHAPv2</option><option value="chap">CHAP</option><option value="pap">PAP</option><option value="mschap1">MS-CHAPv1</option></select></label>
+                    <label>گواهی CA مورد اعتماد روتر <select name="ca"></select></label>
+                    <label>حداکثر MTU <input name="mtu" type="number" min="1280" max="1500" value="1460" required></label>
+                    <label>حداکثر MRU <input name="mru" type="number" min="1280" max="1500" value="1460" required></label>
+                    <label>Keepalive (s) <input name="keepalive" type="number" min="5" max="3600" value="60" required></label>
+                    <label>Gateway مستقیم IPv4 <input name="gateway" required dir="ltr"></label>
+                    <label>اینترفیس فیزیکی خروجی <select name="uplink" required></select></label>
+                    <label>DNS عمومی IPv4 <input name="dns" required dir="ltr" value="1.1.1.1"></label>
+                    <label>شبکه‌های مدیریتی اضافی (CIDR) <input name="lan" maxlength="120" dir="ltr"></label>
+                    <label>یادداشت <input name="notes" maxlength="100"></label>
+                    <label><input name="verify" type="checkbox" checked> بررسی گواهی و نشانی سرور</label>
+                    <label><input name="sni" type="checkbox"> SNI</label>
+                    <label><input name="fallback" type="checkbox"> اینترنت مستقیم هنگام قطع تونل</label>
+                </div>
+                <p class="muted">RouterOS پس از فعال‌سازی، اتصال را دوباره برقرار می‌کند. رمز عبور فقط روی روتر ذخیره می‌شود. برای حفظ رمز فعلی، فیلد را خالی بگذارید.</p>
+                <p id="sstpEditorStatus" role="status"></p>
+                <button type="submit" class="success compact">ذخیره</button>
+                <button type="button" id="sstpCancel" class="compact">بستن</button>
+            </form>
+        </dialog>
+        <dialog id="sstpTools" class="card">
+            <form id="sstpProbeForm">
+                <h2 id="sstpToolsTitle">آزمایش SSTP</h2>
+                <label>مقصد IPv4 <input name="destination" value="1.1.1.1" required dir="ltr"></label>
+                <label>مسیر <select name="path">
+                    <option value="tunnel">مقصد از طریق SSTP</option>
+                    <option value="peer">همتای PPP</option>
+                    <option value="endpoint">سرور SSTP از اینترنت مستقیم</option>
+                    <option value="direct">مقصد از اینترنت مستقیم</option>
+                    <option value="wireguard">مقصد از طریق WireGuard</option>
+                </select></label>
+                <label>اینترفیس WireGuard <select name="wireguard"></select></label>
+                <label>اندازه بسته (اختیاری) <input name="size" type="number" min="64" max="1472"></label>
+                <button type="submit" class="info compact">پینگ</button>
+                <button type="button" id="sstpDiagnose" class="info compact">عیب‌یابی</button>
+                <button type="button" id="sstpBenchmark" class="info compact">مقایسه مسیرها</button>
+                <button type="button" id="sstpCloseTools" class="compact">بستن</button>
+                <pre id="sstpToolResult" role="status" style="white-space:pre-wrap" dir="auto"></pre>
+            </form>
+        </dialog>
+    </div>
+
     <div id="tabInterfaces" class="tab-panel" role="tabpanel" hidden>
         <section class="card">
             <section class="relay-settings-panel" aria-label="تنظیمات خروجی">
                 <div class="relay-board-head">
-                    <h2>مدیریت اینترفیس‌ها</h2>
+                    <h2>WireGuard Interfaces</h2>
                     <button type="button" id="interfacePingAllBtn" class="info compact" disabled>پینگ همگانی</button>
                 </div>
                 <p class="muted">هر اینترفیس دو آدرس DNS دارد. هر دو را در تنظیمات کنسول وارد کنید و مسیر کنسول را روی اینترنت عادی بگذارید. پرس‌وجوی DNS و ترافیک سرورهای بازی همان کنسول از این خروجی می‌رود؛ مثل GearUP بقیهٔ تونل کامل روشن نمی‌شود. نقطهٔ سبز وقتی چشمک می‌زند که کلاینتی در حال استفاده از این DNS است.</p>
@@ -1954,6 +2060,1082 @@
         return /^mv-wg-[A-Za-z0-9._-]+$/.test(value) || isExitIfaceName(value);
     }
 
+    const agentServerForm = document.getElementById('agentServerForm');
+    const agentNodeForm = document.getElementById('agentNodeForm');
+    const agentPicker = document.getElementById('agentServerPicker');
+    let agentInventory = null;
+    let agentBusy = false;
+    let agentServers = [];
+
+    function paintAgentServers() {
+        const previous = agentPicker.value;
+        agentPicker.replaceChildren(...agentServers.map((server, index) =>
+            new Option(server.label + ' · ' + server.host, String(index))));
+        if (previous !== '' && Number(previous) < agentServers.length) agentPicker.value = previous;
+        document.getElementById('agentRefresh').disabled = agentBusy || !agentServers.length;
+        document.getElementById('agentForget').disabled = agentBusy || !agentServers.length;
+    }
+
+    function agentResult(message) {
+        setText(document.getElementById('agentStatus'), message);
+    }
+
+    function agentSetBusy(value) {
+        agentBusy = value;
+        agentServerForm.querySelector('button').disabled = value;
+        agentPicker.disabled = value;
+        document.getElementById('agentNodePanel').inert = value;
+        paintAgentServers();
+    }
+
+    async function agentCall(request, connection = agentServers[Number(agentPicker.value)]) {
+        if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
+        return localDashboard('server-agent', { action: 'request', id: connection.id, request });
+    }
+
+    function agentNodeType() {
+        const tls = agentNodeForm.elements.namedItem('protocol').value === 'sstp';
+        agentNodeForm.querySelectorAll('[data-agent-tls]').forEach(label => { label.hidden = !tls; });
+        document.getElementById('agentTlsHint').hidden = !tls;
+    }
+
+    function downloadAgentFile(name, data) {
+        const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function refreshAgent(info = null) {
+        info ||= await agentCall({ action: 'list' });
+        agentInventory = info;
+        const form = agentNodeForm.elements;
+        const previous = form.namedItem('address').value;
+        form.namedItem('address').replaceChildren(...info.interfaces.map((row, index) =>
+            new Option(row.address + ' · ' + row.interface, String(index))));
+        if (previous !== '' && Number(previous) < info.interfaces.length) form.namedItem('address').value = previous;
+        form.namedItem('protocol').querySelector('[value="sstp"]').disabled = !info.sstp;
+        if (!info.sstp && form.namedItem('protocol').value === 'sstp') {
+            form.namedItem('protocol').value = 'wireguard';
+            form.namedItem('port').value = '51820';
+        }
+        if (form.namedItem('protocol').value === 'wireguard') {
+            const occupied = new Set(info.exits.filter(node => node.protocol === 'wireguard').map(node => node.port));
+            let port = Number(form.namedItem('port').value) || 51820;
+            if (occupied.has(port)) {
+                port = 51820;
+                while (occupied.has(port)) port += 1;
+                form.namedItem('port').value = String(port);
+            }
+        }
+        agentNodeType();
+        document.getElementById('agentNodePanel').hidden = false;
+        const cards = info.exits.map(node => {
+            const card = document.createElement('article');
+            card.className = 'client-card';
+            const name = document.createElement('strong');
+            name.textContent = node.label + ' · ' + (node.protocol === 'sstp' ? 'SSTP' : 'WireGuard');
+            const details = document.createElement('p');
+            details.dir = 'ltr';
+            details.textContent = node.endpoint + ':' + node.port + ' · SNAT ' + node.address + ' · ' + node.id;
+            const state = document.createElement('p');
+            state.textContent = node.active ? 'فعال' : 'متوقف';
+            card.append(name, details, state);
+            const add = (label, action) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'compact';
+                button.textContent = label;
+                button.addEventListener('click', () => void runAgent(action));
+                card.append(button);
+            };
+            for (const [label, action] of [[node.active ? 'توقف' : 'شروع', node.active ? 'stop' : 'start'],
+                    ['راه‌اندازی مجدد', 'restart'], ['حذف', 'remove']]) {
+                if (action === 'restart' && !node.active) continue;
+                add(label, async () => {
+                    if (action === 'remove' && !confirm('این خروجی و کلیدهای کلاینت آن از سرور حذف شوند؟')) return;
+                    await agentCall({ action, id: node.id });
+                    await refreshAgent();
+                });
+            }
+            add('دریافت کانفیگ', async () => {
+                const result = await agentCall({ action: 'export', id: node.id });
+                downloadAgentFile(node.id + (result.protocol === 'wireguard' ? '.conf' : '.json'), result.config);
+                if (result.ca) downloadAgentFile(node.id + '-ca.pem', result.ca);
+            });
+            if (monitoring) add('افزودن به MikroTik', async () => {
+                const result = await agentCall({ action: 'export', id: node.id });
+                if (result.protocol === 'wireguard') {
+                    if (!confirm('این خروجی WireGuard به MikroTik متصل شود؟')) return;
+                    await applyExitConfig(parseExitConfig(result.config), node.id, null, true);
+                    await refreshAll();
+                    showTab('interfaces');
+                } else {
+                    if (result.ca) downloadAgentFile(node.id + '-ca.pem', result.ca);
+                    const profile = JSON.parse(result.config);
+                    showTab('sstp');
+                    await openSstpEditor();
+                    for (const [key, value] of Object.entries({ name: node.id, alias: node.label,
+                        endpoint: profile.endpoint, port: profile.port, user: profile.user, password: profile.password })) {
+                        sstpForm.elements.namedItem(key).value = value;
+                    }
+                    if (result.ca) sstpStatus('CA دانلودشده را در MikroTik وارد و Trusted کنید، سپس خروجی مستقیم را انتخاب کنید.', true);
+                }
+            });
+            return card;
+        });
+        document.getElementById('agentNodes').replaceChildren(...cards);
+        agentResult(info.host + ' · ' + info.exits.length + ' خروجی');
+    }
+
+    async function runAgent(action) {
+        if (agentBusy) return;
+        agentSetBusy(true);
+        agentResult('در حال ارتباط با سرور…');
+        try {
+            await action();
+            if (document.getElementById('agentStatus').textContent === 'در حال ارتباط با سرور…') agentResult('');
+        } catch (error) {
+            agentResult(error.message);
+        } finally {
+            agentSetBusy(false);
+        }
+    }
+
+    async function readAgentServers() {
+        agentServers = (await localDashboard('server-agent')).servers;
+        paintAgentServers();
+    }
+
+    function bindServerAgents() {
+        paintAgentServers();
+        void readAgentServers().catch(error => agentResult(error.message));
+        document.getElementById('agentStandalone').addEventListener('click', () => {
+            document.body.classList.add('is-agent-only');
+            showTab('serverAgents');
+        });
+        document.getElementById('agentBackToLogin').addEventListener('click', () => {
+            document.body.classList.remove('is-agent-only');
+            showTab('clients');
+        });
+        agentServerForm.addEventListener('submit', event => {
+            event.preventDefault();
+            void runAgent(async () => {
+                const fields = Object.fromEntries(new FormData(agentServerForm));
+                const registration = await localDashboard('server-agent', {
+                    action: 'register', label: fields.label.trim(), link: fields.link.trim()
+                });
+                agentServerForm.reset();
+                await readAgentServers();
+                agentPicker.value = String(agentServers.findIndex(row => row.id === registration.id));
+                await refreshAgent(registration.info);
+            });
+        });
+        agentNodeForm.elements.namedItem('protocol').addEventListener('change', () => {
+            agentNodeForm.elements.namedItem('port').value =
+                agentNodeForm.elements.namedItem('protocol').value === 'sstp' ? '443' : '51820';
+            agentNodeType();
+        });
+        agentNodeForm.addEventListener('submit', event => {
+            event.preventDefault();
+            void runAgent(async () => {
+                const fields = Object.fromEntries(new FormData(agentNodeForm));
+                const iface = agentInventory?.interfaces[Number(fields.address)];
+                if (!iface) throw new Error('یک IPv4 روی سرور انتخاب کنید.');
+                await agentCall({ ...fields, ...iface, action: 'create', port: Number(fields.port) });
+                agentNodeForm.elements.namedItem('label').value = '';
+                await refreshAgent();
+            });
+        });
+        const load = () => void runAgent(async () => {
+            agentInventory = null;
+            document.getElementById('agentNodePanel').hidden = true;
+            await refreshAgent();
+        });
+        agentPicker.addEventListener('change', load);
+        document.getElementById('agentRefresh').addEventListener('click', load);
+        document.getElementById('agentForget').addEventListener('click', () => void runAgent(async () => {
+            const server = agentServers[Number(agentPicker.value)];
+            if (!server) return;
+            await localDashboard('server-agent', { action: 'forget', id: server.id });
+            await readAgentServers();
+            agentInventory = null;
+            document.getElementById('agentNodePanel').hidden = true;
+            agentResult('سرور از فهرست این داشبورد برداشته شد.');
+        }));
+    }
+
+    const SSTP_PATH = '/interface/sstp-client';
+    const SSTP_ID = /^ef-sstp-[a-f0-9]{12}$/;
+    const SSTP_OWN = 'Exitflow SSTP ';
+    const SSTP_PROPS = '.id,name,comment,connect-to,port,user,authentication,verify-server-certificate,verify-server-address-from-certificate,add-sni,max-mtu,max-mru,keepalive-timeout,disabled,running,add-default-route,use-peer-dns';
+    const SSTP_MANGLE = '/ip/firewall/mangle';
+    const SSTP_ROUTE = '/ip/route';
+    const SSTP_RULE = '/routing/rule';
+    const SSTP_NAT = '/ip/firewall/nat';
+    const SSTP_LIST = '/ip/firewall/address-list';
+    const SSTP_FILTER = '/ip/firewall/filter';
+    const SSTP_V6 = '/ipv6/firewall/filter';
+    const SSTP_TABLE = '/routing/table';
+    const sstpEditor = document.getElementById('sstpEditor');
+    const sstpForm = document.getElementById('sstpForm');
+    const sstpTools = document.getElementById('sstpTools');
+    const sstpProbeForm = document.getElementById('sstpProbeForm');
+    let sstpInterfaces = new Map();
+    let sstpLive = new Map();
+    let sstpProbes = new Map();
+    let sstpLastRead = 0;
+    let sstpReading = null;
+    let sstpEditing = '';
+    let sstpToolId = '';
+
+    function sstpConfig(row) {
+        if (!row?.comment?.startsWith(SSTP_OWN)) return null;
+        try {
+            const config = JSON.parse(row.comment.slice(SSTP_OWN.length));
+            if (!SSTP_ID.test(config.id)) return null;
+            return { ...config, row };
+        } catch { return null; }
+    }
+
+    function sstpOwns(id, row) {
+        return typeof row.comment === 'string' && row.comment.startsWith(SSTP_OWN + id + ' ');
+    }
+
+    function sstpSession() {
+        return { base: getBaseUrl(), headers: getAuthHeaders(false) };
+    }
+
+    async function sstpApi(session, path, method = 'GET', body = null, timeout = 12000) {
+        if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
+        try {
+            return await apiFetch(path, method, body, timeout, session);
+        } catch (error) {
+            // RouterOS error bodies can include the submitted field values.
+            const status = /^HTTP (\d+)/.exec(error.message)?.[1];
+            throw new Error('RouterOS ' + method + ' ' + path.split('?')[0] + (status ? ' (HTTP ' + status + ')' : ' · درخواست ناموفق'));
+        }
+    }
+
+    async function sstpList(session, path) {
+        return asList(await sstpApi(session, path));
+    }
+
+    function sstpRowPath(path, row) {
+        return path + '/' + assertId(row['.id']);
+    }
+
+    async function readSstp(session) {
+        const rows = await sstpList(session, SSTP_PATH + '?.proplist=' + SSTP_PROPS);
+        return new Map(rows.map(sstpConfig).filter(Boolean).map(config => [config.id, config]));
+    }
+
+    function sstpPrefix(value) {
+        const [host, rawPrefix, extra] = String(value).split('/');
+        const prefix = Number(rawPrefix);
+        if (!isIpv4(host) || !/^\d{1,2}$/.test(rawPrefix) || prefix < 1 || prefix > 32 || extra != null) {
+            throw new Error('شبکهٔ IPv4 نامعتبر: ' + value);
+        }
+        const size = 2 ** (32 - prefix);
+        const network = Math.floor(chrIpNumber(host) / size) * size;
+        return {
+            subnet: chrFormatIp(network) + '/' + prefix,
+            contains: ip => Math.floor(chrIpNumber(ip) / size) * size === network
+        };
+    }
+
+    function sstpPublicIp(ip) {
+        if (!isIpv4(ip) || ip.split('.').some(part => String(Number(part)) !== part)) return false;
+        const excluded = [...GAME_LAN_PREFIXES, '0.0.0.0/8', '127.0.0.0/8', '100.64.0.0/10',
+            '169.254.0.0/16', '224.0.0.0/3'];
+        return !excluded.some(prefix => sstpPrefix(prefix).contains(ip));
+    }
+
+    function sstpHasSni(version, row) {
+        const match = /^(\d+)\.(\d+)/.exec(version);
+        return Boolean(row && Object.hasOwn(row, 'add-sni')) || Boolean(match
+            && (+match[1] > 7 || (+match[1] === 7 && +match[2] >= 15)));
+    }
+
+    const sstpUplinkTypes = new Set(['ether', 'bridge', 'vlan', 'bonding', 'pppoe-out', 'lte']);
+
+    function parseSstpForm(data, previous, capabilities) {
+        const get = name => String(data.get(name) || '').trim();
+        const number = (name, min, max) => {
+            const value = Number(get(name));
+            if (!Number.isInteger(value) || value < min || value > max) throw new Error('مقدار نامعتبر: ' + name);
+            return String(value);
+        };
+        const name = get('name');
+        const user = get('user');
+        const password = String(data.get('password') || '');
+        const host = get('endpoint');
+        const endpoint = capabilities.endpoint || host;
+        const gateway = get('gateway');
+        const uplink = get('uplink');
+        const dns = get('dns');
+        const auth = get('auth');
+        const ca = get('ca');
+        const lan = [...new Set(get('lan').split(/[\s,]+/).filter(Boolean).map(value => sstpPrefix(value).subnet))];
+        if (!/^[\w.\-]{1,30}$/.test(name) || isClientRouteTarget(name) || !user || (!previous && !password)) {
+            throw new Error('نام اینترفیس، نام کاربری یا رمز عبور نامعتبر است.');
+        }
+        if (!sstpPublicIp(endpoint) || !sstpPublicIp(dns) || !isIpv4(gateway)
+            || ['0.0.0.0', '255.255.255.255', endpoint].includes(gateway)
+            || !capabilities.uplinks.some(row => row.name === uplink) || !/^[^%@,\s]+$/.test(uplink)) {
+            throw new Error('IPv4 سرور، DNS یا Gateway و اینترفیس مستقیم را بررسی کنید.');
+        }
+        if (endpoint === dns || lan.some(prefix => sstpPrefix(prefix).contains(endpoint) || sstpPrefix(prefix).contains(dns))) {
+            throw new Error('سرور و DNS باید بیرون از شبکه‌های مدیریتی و متفاوت از هم باشند.');
+        }
+        if (!['mschap2', 'chap', 'pap', 'mschap1'].includes(auth) || (ca && !capabilities.cas.some(row => row.name === ca))) {
+            throw new Error('روش احراز هویت یا CA در دسترس نیست.');
+        }
+        const verify = data.has('verify');
+        if (ca && !verify) throw new Error('انتخاب CA به بررسی گواهی TLS نیاز دارد.');
+        if (auth === 'pap' && !verify) throw new Error('PAP به بررسی گواهی TLS نیاز دارد.');
+        const sni = data.has('sni');
+        if (sni && !capabilities.sni) throw new Error('این نسخه RouterOS از SNI پشتیبانی نمی‌کند.');
+        const id = previous?.id || 'ef-sstp-' + crypto.randomUUID().replaceAll('-', '').slice(0, 12);
+        const port = number('port', 1, 65535);
+        const config = { id, endpoint, host: host === endpoint ? '' : host, port, gateway, uplink, dns, ca, lan,
+            alias: get('alias'), notes: get('notes'), fallback: data.has('fallback') };
+        const fields = {
+            name, user, authentication: auth, 'connect-to': port === '443' || capabilities.port ? endpoint : endpoint + ':' + port,
+            'verify-server-certificate': verify ? 'yes' : 'no',
+            'verify-server-address-from-certificate': verify ? 'yes' : 'no',
+            'max-mtu': number('mtu', 1280, 1500), 'max-mru': number('mru', 1280, 1500),
+            'keepalive-timeout': number('keepalive', 5, 3600),
+            'add-default-route': 'no', 'dial-on-demand': 'no', 'use-peer-dns': 'no',
+            comment: SSTP_OWN + JSON.stringify(config)
+        };
+        // SSTP does not expose a per-client CA selector. RouterOS uses its TLS trust store.
+        if (capabilities.port) fields.port = port;
+        if (capabilities.sni) fields['add-sni'] = sni ? 'yes' : 'no';
+        // Some RouterOS releases do not expose use-peer-dns on SSTP.
+        if (!capabilities.peerDns) delete fields['use-peer-dns'];
+        return { config, fields, password };
+    }
+
+    async function sstpCapabilities(session, config) {
+        const [resource, interfaces, certificates] = await Promise.all([
+            sstpApi(session, '/system/resource?.proplist=version'),
+            sstpList(session, '/interface?.proplist=name,type,disabled'),
+            sstpList(session, '/certificate?.proplist=name,trusted,ca,expires-after')
+        ]);
+        const version = (Array.isArray(resource) ? resource[0] : resource)?.version || '';
+        if (!/^\d+\./.test(version) || parseInt(version, 10) < 7) throw new Error('SSTP به RouterOS 7 نیاز دارد.');
+        const sample = config?.row || (await sstpList(session, SSTP_PATH + '?.proplist=port,add-sni,use-peer-dns'))[0];
+        return { version, sni: sstpHasSni(version, sample), port: Boolean(sample && Object.hasOwn(sample, 'port')),
+            peerDns: Boolean(sample && Object.hasOwn(sample, 'use-peer-dns')),
+            uplinks: interfaces.filter(row => sstpUplinkTypes.has(row.type) && !isTrue(row.disabled)),
+            cas: certificates.filter(row => isTrue(row.trusted) && isTrue(row.ca)) };
+    }
+
+    async function sstpTransaction(action) {
+        const undo = [];
+        try {
+            return await action(undo);
+        } catch (error) {
+            let failed = false;
+            for (const revert of undo.reverse()) {
+                try { await revert(); } catch { failed = true; }
+            }
+            throw new Error(error.message + (failed ? ' · بازگردانی کامل نشد. پیکربندی روتر را بررسی کنید.' : ''));
+        }
+    }
+
+    async function sstpAddRow(session, path, fields, find, undo) {
+        let result;
+        try {
+            result = await sstpApi(session, path, 'PUT', fields);
+        } catch (error) {
+            if (undo) {
+                const created = (await sstpList(session, path).catch(() => [])).find(find);
+                if (created) undo.push(() => sstpApi(session, sstpRowPath(path, created), 'DELETE'));
+            }
+            throw error;
+        }
+        const row = isInternalId(asId(result)) ? { '.id': asId(result) }
+            : (await sstpList(session, path)).find(find);
+        if (!row) throw new Error('ایجاد تنظیمات تأیید نشد: ' + path);
+        if (undo) undo.push(() => sstpApi(session, sstpRowPath(path, row), 'DELETE'));
+        return row;
+    }
+
+    async function sstpEnsure(session, path, id, key, fields, undo, before) {
+        const comment = SSTP_OWN + id + ' ' + key;
+        const body = { ...fields, comment };
+        const matches = row => row.comment === comment;
+        let rows = await sstpList(session, path);
+        const owned = rows.filter(matches);
+        if (owned.length > 1) throw new Error('تنظیمات تکراری روی روتر: ' + key);
+        let row = owned[0];
+        if (!row) row = await sstpAddRow(session, path, body, matches, undo);
+        else {
+            const same = (name, value) => ['yes', 'no'].includes(value) ? isTrue(row[name]) === isTrue(value)
+                : ['src-address', 'dst-address', 'address'].includes(name)
+                    ? String(row[name]).replace(/\/32$/, '') === String(value).replace(/\/32$/, '')
+                    : String(row[name] ?? '') === String(value);
+            const patch = Object.fromEntries(Object.entries(fields).filter(([name, value]) => !same(name, value)));
+            if (Object.keys(patch).length) {
+                const previous = Object.fromEntries(Object.keys(patch).map(name => [name, row[name] ?? '']));
+                undo.push(() => sstpApi(session, sstpRowPath(path, row), 'PATCH', previous));
+                await sstpApi(session, sstpRowPath(path, row), 'PATCH', patch);
+            }
+        }
+        if (!before) return;
+        rows = await sstpList(session, path);
+        const index = rows.findIndex(matches);
+        if (index < 0) throw new Error('قانون پیدا نشد: ' + key);
+        const anchor = rows.findIndex((item, position) => position !== index && before(item));
+        if (anchor < 0 || index < anchor) return;
+        const formerNext = rows[index + 1];
+        if (owned.length) undo.push(() => sstpApi(session, path + '/move', 'POST', {
+            numbers: assertId(row['.id']), ...(formerNext ? { destination: assertId(formerNext['.id']) } : {})
+        }));
+        await sstpApi(session, path + '/move', 'POST', {
+            numbers: assertId(row['.id']), destination: assertId(rows[anchor]['.id'])
+        });
+    }
+
+    function sstpTables(id) {
+        return { tunnel: id, uplink: id + '-wan', probe: id + '-probe' };
+    }
+
+    async function sstpEnsurePath(session, config, undo, creating = false, ifaceName = config.row.name) {
+        const { id, endpoint, port, gateway, uplink, dns, fallback, lan } = config;
+        const tables = sstpTables(id);
+        const other = await readSstp(session);
+        if ([...other.values()].some(item => item.id !== id && item.endpoint === endpoint && item.port === port
+            && (item.gateway !== gateway || item.uplink !== uplink))) {
+            throw new Error('برای یک سرور و پورت باید از خروجی مستقیم یکسان استفاده شود.');
+        }
+        const installed = await sstpList(session, SSTP_TABLE);
+        for (const name of Object.values(tables)) {
+            const row = installed.find(item => item.name === name);
+            if (row && (creating || !isTrue(row.fib))) throw new Error('جدول مسیریابی در تداخل است: ' + name);
+            if (!row) await sstpAddRow(session, SSTP_TABLE, { name, fib: 'yes' }, item => item.name === name, undo);
+        }
+        const ensure = (path, key, fields, before) =>
+            sstpEnsure(session, path, id, key, { ...fields, disabled: fields.disabled || 'no' }, undo, before);
+        const route = (key, table, next, distance, disabled = 'no') => ensure(SSTP_ROUTE, key, {
+            'dst-address': '0.0.0.0/0', gateway: next, 'routing-table': table, distance, disabled
+        });
+        const physical = gateway + '%' + uplink;
+        await route('uplink', tables.uplink, physical, '1');
+        const physicalRoute = (await sstpList(session, SSTP_ROUTE + '?.proplist=comment,active,immediate-gw,gateway'))
+            .find(row => row.comment === SSTP_OWN + id + ' uplink');
+        if (!isTrue(physicalRoute?.active) || parseRouteGateway(physicalRoute)?.iface !== uplink
+            || parseRouteGateway(physicalRoute)?.gateway !== gateway) {
+            throw new Error('Gateway مستقیم روی اینترفیس انتخاب شده در دسترس نیست.');
+        }
+        await route('probe', tables.probe, ifaceName, '1');
+        await route('tunnel', tables.tunnel, ifaceName, '1');
+        await route('fallback', tables.tunnel, physical, '2', fallback ? 'no' : 'yes');
+        for (const table of Object.values(tables)) {
+            await ensure(SSTP_ROUTE, 'blackhole ' + table, {
+                'dst-address': '0.0.0.0/0', 'routing-table': table, blackhole: 'yes', distance: '254'
+            });
+            await ensure(SSTP_RULE, 'lookup ' + table, {
+                'routing-mark': table, action: 'lookup-only-in-table', table
+            }, rule => !rule['routing-mark'] || rule['routing-mark'] === table);
+        }
+        const early = chain => rule => rule.chain === chain && !String(rule.comment || '').startsWith(SSTP_OWN);
+        await ensure(SSTP_MANGLE, 'endpoint', {
+            chain: 'output', action: 'mark-routing', protocol: 'tcp', 'dst-port': port,
+            'dst-address': endpoint + '/32', 'new-routing-mark': tables.uplink, passthrough: 'no'
+        }, early('output'));
+        await ensure(SSTP_NAT, 'endpoint nat', {
+            chain: 'srcnat', action: 'masquerade', protocol: 'tcp', 'dst-port': port,
+            'dst-address': endpoint + '/32', 'out-interface': uplink
+        }, early('srcnat'));
+
+        const [addresses, interfaces] = await Promise.all([
+            sstpList(session, '/ip/address?.proplist=address,interface,disabled,dynamic'),
+            sstpList(session, '/interface?.proplist=name,type')
+        ]);
+        const lanInterfaces = new Set(interfaces.filter(row => sstpUplinkTypes.has(row.type)).map(row => row.name));
+        const local = [...new Set([
+            ...GAME_LAN_PREFIXES, '169.254.0.0/16', '224.0.0.0/4', '100.64.0.0/10',
+            endpoint + '/32', ...lan,
+            ...addresses.filter(row => !isTrue(row.disabled) && lanInterfaces.has(row.interface)
+                && /\/([1-9]|[12][0-9]|3[0-2])$/.test(row.address))
+                .map(row => sstpPrefix(row.address).subnet)
+        ])];
+        if (local.some(prefix => sstpPrefix(prefix).contains(dns))) {
+            throw new Error('نشانی DNS نباید در شبکهٔ محلی یا مدیریتی قرار گیرد.');
+        }
+        const localList = id + '-local';
+        for (const prefix of local) {
+            await ensure(SSTP_LIST, 'local ' + prefix, { list: localList, address: prefix });
+        }
+        for (const row of await sstpList(session, SSTP_LIST)) {
+            if (row.list !== localList || !sstpOwns(id, row) || local.includes(row.comment.split(' ').at(-1))) continue;
+            const fields = { list: row.list, address: row.address, comment: row.comment };
+            undo.push(() => sstpAddRow(session, SSTP_LIST, fields, item => item.comment === row.comment));
+            await sstpApi(session, sstpRowPath(SSTP_LIST, row), 'DELETE');
+        }
+
+        const mark = { chain: 'prerouting', action: 'mark-routing', 'src-address-list': id,
+            'new-routing-mark': tables.tunnel, passthrough: 'no' };
+        const dnsBefore = rule => early('prerouting')(rule) || rule.comment === SSTP_OWN + id + ' policy';
+        for (const protocol of ['udp', 'tcp']) {
+            await ensure(SSTP_MANGLE, 'dns mark ' + protocol, { ...mark, protocol, 'dst-port': '53' }, dnsBefore);
+            await ensure(SSTP_NAT, 'dns ' + protocol, {
+                chain: 'dstnat', action: 'dst-nat', protocol, 'src-address-list': id,
+                'dst-port': '53', 'to-addresses': dns, 'to-ports': '53'
+            }, early('dstnat'));
+        }
+        await ensure(SSTP_MANGLE, 'policy', {
+            ...mark, 'dst-address-type': '!local', 'dst-address-list': '!' + localList
+        }, early('prerouting'));
+
+        for (const [key, output] of [['tunnel', ifaceName], ['fallback', uplink]]) {
+            const enabled = key === 'tunnel' || fallback ? 'no' : 'yes';
+            await ensure(SSTP_MANGLE, 'connection ' + key, {
+                chain: 'forward', action: 'mark-connection', 'connection-state': 'new',
+                'src-address-list': id, 'out-interface': output, 'routing-mark': tables.tunnel,
+                'new-connection-mark': id, passthrough: 'yes', disabled: enabled
+            }, early('forward'));
+            await ensure(SSTP_NAT, 'masquerade ' + key, {
+                chain: 'srcnat', action: 'masquerade', 'src-address-list': id,
+                'connection-mark': id, 'out-interface': output, disabled: enabled
+            }, early('srcnat'));
+        }
+        await ensure(SSTP_FILTER, 'fasttrack', {
+            chain: 'forward', action: 'accept', 'connection-state': 'established,related', 'connection-mark': id
+        }, rule => rule.chain === 'forward' && rule.action === 'fasttrack-connection');
+    }
+
+    function sstpMembership(row) {
+        return SSTP_ID.test(row.list) && row.comment === SSTP_OWN + row.list + ' device ' + ipOnly(row.address);
+    }
+
+    async function sstpChangeAssignment(ip, target, host) {
+        const session = sstpSession();
+        const all = await sstpList(session, SSTP_LIST + '?.proplist=.id,list,address,comment,disabled,dynamic');
+        const prior = all.filter(row => sameIp(row.address, ip)
+            && (isClientAddressList(row.list) || peerFromGameList(row.list)));
+        if (prior.some(row => SSTP_ID.test(row.list) && !sstpMembership(row))) {
+            throw new Error('عضویت SSTP متعلق به ExitFlow نیست.');
+        }
+        if (!SSTP_ID.test(target) && !prior.some(sstpMembership)) return false;
+        if (prior.some(row => isTrue(row.dynamic))) throw new Error('عضویت دینامیک دستگاه را در RouterOS بررسی کنید.');
+        const current = SSTP_ID.test(target) ? (await readSstp(session)).get(target) : null;
+        const device = latestClientRows.find(row => row.ip === ip);
+        if (SSTP_ID.test(target) && (!current || isTrue(current.row.disabled))) {
+            throw new Error('اینترفیس SSTP در دسترس نیست یا غیرفعال است.');
+        }
+        if (current && !/^(?:[\da-f]{2}:){5}[\da-f]{2}$/i.test(device?.mac || '')) {
+            throw new Error('برای جلوگیری از نشت IPv6، ابتدا MAC دستگاه باید در DHCP یا ARP دیده شود.');
+        }
+        if (current && device.dynamic && !device.leaseId) throw new Error('DHCP lease دستگاه پیدا نشد.');
+        const ipv6 = await sstpList(session, SSTP_V6);
+        if (current && ipv6.some(row => row.action === 'fasttrack-connection' && !isTrue(row.disabled))) {
+            throw new Error('برای تخصیص SSTP، IPv6 FastTrack نباید فعال باشد. سیاست IPv6 روتر را بررسی کنید.');
+        }
+        const guardTag = id => SSTP_OWN + id + ' ipv6 ' + ip;
+        const priorGuards = ipv6.filter(row => prior.some(item => sstpMembership(item) && row.comment === guardTag(item.list)));
+        return sstpTransaction(async undo => {
+            if (current) {
+                await sstpEnsure(session, SSTP_V6, target, 'ipv6 ' + ip, {
+                    chain: 'forward', action: 'drop', 'src-mac-address': device.mac.toUpperCase(), disabled: 'no'
+                }, undo, row => row.chain === 'forward' && row.action !== 'drop');
+            }
+
+            // Clear prior FastTrack entries before assigning SSTP.
+            const removed = await flushClientConnections(ip, { preserveGateways: true });
+            // Add the new membership before removing the old one; fail-closed SSTP
+            // rules remain in force for the whole transition.
+            const keep = prior.find(row => row.list === target && !isTrue(row.disabled))
+                || prior.find(row => row.list === target);
+            if (keep && isTrue(keep.disabled)) {
+                const path = sstpRowPath(SSTP_LIST, keep);
+                undo.push(() => sstpApi(session, path, 'PATCH', { disabled: 'yes' }));
+                await sstpApi(session, path, 'PATCH', { disabled: 'no' });
+            }
+            if (target && !keep) {
+                const fields = { list: target, address: ip,
+                    comment: current ? SSTP_OWN + target + ' device ' + ip : safeComment(host) };
+                await sstpAddRow(session, SSTP_LIST, fields,
+                    row => row.list === target && sameIp(row.address, ip) && !isTrue(row.disabled), undo);
+            }
+            for (const row of prior) {
+                if (row === keep) continue;
+                const fields = { list: row.list, address: row.address, comment: row.comment || '',
+                    disabled: isTrue(row.disabled) ? 'yes' : 'no' };
+                await sstpApi(session, sstpRowPath(SSTP_LIST, row), 'DELETE');
+                undo.push(() => sstpAddRow(session, SSTP_LIST, fields,
+                    item => item.list === row.list && sameIp(item.address, ip)));
+            }
+            for (const row of priorGuards) {
+                if (row.comment === guardTag(target)) continue;
+                const fields = { chain: row.chain, action: row.action, comment: row.comment,
+                    'src-mac-address': row['src-mac-address'], disabled: isTrue(row.disabled) ? 'yes' : 'no' };
+                await sstpApi(session, sstpRowPath(SSTP_V6, row), 'DELETE');
+                undo.push(() => sstpAddRow(session, SSTP_V6, fields, item => item.comment === row.comment));
+            }
+            if (current && device.dynamic) await makeLeaseStatic(device.leaseId, true);
+            return { removed };
+        });
+    }
+
+    function sstpStatus(message, editor = false) {
+        setText(document.getElementById(editor ? 'sstpEditorStatus' : 'sstpStatus'), message);
+    }
+
+    async function refreshSstp(force = false) {
+        if (!monitoring) return false;
+        if (sstpReading) return sstpReading;
+        const now = Date.now();
+        if (!force && now - sstpLastRead < (document.getElementById('tabSstp').hidden ? 30000 : 6000)) {
+            return true;
+        }
+        const session = sstpSession();
+        sstpLastRead = now;
+        const pending = (async () => {
+            try {
+                const interfaces = await readSstp(session);
+                const visible = !document.getElementById('tabSstp').hidden;
+                const [counters, addresses] = visible && interfaces.size ? await Promise.all([
+                    sstpList(session, '/interface?.proplist=name,rx-byte,tx-byte,running'),
+                    sstpList(session, '/ip/address?.proplist=address,network,interface,dynamic,disabled')
+                ]) : [[], []];
+                if (!interfaceToolConnected(session) || sstpReading !== pending) return false;
+                for (const [id, config] of interfaces) {
+                    const running = isTrue(config.row.running);
+                    const counter = counters.find(row => row.name === config.row.name);
+                    const address = addresses.find(row => row.interface === config.row.name
+                        && isTrue(row.dynamic) && !isTrue(row.disabled));
+                    const previous = sstpLive.get(id);
+                    const elapsed = (now - (previous?.sampled || 0)) / 1000;
+                    const count = key => counter?.[key] != null && Number.isFinite(Number(counter[key])) ? Number(counter[key]) : null;
+                    const rx = count('rx-byte'), tx = count('tx-byte');
+                    const rate = (total, old) => total == null || old == null || elapsed <= 0 || elapsed > 25
+                        || total < old ? null : (total - old) / elapsed;
+                    sstpLive.set(id, {
+                        running, sampled: now, rx, tx, rxSpeed: rate(rx, previous?.rx), txSpeed: rate(tx, previous?.tx),
+                        local: address?.address, remote: address?.network,
+                        since: running ? (previous?.since || now) : null,
+                        reconnected: (previous?.reconnected || 0) + (running && previous?.seenUp && !previous.running ? 1 : 0),
+                        seenUp: running || previous?.seenUp
+                    });
+                }
+                for (const id of sstpLive.keys()) {
+                    if (!interfaces.has(id)) { sstpLive.delete(id); sstpProbes.delete(id); }
+                }
+                sstpInterfaces = interfaces;
+                paintSstp();
+                return true;
+            } catch (error) {
+                if (interfaceToolConnected(session) && sstpReading === pending) sstpStatus(error.message);
+                return false;
+            }
+        })();
+        sstpReading = pending;
+        try { return await pending; }
+        finally { if (sstpReading === pending) sstpReading = null; }
+    }
+
+    async function openSstpEditor(id = '') {
+        const config = sstpInterfaces.get(id);
+        const capabilities = await sstpCapabilities(sstpSession(), config);
+        const form = sstpForm.elements;
+        sstpForm.reset();
+        sstpEditing = id;
+        form.namedItem('name').readOnly = Boolean(config);
+        form.namedItem('password').required = !config;
+        form.namedItem('sni').disabled = !capabilities.sni;
+        form.namedItem('uplink').replaceChildren(new Option('انتخاب خروجی', ''),
+            ...capabilities.uplinks.map(row => new Option(row.name, row.name)));
+        form.namedItem('ca').replaceChildren(new Option('مخزن اعتماد RouterOS', ''),
+            ...capabilities.cas.map(row => new Option(row.name, row.name)));
+        if (config) {
+            const row = config.row;
+            const fields = {
+                name: row.name, alias: config.alias, endpoint: config.host || config.endpoint, port: config.port, user: row.user,
+                auth: row.authentication, ca: config.ca, mtu: row['max-mtu'], mru: row['max-mru'],
+                keepalive: row['keepalive-timeout'], gateway: config.gateway, uplink: config.uplink,
+                dns: config.dns, lan: config.lan.join(', '), notes: config.notes
+            };
+            for (const [name, value] of Object.entries(fields)) form.namedItem(name).value = value ?? '';
+            form.namedItem('verify').checked = isTrue(row['verify-server-certificate'])
+                && isTrue(row['verify-server-address-from-certificate']);
+            form.namedItem('sni').checked = isTrue(row['add-sni']);
+            form.namedItem('fallback').checked = config.fallback;
+        }
+        sstpStatus('RouterOS ' + capabilities.version, true);
+        sstpEditor.showModal();
+    }
+
+    async function saveSstp() {
+        const session = sstpSession();
+        const interfaces = await readSstp(session);
+        const previous = interfaces.get(sstpEditing);
+        if (sstpEditing && !previous) throw new Error('اینترفیس دیگر در روتر وجود ندارد.');
+        const capabilities = await sstpCapabilities(session, previous);
+        const data = new FormData(sstpForm);
+        const host = String(data.get('endpoint') || '').trim();
+        if (host && !isIpv4(host)) {
+            const resolved = await localDashboard('resolve-endpoint', { hostname: host });
+            capabilities.endpoint = resolved.address;
+        }
+        const { config, fields, password } = parseSstpForm(data, previous, capabilities);
+        if (previous && fields.name !== previous.row.name) throw new Error('نام اینترفیس را در یک پیکربندی جدید انتخاب کنید.');
+        if (fields['verify-server-certificate'] === 'no' && !window.confirm('هویت سرور SSTP بررسی نخواهد شد. ادامه می‌دهید؟')) return;
+        if (config.fallback && !previous?.fallback
+            && !window.confirm('با قطع SSTP، ترافیک و DNS دستگاه از اینترنت مستقیم خارج می‌شود. ادامه می‌دهید؟')) return;
+        await sstpTransaction(async undo => {
+            if (previous) {
+                const path = sstpRowPath(SSTP_PATH, previous.row);
+                const disabled = isTrue(previous.row.disabled) ? 'yes' : 'no';
+                // Keep the SSTP client down until both endpoint and policy routes are ready.
+                undo.push(() => sstpApi(session, path, 'PATCH', { disabled }));
+                await sstpApi(session, path, 'PATCH', { disabled: 'yes' });
+                await sstpEnsurePath(session, config, undo, false, fields.name);
+                await sstpApi(session, path, 'PATCH', { ...fields, disabled, ...(password ? { password } : {}) });
+            } else {
+                // Capture only the response ID. Never read unfiltered SSTP records.
+                const result = await sstpApi(session, SSTP_PATH, 'PUT', { ...fields, password, disabled: 'yes' });
+                const row = isInternalId(asId(result)) ? { '.id': asId(result) } : (await readSstp(session)).get(config.id)?.row;
+                if (!row) throw new Error('ایجاد اینترفیس SSTP تأیید نشد.');
+                undo.push(() => sstpApi(session, sstpRowPath(SSTP_PATH, row), 'DELETE'));
+                await sstpEnsurePath(session, config, undo, true, fields.name);
+                await sstpApi(session, sstpRowPath(SSTP_PATH, row), 'PATCH', { disabled: 'no' });
+            }
+        });
+        sstpForm.elements.namedItem('password').value = '';
+        sstpEditor.close();
+        await refreshSstp(true);
+        sstpStatus('تنظیمات SSTP ذخیره شد.');
+    }
+
+    async function deleteSstp(session, config) {
+        const id = config.id;
+        const memberships = await sstpList(session, SSTP_LIST + '?.proplist=.id,list,address,comment,disabled');
+        if (memberships.some(row => row.list === id)) {
+            throw new Error('ابتدا مسیر همهٔ دستگاه‌های این اینترفیس را در تب کلاینت‌ها تغییر دهید.');
+        }
+        if (!window.confirm('اینترفیس SSTP و مسیرهای متعلق به آن حذف شوند؟')) return;
+        const path = sstpRowPath(SSTP_PATH, config.row);
+        await sstpApi(session, path, 'PATCH', { disabled: 'yes' });
+        try {
+            for (const resource of [SSTP_MANGLE, SSTP_NAT, SSTP_FILTER, SSTP_V6, SSTP_LIST, SSTP_RULE, SSTP_ROUTE]) {
+                for (const row of (await sstpList(session, resource)).filter(item => sstpOwns(id, item))) {
+                    await sstpApi(session, sstpRowPath(resource, row), 'DELETE');
+                }
+            }
+            // RouterOS routing tables have no comment field. The generated names
+            // are reserved at creation and are recorded in the owner interface.
+            const tables = Object.values(sstpTables(id));
+            const references = (await Promise.all([SSTP_ROUTE, SSTP_RULE, SSTP_MANGLE].map(resource => sstpList(session, resource)))).flat();
+            for (const row of await sstpList(session, SSTP_TABLE)) {
+                if (!tables.includes(row.name)) continue;
+                if (references.some(item => ['routing-table', 'routing-mark', 'new-routing-mark', 'table']
+                    .some(key => item[key] === row.name))) continue;
+                await sstpApi(session, sstpRowPath(SSTP_TABLE, row), 'DELETE');
+            }
+            await sstpApi(session, path, 'DELETE');
+        } catch (error) {
+            throw new Error(error.message + ' · اینترفیس غیرفعال است. حذف را دوباره اجرا کنید یا همگام‌سازی تنظیمات را انجام دهید.');
+        }
+    }
+
+    async function sstpAction(id, action) {
+        const session = sstpSession();
+        const config = (await readSstp(session)).get(id);
+        if (!config) throw new Error('اینترفیس SSTP پیدا نشد.');
+        const actualEndpoint = String(config.row['connect-to'] || '');
+        if (['connect', 'restart', 'repair'].includes(action) && (isTrue(config.row['add-default-route'])
+            || ![config.endpoint, config.endpoint + ':' + config.port].includes(actualEndpoint)
+            || (config.row.port != null && actualEndpoint === config.endpoint && String(config.row.port) !== config.port))) {
+            throw new Error('تنظیمات مقصد یا مسیر پیش‌فرض روی روتر تغییر کرده است. ابتدا اینترفیس را در ExitFlow ذخیره کنید.');
+        }
+        const path = sstpRowPath(SSTP_PATH, config.row);
+        if (action === 'delete') await deleteSstp(session, config);
+        if (action === 'repair' || action === 'connect' || action === 'restart') {
+            await sstpTransaction(async undo => {
+                await sstpEnsurePath(session, config, undo);
+                if (action === 'repair') return;
+                const disabled = isTrue(config.row.disabled) ? 'yes' : 'no';
+                undo.push(() => sstpApi(session, path, 'PATCH', { disabled }));
+                if (action === 'restart') await sstpApi(session, path, 'PATCH', { disabled: 'yes' });
+                await sstpApi(session, path, 'PATCH', { disabled: 'no', 'add-default-route': 'no', 'dial-on-demand': 'no' });
+            });
+        }
+        if (action === 'disconnect') await sstpApi(session, path, 'PATCH', { disabled: 'yes' });
+        await refreshSstp(true);
+    }
+
+    async function runSstpAction(action, editor = false) {
+        if (!monitoring || busy) return;
+        setBusy(true);
+        sstpStatus('در حال اجرا…', editor);
+        try {
+            if (sstpReading) await sstpReading;
+            await action();
+            sstpStatus('', editor);
+        } catch (error) { sstpStatus(error.message, editor); }
+        finally { setBusy(false); }
+    }
+
+    function sstpMetric(value, unit, decimals = 1) {
+        return value == null ? '—' : Number(value.toFixed(decimals)) + ' ' + unit;
+    }
+
+    function sstpPingSummary(result) {
+        const { sent, received, avg } = summarizePing(result);
+        const samples = asList(result).filter(row => !/timeout|unreachable/i.test(row.status || ''))
+            .map(row => pingMilliseconds(row.time)).filter(value => value != null);
+        const ordered = [...samples].sort((a, b) => a - b);
+        const percentile = p => ordered.length ? ordered[Math.ceil(ordered.length * p) - 1] : null;
+        const middle = Math.floor(ordered.length / 2);
+        const median = ordered.length % 2 ? ordered[middle] : (ordered[middle - 1] + ordered[middle]) / 2;
+        return {
+            current: samples.at(-1), min: ordered[0], average: pingMilliseconds(avg),
+            median: ordered.length ? median : null, max: ordered.at(-1), p95: percentile(.95), sent, received,
+            jitter: samples.length > 1 ? samples.slice(1).reduce((sum, value, i) => sum + Math.abs(value - samples[i]), 0)
+                / (samples.length - 1) : null,
+            loss: sent ? 100 * (sent - received) / sent : null
+        };
+    }
+
+    function sstpPingText(stats) {
+        if (!stats) return '—';
+        const ms = value => sstpMetric(value, 'ms', 2);
+        return 'RTT ' + ms(stats.current) + ' · Min ' + ms(stats.min) + ' · Avg ' + ms(stats.average)
+            + ' · Median ' + ms(stats.median) + ' · Max ' + ms(stats.max) + ' · P95 ' + ms(stats.p95)
+            + ' · Jitter ' + ms(stats.jitter) + ' · Loss ' + sstpMetric(stats.loss, '%');
+    }
+
+    function paintSstp() {
+        if (document.getElementById('tabSstp').hidden) return;
+        const container = document.getElementById('sstpCards');
+        container.dataset.empty = 'اینترفیس SSTP مدیریت‌شده‌ای وجود ندارد.';
+        syncKeyed(container, [...sstpInterfaces.keys()], () => {
+            const card = document.createElement('article');
+            card.className = 'client-card';
+            card.innerHTML = '<div class="relay-board-head"><strong data-name></strong><span data-state></span></div>'
+                + '<p data-connection dir="ltr"></p><p data-live dir="ltr"></p><p data-probe dir="ltr"></p>'
+                + '<p data-detail></p><div data-actions></div>';
+            return card;
+        }, (card, id) => {
+            const config = sstpInterfaces.get(id);
+            const stats = sstpLive.get(id) || {};
+            const disabled = isTrue(config.row.disabled);
+            const probe = sstpProbes.get(id)?.get('tunnel');
+            const metric = (key, rate) => stats[key] == null ? '—' : formatBytes(stats[key]) + (rate ? '/s' : '');
+            setText(card.querySelector('[data-name]'), config.alias ? config.alias + ' · ' + config.row.name : config.row.name);
+            setText(card.querySelector('[data-state]'), disabled ? 'غیرفعال' : stats.running ? 'متصل' : 'در انتظار اتصال');
+            setText(card.querySelector('[data-connection]'), (config.host ? config.host + ' · ' : '') + config.endpoint + ':' + config.port
+                + ' · Local ' + (stats.local || '—') + ' · Peer ' + (stats.remote || '—'));
+            setText(card.querySelector('[data-live]'), 'RX ' + metric('rxSpeed', true) + ' / ' + metric('rx')
+                + ' · TX ' + metric('txSpeed', true) + ' / ' + metric('tx'));
+            setText(card.querySelector('[data-probe]'), probe ? probe.destination + ' · ' + sstpPingText(probe.stats) : 'RTT —');
+            const assigned = clientsForPeer(id).length;
+            setText(card.querySelector('[data-detail]'), assigned + ' دستگاه · '
+                + (stats.since ? 'اتصال مشاهده‌شده: ' + formatAge((Date.now() - stats.since) / 1000) : 'مدت اتصال: —')
+                + ' · اتصال مجدد: ' + (stats.reconnected ?? '—') + (config.notes ? ' · ' + config.notes : ''));
+            const actions = card.querySelector('[data-actions]');
+            if (actions.dataset.disabled === String(disabled)) return;
+            actions.dataset.disabled = String(disabled);
+            const button = (label, action) => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'compact';
+                item.textContent = label;
+                item.addEventListener('click', action);
+                return item;
+            };
+            const run = action => () => void runSstpAction(() => sstpAction(id, action));
+            actions.replaceChildren(
+                button('ویرایش', () => void runSstpAction(() => openSstpEditor(id))),
+                button(disabled ? 'اتصال' : 'قطع', run(disabled ? 'connect' : 'disconnect')),
+                button('اتصال مجدد', run('restart')),
+                button('پینگ و عیب‌یابی', () => openSstpTools(id)),
+                button('همگام‌سازی تنظیمات', run('repair')),
+                button('دستگاه‌ها', () => showTab('clients')),
+                ...(!disabled ? [button('افزودن دستگاه', () => openAddClientModal(id))] : []),
+                button('حذف', run('delete'))
+            );
+        });
+    }
+
+    function openSstpTools(id) {
+        const config = sstpInterfaces.get(id);
+        if (!config || busy) return;
+        sstpToolId = id;
+        const wg = sstpProbeForm.elements.namedItem('wireguard');
+        const previous = wg.value;
+        wg.replaceChildren(new Option('انتخاب WireGuard', ''),
+            ...wgCatalog.filter(row => !row.disabled).map(row => new Option(row.name, row.name)));
+        if ([...wg.options].some(option => option.value === previous)) wg.value = previous;
+        setText(document.getElementById('sstpToolsTitle'), 'آزمایش ' + (config.alias || config.row.name));
+        setText(document.getElementById('sstpToolResult'), '');
+        sstpTools.showModal();
+    }
+
+    async function sstpProbe(session, config, kind, destination, wg, size) {
+        const tables = sstpTables(config.id);
+        const running = isTrue(config.row.running);
+        let table;
+        let iface;
+        if (kind === 'peer' || kind === 'tunnel') {
+            if (!running) throw new Error('تونل SSTP متصل نیست.');
+            table = tables.probe;
+            iface = config.row.name;
+            if (kind === 'peer') {
+                const addresses = await sstpList(session, '/ip/address?.proplist=interface,network,dynamic,disabled');
+                destination = addresses.find(row => row.interface === iface && isTrue(row.dynamic) && !isTrue(row.disabled))?.network;
+            }
+        } else if (kind === 'wireguard') {
+            if (!wgCatalog.some(row => row.name === wg && !row.disabled)) throw new Error('اینترفیس WireGuard را انتخاب کنید.');
+            iface = wg;
+            table = wg;
+        } else if (kind === 'endpoint' || kind === 'direct') {
+            if (kind === 'endpoint') destination = config.endpoint;
+            table = tables.uplink;
+            iface = config.uplink;
+        } else {
+            throw new Error('مسیر پینگ نامعتبر است.');
+        }
+        if (!isIpv4(destination)) throw new Error('نشانی IPv4 مقصد یا همتای PPP در دسترس نیست.');
+        const routes = await sstpList(session, '/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled,comment');
+        const route = routes.find(row => row['routing-table'] === table && row['dst-address'] === '0.0.0.0/0'
+            && !isTrue(row.disabled) && isTrue(row.active) && (row.gateway === iface || parseRouteGateway(row)?.iface === iface));
+        if (!route) throw new Error('مسیر اختصاصی پینگ روی اینترفیس انتخاب شده فعال نیست: ' + iface);
+        const addresses = await sstpList(session, '/ip/address?.proplist=address,interface,disabled');
+        const locals = addresses.filter(row => row.interface === iface && !isTrue(row.disabled) && isIpv4(ipOnly(row.address)));
+        const source = kind === 'direct' || kind === 'endpoint'
+            ? locals.find(row => sstpPrefix(row.address).contains(config.gateway)) : locals[0];
+        if (!source) throw new Error('نشانی مبدأ برای مسیر پینگ در دسترس نیست.');
+        const count = '20';
+        const raw = await sstpApi(session, '/ping', 'POST', {
+            address: destination, interface: iface, 'src-address': ipOnly(source.address),
+            'routing-table': table, count, interval: '250ms',
+            ...(size ? { size, 'do-not-fragment': 'yes' } : {})
+        }, 14000);
+        const stats = sstpPingSummary(raw);
+        if (!stats.sent) throw new Error('RouterOS نمونهٔ معتبری برای پینگ برنگرداند.');
+        if (kind !== 'wireguard' && kind !== 'direct') {
+            if (!sstpProbes.has(config.id)) sstpProbes.set(config.id, new Map());
+            const probes = sstpProbes.get(config.id);
+            probes.set(kind, { stats, destination, at: Date.now(),
+                lastSuccess: stats.received ? Date.now() : probes.get(kind)?.lastSuccess });
+        }
+        return destination + ' · ' + stats.received + '/' + stats.sent + ' · ' + sstpPingText(stats);
+    }
+
+    async function sstpDiagnostics(session, config) {
+        const id = config.id;
+        const tables = sstpTables(id);
+        const [routes, mangles, nats, filters, memberships, rules, ipv6, ppp, logs] = await Promise.all([
+            ...[SSTP_ROUTE, SSTP_MANGLE, SSTP_NAT, SSTP_FILTER, SSTP_LIST, SSTP_RULE, SSTP_V6].map(path => sstpList(session, path)),
+            sstpApi(session, SSTP_PATH + '/monitor', 'POST', { numbers: assertId(config.row['.id']), once: '' }).catch(() => []),
+            sstpList(session, '/log?.proplist=topics,message,time').catch(() => [])
+        ]);
+        const owned = (rows, key) => rows.find(row => row.comment === SSTP_OWN + id + ' ' + key && !isTrue(row.disabled));
+        const active = row => row && isTrue(row.active);
+        const yes = value => value ? 'OK' : 'بررسی لازم است';
+        const monitor = asList(ppp)[0] || {};
+        const log = [...logs].reverse().find(row => String(row.topics).includes('sstp')
+            && String(row.message).startsWith(config.row.name + ':') && /fail|error|terminat|timeout/i.test(row.message));
+        const error = log ? (/certificat|tls/i.test(log.message) ? 'TLS / گواهی'
+            : /auth|password/i.test(log.message) ? 'احراز هویت'
+            : /timeout/i.test(log.message) ? 'مهلت اتصال' : 'قطع یا خطای اتصال') + ' · ' + (log.time || '') : '—';
+        const devices = memberships.filter(row => row.list === id && !isTrue(row.disabled));
+        const invalid = devices.filter(row => !sstpMembership(row) || !owned(ipv6, 'ipv6 ' + ipOnly(row.address))
+            || memberships.some(other => other !== row && !isTrue(other.disabled) && sameIp(row.address, other.address)
+                && (isClientAddressList(other.list) || peerFromGameList(other.list))));
+        const fasttrack = filters.findIndex(row => row.chain === 'forward' && row.action === 'fasttrack-connection' && !isTrue(row.disabled));
+        const bypass = filters.indexOf(owned(filters, 'fasttrack'));
+        const endpointRoute = owned(routes, 'uplink');
+        const endpointRule = owned(mangles, 'endpoint');
+        const supports = await sstpCapabilities(session, config);
+        const last = sstpProbes.get(id)?.get('tunnel')?.lastSuccess;
+        const connected = isTrue(config.row.running);
+        return [
+            'RouterOS ' + supports.version + ' · ' + config.endpoint + ':' + config.port,
+            'DNS: ' + (config.host ? config.host + ' → ' + config.endpoint + ' (IPv4 ثبت‌شده)' : 'IPv4 ثابت'),
+            'PPP / TCP / TLS / Authentication: ' + (connected ? 'متصل' : 'اتصال برقرار نیست؛ گواهی، پورت و رمز را بررسی کنید.'),
+            'TLS verification: ' + yes(isTrue(config.row['verify-server-certificate'])
+                && isTrue(config.row['verify-server-address-from-certificate'])),
+            'CA: ' + (config.ca ? config.ca + ' · ' + yes(supports.cas.some(row => row.name === config.ca)) : 'RouterOS trust store'),
+            'PPP local: ' + (monitor['local-address'] || sstpLive.get(id)?.local || '—')
+                + ' · peer: ' + (monitor['remote-address'] || sstpLive.get(id)?.remote || '—'),
+            'Uptime: ' + (monitor.uptime || '—') + ' · MTU/MRU: ' + (monitor.mtu || config.row['max-mtu'] || '—')
+                + '/' + (monitor.mru || config.row['max-mru'] || '—'),
+            'Endpoint route: ' + yes(active(endpointRoute) && parseRouteGateway(endpointRoute)?.iface === config.uplink
+                && endpointRule?.['new-routing-mark'] === tables.uplink
+                && String(endpointRule?.['dst-port']) === config.port && sameIp(endpointRule?.['dst-address'], config.endpoint)),
+            'Tunnel route: ' + yes(active(owned(routes, 'tunnel')) && owned(routes, 'tunnel')?.gateway === config.row.name),
+            'Lookup / no main default: ' + yes(Object.values(tables).every(table =>
+                owned(rules, 'lookup ' + table)?.action === 'lookup-only-in-table') && !isTrue(config.row['add-default-route'])),
+            'NAT / DNS: ' + yes(owned(nats, 'masquerade tunnel')?.['out-interface'] === config.row.name
+                && ['udp', 'tcp'].every(protocol => owned(nats, 'dns ' + protocol)?.['to-addresses'] === config.dns)),
+            'FastTrack: ' + yes(bypass !== -1 && (fasttrack < 0 || bypass < fasttrack)),
+            'Devices: ' + devices.length + ' · ' + (invalid.length ? 'تخصیص نیازمند بررسی: ' + invalid.length : 'OK'),
+            'Last destination check: ' + (last ? new Date(last).toLocaleString('fa-IR') : '—'),
+            'Last connection error: ' + error,
+            'برای بررسی اینترنت از پینگ مقصد، و برای MTU از اندازهٔ بسته و DF استفاده کنید. UDP به مقصد آزمایشی جداگانه نیاز دارد.'
+        ].join('\n');
+    }
+
+    async function runSstpTool(mode) {
+        const result = document.getElementById('sstpToolResult');
+        if (busy || !monitoring) return;
+        setBusy(true);
+        const buttons = [...sstpProbeForm.querySelectorAll('button:not(#sstpCloseTools)')];
+        buttons.forEach(button => { button.disabled = true; });
+        setText(result, 'در حال بررسی…');
+        try {
+            const session = sstpSession();
+            const config = (await readSstp(session)).get(sstpToolId);
+            if (!config) throw new Error('اینترفیس پیدا نشد.');
+            const data = new FormData(sstpProbeForm);
+            const probe = kind => sstpProbe(session, config, kind, String(data.get('destination')).trim(),
+                String(data.get('wireguard')), String(data.get('size')));
+            if (mode === 'diagnose') {
+                setText(result, await sstpDiagnostics(session, config));
+            } else if (mode === 'benchmark') {
+                const results = [];
+                for (const [label, kind] of [['WireGuard', 'wireguard'], ['SSTP', 'tunnel'], ['Direct', 'direct']]) {
+                    try { results.push(label + ' · ' + await probe(kind)); }
+                    catch (error) { results.push(label + ' · ' + error.message); }
+                    setText(result, results.join('\n'));
+                }
+            } else {
+                setText(result, await probe(String(data.get('path'))));
+            }
+            paintSstp();
+        } catch (error) { setText(result, error.message); }
+        finally {
+            buttons.forEach(button => { button.disabled = false; });
+            setBusy(false);
+        }
+    }
+
+    function bindSstp() {
+        document.getElementById('sstpAdd').addEventListener('click', () => void runSstpAction(() => openSstpEditor()));
+        document.getElementById('sstpRefresh').addEventListener('click', () => void refreshSstp(true));
+        document.getElementById('sstpCancel').addEventListener('click', () => sstpEditor.close());
+        sstpEditor.addEventListener('close', () => { sstpForm.elements.namedItem('password').value = ''; });
+        sstpForm.addEventListener('submit', event => {
+            event.preventDefault();
+            void runSstpAction(saveSstp, true);
+        });
+        document.getElementById('sstpCloseTools').addEventListener('click', () => sstpTools.close());
+        sstpProbeForm.addEventListener('submit', event => {
+            event.preventDefault();
+            void runSstpTool('probe');
+        });
+        document.getElementById('sstpDiagnose').addEventListener('click', () => void runSstpTool('diagnose'));
+        document.getElementById('sstpBenchmark').addEventListener('click', () => void runSstpTool('benchmark'));
+    }
+
     const CLIENT_MODEM_PREFIX = 'ef-client-modem:';
 
     function clientModemKey(target) {
@@ -1963,7 +3145,7 @@
     }
 
     function isClientAddressList(list) {
-        return isClientRouteTarget(list) || Boolean(clientModemKey(list));
+        return isClientRouteTarget(list) || SSTP_ID.test(list) || Boolean(clientModemKey(list));
     }
 
     const GAME_SERVER_LIST = 'game-servers';
@@ -2074,6 +3256,7 @@
     }
 
     function peerLabel(wg) {
+        if (wg.sstp) return 'SSTP · ' + (wg.comment || wg.iface);
         if (wg.modem) return wg.comment;
         if (isExitIfaceName(wg?.name)) return wg.name;
         const comment = String(wg.comment || '').trim();
@@ -2159,6 +3342,7 @@
 
     function setAuthUi(loggedIn, userName = '') {
         document.body.classList.toggle('is-authenticated', loggedIn);
+        if (loggedIn) document.body.classList.remove('is-agent-only');
         const loginCard = document.getElementById('loginCard');
         const userBar = document.getElementById('userBar');
         const statusStrip = document.getElementById('statusStrip');
@@ -2181,7 +3365,7 @@
         for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close('cancel');
         for (const backdrop of document.querySelectorAll('.modal-backdrop:not([hidden])')) backdrop.hidden = true;
         document.getElementById('relayToasts').replaceChildren();
-        for (const id of ['tabClients', 'tabWireguard', 'tabInterfaces', 'tabChr', 'tabModems', 'tabCredentials']) {
+        for (const id of ['tabClients', 'tabWireguard', 'tabInterfaces', 'tabSstp', 'tabChr', 'tabModems', 'tabCredentials']) {
             loadedPanels.delete(id);
             loadingPanels.delete(id);
             document.getElementById(id).removeAttribute('aria-busy');
@@ -2203,6 +3387,14 @@
         const clock = document.getElementById('lastUpdateText');
         if (clock) clock.textContent = 'بعد از اتصال، هر ۲ ثانیه';
         wgInterfaces = [];
+        sstpInterfaces.clear();
+        sstpLive.clear();
+        sstpProbes.clear();
+        sstpReading = null;
+        sstpLastRead = 0;
+        sstpEditing = sstpToolId = '';
+        document.getElementById('sstpCards').replaceChildren();
+        sstpStatus('');
         addressLists = [];
         dnsClientExits = new Map();
         dnsFlowFlushed = new Set();
@@ -3008,10 +4200,10 @@
         const modemKeyValue = clientModemKey(targetList);
         const modem = modemByKey(ifaceModems, modemKeyValue);
         if (modemKeyValue && (!modem || !isIpv4(modem.chrAddress))) throw new Error('مودم انتخاب‌شده در دسترس نیست.');
-        if (targetList && !modem && !isClientRouteTarget(targetList)) {
+        if (targetList && !modem && !isClientRouteTarget(targetList) && !SSTP_ID.test(targetList)) {
             throw new Error('مسیر خروجی نامعتبر است.');
         }
-        if (gameOnly && modem) throw new Error('مسیر جداگانهٔ بازی برای این انتخاب در دسترس نیست.');
+        if (gameOnly && (modem || SSTP_ID.test(targetList))) throw new Error('مسیر جداگانهٔ بازی برای این انتخاب در دسترس نیست.');
         if (gameOnly && !targetList) throw new Error('اول اینترفیس خروجی را انتخاب کن');
         const notes = [];
         const warnings = [];
@@ -3019,6 +4211,12 @@
             try {
                 if (modem) {
                     await ensureClientModemPath(targetList, modem);
+                } else if (SSTP_ID.test(targetList)) {
+                    const session = sstpSession();
+                    const config = (await readSstp(session)).get(targetList);
+                    if (!config || isTrue(config.row.disabled)) throw new Error('اینترفیس SSTP در دسترس نیست یا غیرفعال است.');
+                    await sstpTransaction(undo => sstpEnsurePath(session, config, undo));
+                    if (!isTrue(config.row.running)) warnings.push('تونل SSTP هنوز متصل نشده است.');
                 } else {
                     const prepared = gameOnly ? await ensureGamePath(targetList) : await ensurePeerDataPath(targetList);
                     notes.push(...prepared.notes);
@@ -3027,7 +4225,7 @@
             } catch (error) {
                 throw new Error((modem ? 'آماده‌سازی مسیر مودم: ' : gameOnly ? 'آماده‌سازی مسیر بازی: ' : 'آماده‌سازی مسیر Peer: ') + error.message);
             }
-            if (isDynamic) {
+            if (isDynamic && !SSTP_ID.test(targetList)) {
                 try {
                     if (!leaseId) throw new Error('شناسه DHCP lease پیدا نشد');
                     await makeLeaseStatic(leaseId, true);
@@ -3039,36 +4237,40 @@
 
         const path = '/ip/firewall/address-list';
         const readAssignments = async () => (await apiList(path + '?.proplist=.id,list,address,disabled'))
-            .filter(row => row['.id'] && isClientAddressList(row.list) && sameIp(row.address, ip));
+            .filter(row => row['.id'] && !SSTP_ID.test(row.list) && isClientAddressList(row.list) && sameIp(row.address, ip));
+        let changedSstp;
         try {
-            await removeGameSplitIp(ip);
-            let mine = await readAssignments();
-            const gameList = gameOnly ? gameListName(targetList) : '';
-            let keep = !gameOnly && targetList && mine.find(row => row.list === targetList && !isTrue(row.disabled));
-            if (!gameOnly && targetList && !keep) {
-                const disabled = mine.find(row => row.list === targetList);
-                if (disabled) {
-                    await apiFetch(path + '/' + assertId(disabled['.id']), 'PATCH', { disabled: 'no' });
-                } else {
-                    await apiFetch(path, 'PUT', { list: targetList, address: ip, comment: safeComment(host) });
+            changedSstp = !gameOnly && await sstpChangeAssignment(ip, targetList, host);
+            if (!changedSstp) {
+                await removeGameSplitIp(ip);
+                let mine = await readAssignments();
+                const gameList = gameOnly ? gameListName(targetList) : '';
+                let keep = !gameOnly && targetList && mine.find(row => row.list === targetList && !isTrue(row.disabled));
+                if (!gameOnly && targetList && !keep) {
+                    const disabled = mine.find(row => row.list === targetList);
+                    if (disabled) {
+                        await apiFetch(path + '/' + assertId(disabled['.id']), 'PATCH', { disabled: 'no' });
+                    } else {
+                        await apiFetch(path, 'PUT', { list: targetList, address: ip, comment: safeComment(host) });
+                    }
+                    mine = await readAssignments();
+                    keep = mine.find(row => row.list === targetList && !isTrue(row.disabled));
+                    if (!keep) throw new Error(`IP ${ip} در فهرست ${targetList} تأیید نشد`);
                 }
-                mine = await readAssignments();
-                keep = mine.find(row => row.list === targetList && !isTrue(row.disabled));
-                if (!keep) throw new Error(`IP ${ip} در فهرست ${targetList} تأیید نشد`);
-            }
-            for (const row of mine) {
-                if (row['.id'] !== keep?.['.id']) await deleteById(path, row['.id']);
-            }
-            if (gameOnly) {
-                await apiFetch(path, 'PUT', { list: gameList, address: ip, comment: safeComment(host) });
+                for (const row of mine) {
+                    if (row['.id'] !== keep?.['.id']) await deleteById(path, row['.id']);
+                }
+                if (gameOnly) {
+                    await apiFetch(path, 'PUT', { list: gameList, address: ip, comment: safeComment(host) });
+                }
             }
         } catch (error) {
             throw new Error('ثبت تخصیص در Address List: ' + error.message);
         }
 
-        let removed = 0;
+        let removed = changedSstp?.removed || 0;
         try {
-            removed = await flushClientConnections(ip, { preserveGateways: true });
+            removed += await flushClientConnections(ip, { preserveGateways: true });
         } catch (error) {
             warnings.push('تخصیص ثبت شد، اما بستن اتصال‌های قبلی ناموفق بود: ' + error.message);
         }
@@ -3177,6 +4379,7 @@
     }
 
     function peerMeta(wg) {
+        if (wg?.sstp) return (wg.disabled ? 'غیرفعال · ' : '') + wg.endpoint;
         if (wg?.modem) return 'مودم · ' + wg.endpoint;
         const handshake = (wg && wg.handshake) || 'بدون هندشیک';
         const base = wg && wg.disabled ? ('غیرفعال · ' + handshake) : handshake;
@@ -3199,7 +4402,8 @@
     }
 
     function paintPickerButton(picker, value) {
-        const wg = wgInterfaces.find((item) => item.name === value);
+        const wg = wgInterfaces.find(item => item.name === value)
+            || (SSTP_ID.test(value) ? pickerPeerOptions().find(item => item.name === value) : null);
         const button = picker.querySelector('.peer-picker-btn');
         button.classList.toggle('is-down', Boolean(wg && wg.disabled));
         if (wg) {
@@ -3233,7 +4437,11 @@
             name: CLIENT_MODEM_PREFIX + modemKey(modem), comment: modemDisplayName(modem),
             endpoint: modem.gateway, modem: true
         }));
-        return modems.concat(exits, relays);
+        const sstp = [...sstpInterfaces.values()].map(({ id, row, alias, endpoint, port }) => ({
+            name: id, iface: row.name, comment: alias, endpoint: endpoint + ':' + port,
+            disabled: isTrue(row.disabled), sstp: true
+        }));
+        return modems.concat(exits, relays, sstp);
     }
 
     function fillPickerList(picker, current) {
@@ -3251,6 +4459,7 @@
             option.type = 'button';
             option.className = 'peer-option' + (wg.disabled ? ' is-down' : '') + (wg.name === current ? ' active' : '');
             option.dataset.peer = wg.name;
+            option.disabled = Boolean(wg.sstp && wg.disabled && wg.name !== current);
             const name = document.createElement('span');
             name.className = 'peer-option-name';
             name.textContent = peerLabel(wg);
@@ -3404,12 +4613,17 @@
 
     function clientRoutePrefix(key) {
         if (!key) return '';
+        if (SSTP_ID.test(key)) return 'SSTP';
         if (clientModemKey(key)) return 'مودم';
         return isExitIfaceName(key) ? 'تونل خروجی' : 'رله';
     }
 
     function clientRouteLabel(key) {
         if (!key) return 'اینترنت عادی';
+        if (SSTP_ID.test(key)) {
+            const config = sstpInterfaces.get(key);
+            return config?.alias || config?.row.name || key;
+        }
         const modemId = clientModemKey(key);
         if (modemId) {
             const modem = modemByKey(ifaceModems, modemId);
@@ -3549,6 +4763,8 @@
             fillAddClientSelect();
             return;
         }
+        if ((SSTP_ID.test(addClientTarget) || SSTP_ID.test(clientRouteKey(row)))
+            && !confirm('تغییر مسیر ممکن است اتصال بازی را قطع کند. ادامه می‌دهید؟')) return;
         const apply = document.getElementById('addClientApply');
         apply.disabled = true;
         setText(document.getElementById('addClientStatus'), 'در حال افزودن…');
@@ -4170,7 +5386,7 @@
         setText(row.querySelector('[data-field="conns"]'), model.count + ' کانکشن ثبت‌شده');
         const gameButton = row.querySelector('[data-action="game-split"]');
         if (gameButton) {
-            const showGame = Boolean(model.gameLabeled || model.gameSplit);
+            const showGame = !SSTP_ID.test(model.assigned) && Boolean(model.gameLabeled || model.gameSplit);
             gameButton.hidden = !showGame;
             gameButton.setAttribute('aria-pressed', model.gameSplit ? 'true' : 'false');
             gameButton.title = model.gameSplit
@@ -4223,6 +5439,15 @@
         document.getElementById('tabClients').hidden = name !== 'clients';
         document.getElementById('tabInterfaces').hidden = name !== 'interfaces';
         if (name === 'interfaces') void loadPanel('tabInterfaces', loadInterfacePanel);
+        document.getElementById('tabServerAgents').hidden = name !== 'serverAgents';
+        document.getElementById('tabSstp').hidden = name !== 'sstp';
+        if (name === 'sstp') {
+            paintSstp();
+            void loadPanel('tabSstp', async () => {
+                await refreshSstp(true);
+                return true;
+            });
+        }
         document.getElementById('tabWireguard').hidden = name !== 'wireguard';
         document.getElementById('tabCredentials').hidden = name !== 'credentials';
         document.getElementById('tabBackup').hidden = name !== 'backup';
@@ -6781,7 +8006,9 @@
                 await flushClientConnections(new Set(gameSplitRoutes.keys()));
             } catch (err) { /* retry on the next refresh */ }
         }
-        addressLists = addrLists.filter((row) => row.list && isClientAddressList(row.list) && !isTrue(row.disabled));
+        addressLists = addrLists.filter(row => row.list && isClientAddressList(row.list) && !isTrue(row.disabled)
+            && (!SSTP_ID.test(row.list) || sstpMembership(row)));
+        paintSstp();
         dnsClientExits = new Map();
         addrLists.forEach((row) => {
             if (isTrue(row.disabled) || !String(row.list || '').startsWith('gdns-')) return;
@@ -7077,7 +8304,7 @@
 
     async function refreshAll() {
         const now = Date.now();
-        const wireguard = loadWireguardSection(now);
+        const wireguard = Promise.all([loadWireguardSection(now), refreshSstp()]).then(([result]) => result);
         const results = await Promise.allSettled([
             wireguard,
             loadPanel('tabClients', () => loadClientsSection(now, wireguard))
@@ -7134,7 +8361,8 @@
             const now = Date.now();
             void loadPanel('tabClients', async () => {
                 const uplinks = loadPanel('tabInterfaces', loadInterfacePanel);
-                const wireguard = uplinks.then(() => loadWireguardSection(now));
+                const wireguard = Promise.all([uplinks.then(() => loadWireguardSection(now)), refreshSstp(true)])
+                    .then(([result]) => result);
                 return loadClientsSection(now, wireguard);
             }).catch(error => setPollStatus('خطا در بارگذاری کلاینت‌ها: ' + error.message))
                 .finally(() => {
@@ -7237,7 +8465,7 @@
         const host = row.dataset.host || ip;
         const picker = row.querySelector('.peer-picker');
         const selected = selectedPeer(row) || picker?.dataset.assigned || gameSplitRoutes.get(ip) || '';
-        if (enabled && (!selected || clientModemKey(selected))) {
+        if (enabled && (!selected || clientModemKey(selected) || SSTP_ID.test(selected) || listsForIp(ip).some(list => SSTP_ID.test(list)))) {
             setText(feedback, 'اول اینترفیس خروجی را انتخاب کن');
             setStatus('برای ترافیک بازی، اول خروجی این کنسول را از فهرست کارت انتخاب کن.', true);
             return;
@@ -7285,7 +8513,12 @@
         const host = row.dataset.host || ip;
         const leaseId = row.dataset.leaseId;
         const isDynamic = row.dataset.dynamic === 'true';
-        const gameOnly = gameSplitRoutes.has(ip) && Boolean(target) && !clientModemKey(target);
+        const changingSstp = SSTP_ID.test(target) || SSTP_ID.test(previous);
+        if (changingSstp && target !== previous && !confirm('تغییر مسیر ممکن است اتصال بازی را قطع کند. ادامه می‌دهید؟')) {
+            syncSelectValue(ip, previous);
+            return;
+        }
+        const gameOnly = gameSplitRoutes.has(ip) && Boolean(target) && !clientModemKey(target) && !changingSstp;
         setBusy(true);
         setText(feedback, 'در حال تغییر مسیر…');
         try {
@@ -7316,6 +8549,8 @@
         if (busy) return;
         const row = rowOf(ip);
         const host = row ? (row.dataset.host || ip) : ip;
+        if (listsForIp(ip).some(list => SSTP_ID.test(list))
+            && !confirm('تغییر مسیر ممکن است اتصال بازی را قطع کند. ادامه می‌دهید؟')) return;
         setBusy(true);
         try {
             setStatus(`در حال قطع مولواد برای ${host} (${ip})...`);
@@ -8013,6 +9248,9 @@
             } else {
                 // پینگ از طرف کلاینت به مقصد اینترنتی با بررسی لیست VPN کلاینت
                 const lists = listsForIp(ip);
+                if (lists.some(list => SSTP_ID.test(list))) {
+                    throw new Error('برای سنجش مسیر SSTP از پینگ مقصد در تب SSTP Interfaces استفاده کنید.');
+                }
                 const assignedPeer = lists.find(isClientRouteTarget) || '';
                 payload = { address: customTarget, 'src-address': ip, count: String(count), interval: '300ms' };
                 if (assignedPeer) payload.interface = assignedPeer;
@@ -12922,6 +14160,8 @@
         relayPage += 1;
         renderRelayManagement();
     });
+    bindServerAgents();
+    bindSstp();
     void localDashboard('client-names').then(names => {
         for (const [identity, name] of Object.entries(names)) {
             if (!clientNames.has(identity)) clientNames.set(identity, name);

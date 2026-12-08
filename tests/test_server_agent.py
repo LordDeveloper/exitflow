@@ -79,6 +79,199 @@ class AgentTests(unittest.TestCase):
         tui.assert_called_once_with()
         wizard.assert_not_called()
 
+    def cleanup_fixture(self):
+        root = self.root / "config"
+        root.mkdir()
+        units = self.root / "units"
+        units.mkdir()
+        for name, value in (("ROOT", root), ("LEGACY_ROOT", self.root / "legacy-config"),
+                            ("BINARY", self.root / "exitflow"), ("LEGACY_BINARY", self.root / "exitflow-agent"),
+                            ("SYSTEMD_DIR", units), ("ACCEL", self.root / "accel"),
+                            ("SYSCTL", self.root / "forwarding.conf")):
+            self.enterContext(patch.object(agent, name, value))
+        agent.BINARY.write_bytes(b"agent")
+        for name, operation in (("exitflow-agent.service", "serve"), ("exitflow-exit@.service", "up %i")):
+            (units / name).write_text(f"[Service]\nExecStart={agent.BINARY} {operation}\n")
+        (units / "unrelated.service").write_text("unrelated service")
+        for name in ("installed", ".env", "https.pem", "https.key"):
+            (root / name).write_text("preserve on reset")
+        (root / "https-port").write_text("8443")
+        agent.SYSCTL.write_text("net.ipv4.ip_forward = 1\n")
+        build = agent.ACCEL / agent.ACCEL_COMMIT[:12]
+        build.mkdir(parents=True)
+        (build / "daemon").touch()
+        (agent.ACCEL / "unrelated-build").mkdir()
+        peers = []
+        for index, protocol in enumerate(("wireguard", "sstp"), 1):
+            node = {"id": f"ef{index:08x}", "protocol": protocol, "address": "203.0.113.8",
+                    "interface": "eth0", "remote": f"10.245.0.{index * 4 + 2}",
+                    "table": 10000 + index, "gateway": "203.0.113.1", "port": 51820 + index}
+            directory = agent.node_dir(node)
+            directory.mkdir(parents=True)
+            (directory / "policy-owned").touch()
+            (directory / "client-secret").write_text("secret")
+            agent.save_node(node)
+            peers.append(node)
+
+        def host_command(*args, **kwargs):
+            if args[:4] == ("ip", "-j", "link", "show"):
+                return subprocess.CompletedProcess(args, 0, "[]")
+            return subprocess.CompletedProcess(args, 0, "")
+
+        mocked = self.enterContext(patch.object(agent, "command", side_effect=host_command))
+        return peers, mocked
+
+    def test_reset_removes_both_protocols_and_only_owned_network_rules(self):
+        peers, command = self.cleanup_fixture()
+        agent.cleanup_installation()
+        self.assertEqual(agent.nodes(), [])
+        for node in peers:
+            self.assertFalse(agent.node_dir(node).exists())
+            command.assert_any_call("systemctl", "disable", "--now", agent.UNIT + node["id"] + ".service")
+        deletions = [call.args for call in command.call_args_list if "-D" in call.args]
+        self.assertEqual(len(deletions), 12)
+        self.assertTrue(all(any("ExitFlow Agent " + node["id"] in args for node in peers) for args in deletions))
+        routes = [call.args for call in command.call_args_list if "del" in call.args]
+        self.assertEqual(len(routes), 4)
+        self.assertTrue(all("242" in args for args in routes))
+        self.assertTrue(agent.BINARY.exists())
+        self.assertTrue((agent.ROOT / ".env").exists())
+        self.assertTrue((agent.ROOT / "https-port").exists())
+        self.assertTrue(agent.SYSCTL.exists())
+        self.assertTrue((agent.SYSTEMD_DIR / "exitflow-agent.service").exists())
+
+    def test_uninstall_removes_owned_installation_and_preserves_unrelated_files(self):
+        _, command = self.cleanup_fixture()
+        agent.LEGACY_ROOT.symlink_to(agent.ROOT, target_is_directory=True)
+        agent.cleanup_installation(uninstall=True)
+        self.assertFalse(agent.ROOT.exists())
+        self.assertFalse(agent.LEGACY_ROOT.is_symlink())
+        self.assertFalse(agent.BINARY.exists())
+        self.assertFalse(agent.SYSCTL.exists())
+        self.assertFalse((agent.ACCEL / agent.ACCEL_COMMIT[:12]).exists())
+        self.assertTrue((agent.ACCEL / "unrelated-build").is_dir())
+        self.assertEqual(list(agent.SYSTEMD_DIR.iterdir()), [agent.SYSTEMD_DIR / "unrelated.service"])
+        command.assert_any_call("systemctl", "disable", "--now", "exitflow-agent.service")
+        command.assert_any_call("systemctl", "daemon-reload")
+        management = [call.args for call in command.call_args_list if "ExitFlow Agent HTTPS" in call.args]
+        self.assertEqual(len(management), 2)
+        self.assertTrue(all("8443" in args for args in management))
+        self.assertFalse(any(call.args[0] in {"apt-get", "sysctl"} for call in command.call_args_list))
+
+    def test_uninstall_handles_legacy_root_binary_and_peer_metadata(self):
+        peers, _ = self.cleanup_fixture()
+        for node in peers:
+            (agent.node_dir(node) / "node.json").write_text(json.dumps(node))
+        (agent.ROOT / "agent.sqlite3").unlink()
+        agent.BINARY.rename(agent.LEGACY_BINARY)
+        for unit in agent.SYSTEMD_DIR.glob("exitflow*.service"):
+            unit.write_text(unit.read_text().replace(str(agent.BINARY), str(agent.LEGACY_BINARY)))
+        agent.ROOT.rename(agent.LEGACY_ROOT)
+        agent.cleanup_installation(uninstall=True)
+        self.assertFalse(agent.ROOT.exists())
+        self.assertFalse(agent.LEGACY_ROOT.exists())
+        self.assertFalse(agent.LEGACY_BINARY.exists())
+
+    def test_cleanup_failure_keeps_peer_metadata_and_installation_for_retry(self):
+        peers, _ = self.cleanup_fixture()
+        with patch.object(agent, "down", side_effect=agent.AgentError("firewall cleanup failed")):
+            with self.assertRaisesRegex(agent.AgentError, "firewall cleanup failed"):
+                agent.cleanup_installation(uninstall=True)
+        self.assertEqual(agent.nodes(), peers)
+        self.assertTrue(agent.node_dir(peers[0]).exists())
+        self.assertTrue(agent.BINARY.exists())
+        self.assertTrue((agent.SYSTEMD_DIR / "exitflow-exit@.service").exists())
+
+    def test_cleanup_refuses_unrelated_units_and_symlinked_state(self):
+        _, command = self.cleanup_fixture()
+        unit = agent.SYSTEMD_DIR / "exitflow-agent.service"
+        unit.write_text("[Service]\nExecStart=/opt/unrelated serve\n")
+        with self.assertRaisesRegex(agent.AgentError, "not owned"):
+            agent.cleanup_installation(uninstall=True)
+        command.assert_not_called()
+        agent.ROOT.rename(self.root / "elsewhere")
+        agent.ROOT.symlink_to(self.root / "elsewhere", target_is_directory=True)
+        with self.assertRaisesRegex(agent.AgentError, "symlinked"):
+            agent.cleanup_installation(uninstall=True)
+        command.assert_not_called()
+
+    def test_uninstall_preserves_modified_forwarding_file_and_unreferenced_binary(self):
+        self.cleanup_fixture()
+        agent.SYSCTL.write_text("net.ipv4.ip_forward = 1\n# administrator settings\n")
+        agent.LEGACY_BINARY.write_bytes(b"unrelated")
+        agent.cleanup_installation(uninstall=True)
+        self.assertTrue(agent.SYSCTL.exists())
+        self.assertEqual(agent.LEGACY_BINARY.read_bytes(), b"unrelated")
+
+    def test_reset_is_repeatable_and_missing_template_keeps_peers(self):
+        peers, _ = self.cleanup_fixture()
+        template = agent.SYSTEMD_DIR / "exitflow-exit@.service"
+        content = template.read_text()
+        template.unlink()
+        with self.assertRaisesRegex(agent.AgentError, "template is missing"):
+            agent.cleanup_installation()
+        self.assertEqual(agent.nodes(), peers)
+        template.write_text(content)
+        agent.cleanup_installation()
+        agent.cleanup_installation()
+        self.assertEqual(agent.nodes(), [])
+
+    def test_cleanup_refuses_orphan_exit_directories_before_removing_peers(self):
+        peers, command = self.cleanup_fixture()
+        (agent.ROOT / "exits" / "ef00000003").mkdir()
+        with self.assertRaisesRegex(agent.AgentError, "no peer metadata"):
+            agent.cleanup_installation()
+        command.assert_not_called()
+        self.assertEqual(agent.nodes(), peers)
+
+    def test_cleanup_refuses_symlinked_exit_storage_before_stopping_services(self):
+        self.cleanup_fixture()
+        original = Path.is_symlink
+        with patch.object(Path, "is_symlink", lambda path: path == agent.ROOT / "exits" or original(path)):
+            with self.assertRaisesRegex(agent.AgentError, "symlinked exits"):
+                agent.cleanup_installation(uninstall=True)
+
+    def test_cleanup_does_not_remove_unowned_wireguard_link_or_policy(self):
+        peers, command = self.cleanup_fixture()
+        node = peers[0]
+        (agent.node_dir(node) / "policy-owned").unlink()
+        command.side_effect = None
+        command.return_value = subprocess.CompletedProcess([], 0, '[{"ifalias":"unrelated"}]')
+        agent.cleanup_installation()
+        self.assertFalse(any(call.args[0] == "wg-quick" for call in command.call_args_list))
+        routes = [call.args for call in command.call_args_list if "del" in call.args]
+        self.assertTrue(all(str(node["table"]) not in args for args in routes))
+
+    def test_cli_reset_and_uninstall_require_exact_confirmation(self):
+        for action in ("reset", "uninstall"):
+            for response in ("", "y", "yes", action, action.upper()):
+                with self.subTest(action=action, response=response), \
+                        patch.object(agent.sys, "argv", ["exitflow", action]), \
+                        patch.object(agent, "require_root"), patch("builtins.input", return_value=response), \
+                        patch.object(agent, "cleanup_installation") as cleanup:
+                    self.assertEqual(agent.main(), 0)
+                    if response == action.upper():
+                        cleanup.assert_called_once_with(action == "uninstall")
+                    else:
+                        cleanup.assert_not_called()
+        with patch.object(agent.sys, "argv", ["exitflow", "uninstall"]), \
+                patch.object(agent, "require_root"), patch("builtins.input", side_effect=EOFError), \
+                patch.object(agent, "cleanup_installation") as cleanup:
+            self.assertEqual(agent.main(), 1)
+            cleanup.assert_not_called()
+
+    def test_menu_reset_returns_to_menu_and_uninstall_exits(self):
+        for choices, expected in ((["8", "RESET", "q"], False), (["9", "UNINSTALL"], True),
+                                  (["9", "no", "q"], None)):
+            with self.subTest(choices=choices), patch("builtins.input", side_effect=choices), \
+                    patch.object(agent, "operate", return_value={"host": "test", "exits": []}), \
+                    patch.object(agent, "cleanup_installation") as cleanup:
+                agent.tui()
+                if expected is None:
+                    cleanup.assert_not_called()
+                else:
+                    cleanup.assert_called_once_with(expected)
+
     def test_update_verifies_download_and_rolls_back_if_service_fails(self):
         binary = self.root / "exitflow"
         original, candidate = b"previous binary", b"new binary"

@@ -935,6 +935,32 @@
             box-shadow: var(--shadow);
             color-scheme: dark;
         }
+        #sstpEditor { width: min(720px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0; background: var(--card); color: var(--text); color-scheme: dark; border: 1px solid var(--border); border-radius: 12px; }
+        #sstpEditor::backdrop { background: #080d17b3; }
+        #sstpForm { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
+        #sstpForm header, #sstpForm footer { padding: 14px 20px; background: var(--bg-elev); }
+        #sstpForm header { border-bottom: 1px solid var(--border); }
+        #sstpForm h2 { margin: 0; font-size: 17px; }
+        #sstpForm p { margin: 6px 0 0; font-size: 12px; }
+        #sstpForm .sstp-body { padding: 16px 20px; overflow: auto; min-height: 0; display: grid; gap: 16px; }
+        #sstpForm .sstp-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+        #sstpForm label { display: grid; align-content: start; gap: 6px; min-width: 0; font-size: 13px; }
+        #sstpForm [hidden] { display: none; }
+        #sstpForm input:not([type="checkbox"]), #sstpForm select { width: 100%; min-width: 0; min-height: 40px; }
+        #sstpForm small { color: var(--muted); font-size: 11px; line-height: 1.8; }
+        #sstpForm .sstp-wide { grid-column: 1 / -1; }
+        #sstpForm details { border-top: 1px solid var(--border); padding-top: 12px; }
+        #sstpForm summary { cursor: pointer; font-size: 13px; font-weight: 700; }
+        #sstpForm details .sstp-fields { margin-top: 14px; }
+        #sstpForm .sstp-check { display: flex; align-items: center; gap: 8px; }
+        #sstpForm input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); }
+        #sstpForm footer { border-top: 1px solid var(--border); }
+        #sstpForm .sstp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+        #sstpEditorStatus { overflow-wrap: anywhere; }
+        @media (max-width: 560px) {
+            #sstpForm .sstp-fields { grid-template-columns: minmax(0, 1fr); }
+            #sstpForm header, #sstpForm footer, #sstpForm .sstp-body { padding-inline: 12px; }
+        }
         .interface-tool-dialog { width: min(520px, calc(100% - 24px)); }
         #interfaceEditForm, .interface-tool-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
         :is(#interfaceEditor, .interface-tool-dialog) header, .interface-edit-footer { padding: 12px 20px; background: var(--bg-elev); }
@@ -1295,19 +1321,30 @@
         </section>
         <section class="card" id="agentNodePanel" hidden>
             <div class="relay-board-head"><h2>سرور عادی · نود دستی</h2></div>
-            <form id="agentNodeForm" class="exit-config" hidden>
-                <h3 id="agentNodeFormTitle">ایجاد پیر جدید</h3>
-                <label>نام خروجی <input name="label" maxlength="60" required></label>
+            <dialog id="agentNodeDialog" class="interface-tool-dialog" aria-labelledby="agentNodeFormTitle">
+            <form id="agentNodeForm">
+                <header><h2 id="agentNodeFormTitle">ایجاد پیر جدید</h2><p>IP سرور را انتخاب کنید؛ پورت و تنظیمات اتصال خودکار آماده می‌شوند.</p></header>
+                <div class="interface-edit-body">
+                <label id="agentLabelField">نام خروجی <input name="label" maxlength="60" required></label>
                 <label>IPv4 اضافهٔ سرور <select name="address" required></select></label>
-                <label>IPv4 عمومی Endpoint (اختیاری) <input name="endpoint" dir="ltr"></label>
+                <label id="agentEndpointField" hidden>IPv4 عمومی سرور <input name="endpoint" dir="ltr"><small>اگر سرور پشت NAT است، IP عمومی متناظر با IP انتخاب‌شده را وارد کنید.</small></label>
+                <div id="agentNodeTechnical" hidden>
                 <label>پروتکل <select name="protocol" disabled><option value="wireguard">WireGuard</option><option value="sstp">SSTP</option></select></label>
                 <label>پورت تونل <input name="port" type="number" min="1" max="65535" value="51820" required></label>
                 <label data-agent-tls hidden>مسیر PEM گواهی روی سرور <input name="cert" dir="ltr"></label>
                 <label data-agent-tls hidden>مسیر کلید گواهی روی سرور <input name="key" dir="ltr"></label>
+                </div>
+                <p class="muted" id="agentTlsHint" hidden>گواهی و اطلاعات حساب خودکار ساخته می‌شوند. CA اختصاصی را برای اتصال امن در MikroTik وارد و Trusted کنید.</p>
+                </div>
+                <footer class="interface-edit-footer">
+                <p id="agentNodeStatus" role="status"></p>
+                <div class="interface-edit-actions">
                 <button type="submit" class="success compact">ایجاد پیر جدید</button>
                 <button type="button" class="compact" id="agentNodeCancel">انصراف</button>
-                <p class="muted" id="agentTlsHint" hidden>برای صدور گواهی با CA اختصاصی، فیلدهای PEM را خالی بگذارید. CA را در MikroTik وارد و Trusted کنید.</p>
+                </div>
+                </footer>
             </form>
+            </dialog>
             <div id="agentNodes"></div>
         </section>
     </div>
@@ -1324,34 +1361,49 @@
             <p id="sstpStatus" role="status"></p>
             <div id="sstpCards" class="client-cards"></div>
         </section>
-        <dialog id="sstpEditor" class="card">
+        <dialog id="sstpEditor" aria-labelledby="sstpEditorTitle" aria-describedby="sstpEditorHint">
             <form id="sstpForm">
+                <header>
                 <h2 id="sstpEditorTitle">تنظیمات SSTP</h2>
-                <div class="exit-config">
+                <p id="sstpEditorHint" class="muted">آدرس سرور، نام کاربری و رمز دریافتی از سرویس‌دهنده را وارد کنید. نام اتصال و تنظیمات فنی آماده می‌شوند.</p>
+                </header>
+                <div class="sstp-body">
+                <div class="sstp-fields">
+                    <label class="sstp-wide">آدرس سرور <input name="endpoint" required dir="ltr" placeholder="vpn.example.com" autocomplete="off" spellcheck="false"><small>IPv4 عمومی یا نام دامنه‌ای که سرویس‌دهنده به شما داده است.</small></label>
+                    <label>نام کاربری <input name="user" required maxlength="128" dir="ltr" autocomplete="off" spellcheck="false"></label>
+                    <label>رمز عبور <input name="password" type="password" autocomplete="new-password" maxlength="256"><small id="sstpPasswordHint">رمز حساب SSTP روی سرور را وارد کنید.</small></label>
+                    <label id="sstpAliasField" hidden>نام نمایشی (اختیاری) <input name="alias" maxlength="60" placeholder="مثلاً سرور آلمان"><small>برای تشخیص راحت‌تر اتصال در فهرست.</small></label>
+                    <label id="sstpUplinkField">مسیر اینترنت مستقیم <select name="uplink" required></select><small>پورتی که روتر از طریق آن به مودم یا اینترنت وصل است.</small></label>
+                    <label id="sstpGatewayField" class="sstp-wide">آدرس مودم یا دروازهٔ اینترنت <input name="gateway" required dir="ltr" placeholder="192.168.1.1"><small id="sstpPathHint" role="status">در صورت تشخیص مسیر روتر، خودکار پر می‌شود.</small></label>
+                </div>
+                <details id="sstpAdvanced" hidden>
+                    <summary>تنظیمات پیشرفته و امنیت</summary>
+                    <p class="muted">مقادیر آماده برای شروع مناسب‌اند؛ فقط اگر سرویس‌دهنده مقدار دیگری داده است، تغییرشان دهید.</p>
+                    <div class="sstp-fields">
                     <label>نام اینترفیس <input name="name" required pattern="[A-Za-z0-9._\-]{1,30}" dir="ltr"></label>
-                    <label>نام نمایشی <input name="alias" maxlength="60"></label>
-                    <label>IPv4 عمومی یا نام میزبان سرور <input name="endpoint" required dir="ltr"></label>
                     <label>پورت TCP <input name="port" type="number" min="1" max="65535" value="443" required></label>
-                    <label>نام کاربری <input name="user" required maxlength="128" dir="ltr"></label>
-                    <label>رمز عبور <input name="password" type="password" autocomplete="new-password" maxlength="256"></label>
                     <label>احراز هویت <select name="auth"><option value="mschap2">MS-CHAPv2</option><option value="chap">CHAP</option><option value="pap">PAP</option><option value="mschap1">MS-CHAPv1</option></select></label>
-                    <label>گواهی CA مورد اعتماد روتر <select name="ca"></select></label>
+                    <label>گواهی CA مورد اعتماد روتر <select name="ca"></select><small>برای گواهی اختصاصی، ابتدا CA سرویس‌دهنده را در روتر وارد و Trusted کنید.</small></label>
                     <label>حداکثر MTU <input name="mtu" type="number" min="1280" max="1500" value="1460" required></label>
                     <label>حداکثر MRU <input name="mru" type="number" min="1280" max="1500" value="1460" required></label>
                     <label>Keepalive (s) <input name="keepalive" type="number" min="5" max="3600" value="60" required></label>
-                    <label>Gateway مستقیم IPv4 <input name="gateway" required dir="ltr"></label>
-                    <label>اینترفیس فیزیکی خروجی <select name="uplink" required></select></label>
                     <label>DNS عمومی IPv4 <input name="dns" required dir="ltr" value="1.1.1.1"></label>
-                    <label>شبکه‌های مدیریتی اضافی (CIDR) <input name="lan" maxlength="120" dir="ltr"></label>
-                    <label>یادداشت <input name="notes" maxlength="100"></label>
-                    <label><input name="verify" type="checkbox" checked> بررسی گواهی و نشانی سرور</label>
-                    <label><input name="sni" type="checkbox"> SNI</label>
-                    <label><input name="fallback" type="checkbox"> اینترنت مستقیم هنگام قطع تونل</label>
+                    <label class="sstp-wide">شبکه‌های مدیریتی اضافی (اختیاری، CIDR) <input name="lan" maxlength="120" dir="ltr" placeholder="192.168.50.0/24"><small>شبکه‌های خصوصی و شبکه‌های متصل روتر خودکار مستثنا می‌شوند. این فیلد برای شبکه‌های مدیریتی دیگر است.</small></label>
+                    <label class="sstp-wide">یادداشت (اختیاری) <input name="notes" maxlength="100"></label>
+                    <label class="sstp-check sstp-wide"><input name="verify" type="checkbox" checked> بررسی گواهی و نشانی سرور (پیشنهادی)</label>
+                    <label class="sstp-check sstp-wide"><input name="sni" type="checkbox"> ارسال SNI (نیازمند پشتیبانی روتر و سرور)</label>
+                    <label class="sstp-check sstp-wide"><input name="fallback" type="checkbox"> استفاده از اینترنت مستقیم هنگام قطع تونل</label>
+                    <small class="sstp-wide">این گزینه به‌صورت پیش‌فرض خاموش است تا با قطع تونل، ترافیک دستگاه‌ها از اینترنت مستقیم خارج نشود.</small>
+                    </div>
+                </details>
                 </div>
-                <p class="muted">RouterOS پس از فعال‌سازی، اتصال را دوباره برقرار می‌کند. رمز عبور فقط روی روتر ذخیره می‌شود. برای حفظ رمز فعلی، فیلد را خالی بگذارید.</p>
+                <footer>
                 <p id="sstpEditorStatus" role="status"></p>
-                <button type="submit" class="success compact">ذخیره</button>
+                <div class="sstp-actions">
+                <button type="submit" id="sstpSave" class="success compact">ساخت و اتصال</button>
                 <button type="button" id="sstpCancel" class="compact">بستن</button>
+                </div>
+                </footer>
             </form>
         </dialog>
         <dialog id="sstpTools" class="card">
@@ -1763,10 +1815,10 @@
         <header><h2 id="interfaceEditorTitle">ویرایش اینترفیس</h2></header>
         <div class="interface-edit-body">
             <div class="interface-fields interface-edit-general">
-                <label>نام اینترفیس
+                <label id="interfaceEditNameField">نام اینترفیس
                     <input id="interfaceEditName" name="name" dir="ltr" maxlength="63" required autofocus>
                 </label>
-                <label><span id="interfaceEditModeLabel">روش ویرایش</span>
+                <label id="interfaceEditModeField"><span id="interfaceEditModeLabel">روش ویرایش</span>
                     <select id="interfaceEditMode">
                         <option value="manual">ویرایش دستی</option>
                         <option value="file">جایگزینی کانفیگ از فایل</option>
@@ -1776,6 +1828,7 @@
             <fieldset id="interfaceEditFileFields" hidden disabled>
                 <legend>فایل WireGuard</legend>
                 <input id="interfaceEditFile" type="file" accept=".conf,.ini,text/plain" aria-label="فایل کانفیگ" required>
+                <small>فایل کانفیگ دریافتی از سرویس‌دهنده را انتخاب کنید. نام اینترفیس و تنظیمات از روی آن آماده می‌شوند.</small>
             </fieldset>
             <fieldset id="interfaceEditManualFields" aria-label="تنظیمات دستی">
                 <fieldset>
@@ -2140,6 +2193,10 @@
         agentBusy = value;
         agentServerForm.querySelector('button').disabled = value;
         document.getElementById('agentNodePanel').inert = value;
+        agentNodeForm.querySelectorAll('button').forEach(button => { button.disabled = value; });
+        if (value && document.getElementById('agentNodeDialog').open) {
+            setText(document.getElementById('agentNodeStatus'), 'در حال ذخیره روی سرور…');
+        }
         paintAgentServers();
     }
 
@@ -2163,7 +2220,7 @@
 
     function closeAgentPeerEditor() {
         agentPeerDraft = null;
-        agentNodeForm.hidden = true;
+        document.getElementById('agentNodeDialog').close();
         agentNodeForm.reset();
     }
 
@@ -2182,9 +2239,11 @@
         select.replaceChildren(...addresses.map((row, index) =>
             new Option(row.address + ' · ' + row.interface, String(index))));
         if (!node && !slot) select.prepend(new Option('IP سرور را انتخاب کنید', '', true, true));
-        select.value = node ? '0' : slot ? String(addresses.findIndex(row => row.address === slot.address)) : '';
+        select.value = node ? '0' : slot ? String(addresses.findIndex(row => row.address === slot.address))
+            : addresses.length === 1 ? '0' : '';
         select.disabled = Boolean(node);
-        form.namedItem('label').value = node?.label || '';
+        form.namedItem('label').value = node?.label || kind;
+        document.getElementById('agentLabelField').hidden = !node;
         form.namedItem('endpoint').value = node && node.endpoint !== node.address ? node.endpoint : '';
         let port = protocol === 'sstp' ? 443 : 51820;
         if (protocol === 'wireguard' && !node) {
@@ -2198,8 +2257,18 @@
         document.getElementById('agentNodeFormTitle').textContent =
             (node ? 'ویرایش پیر ' : 'ایجاد پیر جدید ') + kind;
         agentNodeForm.querySelector('[type="submit"]').textContent = node ? 'ذخیره' : 'ایجاد پیر جدید';
-        agentNodeForm.hidden = false;
-        (node || slot ? form.namedItem('label') : select).focus();
+        document.getElementById('agentNodeTechnical').hidden = !node;
+        document.getElementById('agentNodeStatus').textContent = '';
+        const updateEndpoint = () => {
+            const address = addresses[Number(select.value)]?.address;
+            const needed = select.value !== '' && address && !sstpPublicIp(address);
+            document.getElementById('agentEndpointField').hidden = !node && !needed;
+            form.namedItem('endpoint').required = Boolean(!node && needed);
+        };
+        select.onchange = updateEndpoint;
+        updateEndpoint();
+        document.getElementById('agentNodeDialog').showModal();
+        (node ? form.namedItem('label') : select).focus();
     }
 
     function downloadAgentFile(name, data) {
@@ -2385,6 +2454,13 @@
             });
         });
         document.getElementById('agentNodeCancel').addEventListener('click', closeAgentPeerEditor);
+        document.getElementById('agentNodeDialog').addEventListener('close', () => {
+            agentPeerDraft = null;
+            agentNodeForm.reset();
+        });
+        document.getElementById('agentNodeDialog').addEventListener('cancel', event => {
+            if (agentBusy) event.preventDefault();
+        });
         agentNodeForm.addEventListener('submit', event => {
             event.preventDefault();
             const fields = Object.fromEntries(new FormData(agentNodeForm));
@@ -2401,7 +2477,7 @@
                         ...(draft.protocol === 'sstp' ? { cert: fields.cert, key: fields.key } : {}) });
                 }
                 await refreshAgent();
-            });
+            }, error => setText(document.getElementById('agentNodeStatus'), error.message));
         });
         const load = () => void runAgent(async () => {
             agentInventory = null;
@@ -2896,11 +2972,55 @@
         finally { if (sstpReading === pending) sstpReading = null; }
     }
 
+    function sstpPathChoices(routes, addresses, uplinks) {
+        const choices = [];
+        for (const route of routes) {
+            if (route['dst-address'] !== '0.0.0.0/0' || !isTrue(route.active) || isTrue(route.disabled)
+                || (route['routing-table'] && route['routing-table'] !== 'main')) continue;
+            if (String(route['immediate-gw'] || route.gateway || '').includes(',')) continue;
+            const { gateway, iface } = parseRouteGateway(route) || {};
+            if (!isIpv4(gateway) || ['0.0.0.0', '255.255.255.255'].includes(gateway)) continue;
+            const connected = uplinks.filter(row => (!iface || row.name === iface) && addresses.some(address => {
+                if (address.interface !== row.name || isTrue(address.disabled)) return false;
+                try { return sstpPrefix(address.address).contains(gateway); } catch { return false; }
+            }));
+            if (connected.length !== 1) continue;
+            const distance = Number(route.distance ?? 1);
+            if (!Number.isFinite(distance)) continue;
+            choices.push({ uplink: connected[0].name, gateway, distance });
+        }
+        return choices;
+    }
+
+    function sstpPreferredPath(choices, uplink = '') {
+        const matching = choices.filter(row => !uplink || row.uplink === uplink);
+        const distance = Math.min(...matching.map(row => row.distance));
+        const best = matching.filter(row => row.distance === distance);
+        const unique = new Map(best.map(row => [row.uplink + '%' + row.gateway, row]));
+        return unique.size === 1 ? [...unique.values()][0] : null;
+    }
+
     async function openSstpEditor(id = '') {
         const config = sstpInterfaces.get(id);
-        const capabilities = await sstpCapabilities(sstpSession(), config);
+        const session = sstpSession();
+        const [capabilities, interfaces, network] = await Promise.all([
+            sstpCapabilities(session, config),
+            sstpList(session, '/interface?.proplist=name'),
+            Promise.all([
+                sstpList(session, '/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled,distance'),
+                sstpList(session, '/ip/address?.proplist=address,interface,disabled')
+            ]).catch(() => null)
+        ]);
+        if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
         const form = sstpForm.elements;
         sstpForm.reset();
+        document.getElementById('sstpAdvanced').open = false;
+        document.getElementById('sstpAdvanced').hidden = !config;
+        document.getElementById('sstpAliasField').hidden = !config;
+        document.getElementById('sstpEditorTitle').textContent = config ? 'ویرایش اتصال SSTP' : 'اتصال جدید SSTP';
+        document.getElementById('sstpSave').textContent = config ? 'ذخیره تغییرات' : 'ساخت و اتصال';
+        document.getElementById('sstpPasswordHint').textContent = config
+            ? 'برای حفظ رمز فعلی، این فیلد را خالی بگذارید.' : 'رمز حساب SSTP روی سرور را وارد کنید.';
         sstpEditing = id;
         form.namedItem('name').readOnly = Boolean(config);
         form.namedItem('password').required = !config;
@@ -2909,7 +3029,19 @@
             ...capabilities.uplinks.map(row => new Option(row.name, row.name)));
         form.namedItem('ca').replaceChildren(new Option('مخزن اعتماد RouterOS', ''),
             ...capabilities.cas.map(row => new Option(row.name, row.name)));
+        const choices = network ? sstpPathChoices(network[0], network[1], capabilities.uplinks) : [];
+        const updatePath = () => {
+            const selected = form.namedItem('uplink').value;
+            const path = selected ? sstpPreferredPath(choices, selected) : null;
+            form.namedItem('gateway').value = path?.gateway || '';
+            document.getElementById('sstpPathHint').textContent = path
+                ? 'از مسیر فعال اینترنت روتر تشخیص داده شد؛ در صورت نیاز قابل تغییر است.'
+                : 'مسیر مستقیم یکتا تشخیص داده نشد. پورت اینترنت و آدرس مودم همان پورت را مشخص کنید.';
+        };
+        form.namedItem('uplink').onchange = updatePath;
         if (config) {
+            document.getElementById('sstpUplinkField').hidden = false;
+            document.getElementById('sstpGatewayField').hidden = false;
             const row = config.row;
             const fields = {
                 name: row.name, alias: config.alias, endpoint: config.host || config.endpoint, port: config.port, user: row.user,
@@ -2922,6 +3054,17 @@
                 && isTrue(row['verify-server-address-from-certificate']);
             form.namedItem('sni').checked = isTrue(row['add-sni']);
             form.namedItem('fallback').checked = config.fallback;
+            document.getElementById('sstpPathHint').textContent = 'مسیر ذخیره‌شدهٔ این اتصال؛ با تغییر پورت، دروازه دوباره تشخیص داده می‌شود.';
+        } else {
+            const names = new Set(interfaces.map(row => row.name));
+            let suffix = 1;
+            while (names.has('sstp-' + suffix)) suffix++;
+            form.namedItem('name').value = 'sstp-' + suffix;
+            const path = sstpPreferredPath(choices);
+            if (path) form.namedItem('uplink').value = path.uplink;
+            updatePath();
+            document.getElementById('sstpUplinkField').hidden = Boolean(path);
+            document.getElementById('sstpGatewayField').hidden = Boolean(path);
         }
         sstpStatus('RouterOS ' + capabilities.version, true);
         sstpEditor.showModal();
@@ -3279,6 +3422,12 @@
         document.getElementById('sstpRefresh').addEventListener('click', () => void refreshSstp(true));
         document.getElementById('sstpCancel').addEventListener('click', () => sstpEditor.close());
         sstpEditor.addEventListener('close', () => { sstpForm.elements.namedItem('password').value = ''; });
+        sstpForm.addEventListener('invalid', event => {
+            const field = event.target.closest('label');
+            if (field) field.hidden = false;
+            const advanced = event.target.closest('details');
+            if (advanced) { advanced.hidden = false; advanced.open = true; }
+        }, true);
         sstpForm.addEventListener('submit', event => {
             event.preventDefault();
             void runSstpAction(saveSstp, true);
@@ -14114,6 +14263,8 @@
 
     function configureInterfaceEditor(creating) {
         interfaceEditForm.reset();
+        document.getElementById('interfaceEditNameField').hidden = creating;
+        document.getElementById('interfaceEditModeField').hidden = creating;
         document.getElementById('interfaceEditorTitle').textContent =
             creating ? 'ایجاد اینترفیس جدید WireGuard' : 'ویرایش اینترفیس';
         document.getElementById('interfaceEditModeLabel').textContent = creating ? 'روش ایجاد' : 'روش ویرایش';
@@ -14126,9 +14277,16 @@
         interfaceEditForm.elements.namedItem('listen-port').required = !creating;
     }
 
-    function openNewWireguardInterface() {
+    async function openNewWireguardInterface() {
+        const session = sstpSession();
+        const interfaces = await sstpList(session, '/interface?.proplist=name');
+        if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
         interfaceEditTarget = null;
         configureInterfaceEditor(true);
+        const names = new Set(interfaces.map(row => row.name));
+        let suffix = 1;
+        while (names.has('wireguard-' + suffix)) suffix++;
+        interfaceEditForm.elements.namedItem('name').value = 'wireguard-' + suffix;
         interfaceEditMode.value = 'file';
         interfaceEditForm.elements.namedItem('mtu').value = '1420';
         interfacePeerEditors.replaceChildren(makePeerEditor({ 'persistent-keepalive': '25s' }, 0));

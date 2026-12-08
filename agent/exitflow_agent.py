@@ -36,6 +36,7 @@ SYSTEMD_DIR = Path("/etc/systemd/system")
 UNIT = "exitflow-exit@"
 ACCEL = Path("/opt/exitflow-accel-ppp")
 ACCEL_COMMIT = "d80cdc61e82f7beb578f6c8232644f508ec95bb5"
+SYSCTL = Path("/etc/sysctl.d/90-exitflow-agent.conf")
 PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
 
 
@@ -787,6 +788,86 @@ def restart_http():
     print_link()
 
 
+def maintenance(action):
+    uninstall = action == "uninstall"
+    print("Remove ALL ExitFlow exits and their client credentials. Existing VPN connections will disconnect.")
+    if uninstall:
+        print("Also remove ExitFlow management settings, enrollment credentials, services and installed binaries.")
+        print("Shared packages and the current IPv4 forwarding setting will be preserved.")
+    else:
+        print("Keep the installed agent, management settings and enrollment link.")
+    if input(f"Type {action.upper()} to confirm: ").strip() != action.upper():
+        print("Cancelled.")
+        return False
+    cleanup_installation(uninstall)
+    print("ExitFlow uninstalled." if uninstall else "ExitFlow exits reset. The management link is unchanged.")
+    return True
+
+
+def cleanup_installation(uninstall=False):
+    # Migrate old SSTP paths before stopping units; keep the compatibility alias until all peers stop.
+    if ROOT.is_symlink():
+        raise AgentError("Refusing cleanup through a symlinked ExitFlow configuration directory.")
+    if LEGACY_ROOT.is_symlink() and LEGACY_ROOT.resolve() != ROOT.resolve():
+        raise AgentError("The legacy ExitFlow configuration link points elsewhere. Resolve it before cleanup.")
+    if uninstall and ACCEL.is_symlink():
+        raise AgentError("Refusing cleanup through a symlinked ACCEL-PPP installation directory.")
+    migrate_configuration()
+    if (ROOT / "exits").is_symlink():
+        raise AgentError("Refusing cleanup through a symlinked exits directory.")
+    units = []
+    binaries = set()
+    for name, operation in (("exitflow-agent.service", "serve"), ("exitflow-exit@.service", "up %i")):
+        path = SYSTEMD_DIR / name
+        if path.is_symlink():
+            raise AgentError(f"Refusing to remove a symlinked service: {name}.")
+        if path.exists():
+            starts = [line for line in path.read_text().splitlines() if line.startswith("ExecStart=")]
+            owned = [binary for binary in (BINARY, LEGACY_BINARY) if starts == [f"ExecStart={binary} {operation}"]]
+            if not owned:
+                raise AgentError(f"Service {name} is not owned by the ExitFlow installer.")
+            units.append(path)
+            binaries.update(owned)
+    # Stop management before taking its request lock, so shutdown cannot wait on this process.
+    if uninstall and (SYSTEMD_DIR / "exitflow-agent.service") in units:
+        command("systemctl", "disable", "--now", "exitflow-agent.service")
+    with locked():
+        current = nodes()
+        if current and (SYSTEMD_DIR / "exitflow-exit@.service") not in units:
+            raise AgentError("The ExitFlow exit service template is missing. Restore it before cleanup.")
+        for node in current:
+            if not isinstance(node.get("id"), str) or not state.NODE_ID.fullmatch(node["id"]):
+                raise AgentError("Invalid stored exit ID. Resolve peer metadata before cleanup.")
+            if node_dir(node).is_symlink():
+                raise AgentError("Refusing to remove a symlinked exit directory.")
+        known = {node["id"] for node in current}
+        if any(path.name not in known for path in (ROOT / "exits").glob("*") if state.NODE_ID.fullmatch(path.name)):
+            raise AgentError("An exit directory has no peer metadata. Restore its metadata before cleanup.")
+        for node in current:
+            # Reuse the individual removal path, including ownership-scoped network cleanup.
+            # Keep metadata and installation files if stopping or cleanup fails, allowing a retry.
+            operate({"action": "remove", "id": node["id"]})
+        if not uninstall:
+            return
+        stop_http()
+        for unit in units:
+            unit.unlink()
+        command("systemctl", "daemon-reload")
+        if SYSCTL.is_file() and not SYSCTL.is_symlink() and SYSCTL.read_text() == "net.ipv4.ip_forward = 1\n":
+            SYSCTL.unlink()
+        # Only the revision installed by setup_accel belongs to this installer.
+        accel = ACCEL / ACCEL_COMMIT[:12]
+        if accel.is_symlink():
+            accel.unlink()
+        elif accel.exists():
+            shutil.rmtree(accel)
+        if LEGACY_ROOT.is_symlink():
+            LEGACY_ROOT.unlink()
+        for binary in binaries:
+            binary.unlink(missing_ok=True)
+        shutil.rmtree(ROOT)
+
+
 def wizard(wireguard_only=False):
     if not getattr(sys, "frozen", False):
         raise AgentError("Build the standalone agent binary before installing.")
@@ -829,8 +910,8 @@ def wizard(wireguard_only=False):
                 os.replace(temporary, BINARY)
             finally:
                 temporary.unlink(missing_ok=True)
-        write(Path("/etc/sysctl.d/90-exitflow-agent.conf"), "net.ipv4.ip_forward = 1\n", 0o644)
-        command("sysctl", "-p", "/etc/sysctl.d/90-exitflow-agent.conf")
+        write(SYSCTL, "net.ipv4.ip_forward = 1\n", 0o644)
+        command("sysctl", "-p", str(SYSCTL))
         write(SYSTEMD_DIR / "exitflow-exit@.service", f"""[Unit]
 Description=ExitFlow VPN exit %i
 Wants=network-online.target
@@ -940,11 +1021,16 @@ def tui():
         for node in info["exits"]:
             print(f"{node['id']}  {node['label']}  {node['protocol']}  {node['endpoint']}:{node['port']}  "
                   + ("active" if node["active"] else "stopped"))
-        print("[1] Add exit  [2] Start  [3] Stop  [4] Restart  [5] Export client  [6] Remove  [7] Update  [q] Quit")
+        print("[1] Add exit  [2] Start  [3] Stop  [4] Restart  [5] Export client  [6] Remove  [7] Update  "
+              "[8] Reset exits  [9] Uninstall  [q] Quit")
         choice = input("> ").strip().lower()
         if choice == "q":
             return
         try:
+            if choice in {"8", "9"}:
+                if maintenance("reset" if choice == "8" else "uninstall") and choice == "9":
+                    return
+                continue
             if choice == "7":
                 if update_binary():
                     os.execve(BINARY, [str(BINARY)], {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
@@ -990,7 +1076,9 @@ def tui():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "restart", "up", "down"))
+    parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "restart", "up", "down",
+                                                       "reset", "uninstall"),
+                        help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
     parser.add_argument("--wireguard-only", action="store_true")
     parser.add_argument("--version", action="version", version=agent_version())
@@ -1011,6 +1099,8 @@ def main():
             print_link()
         elif action == "restart":
             restart_http()
+        elif action in {"reset", "uninstall"}:
+            maintenance(action)
         else:
             return (up if action == "up" else down)(read_node(args.id)) or 0
     except (AgentError, OSError, ValueError, EOFError, KeyboardInterrupt) as exc:

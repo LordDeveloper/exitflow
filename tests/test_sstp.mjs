@@ -163,3 +163,122 @@ test('SSTP list and configuration use a pinned endpoint, safe TLS defaults, and 
     await run('readSstp(sstpSession())');
     assert.ok(calls.every(([, url]) => !url.includes('password')));
 });
+
+test('SSTP detects the directly connected active main route and prefers its distance', () => {
+    const { ctx, run } = fixture();
+    ctx.routes = [
+        { 'dst-address': '0.0.0.0/0', active: 'true', 'routing-table': 'main', gateway: '192.168.1.1', distance: '1' },
+        { 'dst-address': '0.0.0.0/0', active: 'true', gateway: '10.0.0.1', 'immediate-gw': '10.0.0.1%ether2', distance: '2' },
+        { 'dst-address': '0.0.0.0/0', active: 'true', 'routing-table': 'vpn', gateway: '192.168.1.2' },
+        { 'dst-address': '0.0.0.0/0', active: 'false', gateway: '192.168.1.3' },
+        { 'dst-address': '0.0.0.0/0', active: 'true', disabled: 'true', gateway: '192.168.1.4' },
+        { 'dst-address': '0.0.0.0/0', active: 'true', gateway: '172.16.0.1' }
+    ];
+    ctx.addresses = [{ interface: 'ether1', address: '192.168.1.5/24' }, { interface: 'ether2', address: '10.0.0.5/24' }];
+    ctx.uplinks = [{ name: 'ether1' }, { name: 'ether2' }];
+    assert.equal(run('sstpPathChoices(routes, addresses, uplinks).length'), 2);
+    assert.equal(run('sstpPreferredPath(sstpPathChoices(routes, addresses, uplinks)).uplink'), 'ether1');
+    assert.equal(run('sstpPreferredPath(sstpPathChoices(routes, addresses, uplinks), "ether2").gateway'), '10.0.0.1');
+    ctx.routes[1].distance = '1';
+    assert.equal(run('sstpPreferredPath(sstpPathChoices(routes, addresses, uplinks))'), null);
+});
+
+test('SSTP leaves ambiguous, tunnel-only, and multipath gateways for manual selection', () => {
+    const { ctx, run } = fixture();
+    ctx.routes = [
+        { 'dst-address': '0.0.0.0/0', active: 'true', gateway: '192.168.1.1' },
+        { 'dst-address': '0.0.0.0/0', active: 'true', gateway: '192.168.1.1%sstp-existing' },
+        { 'dst-address': '0.0.0.0/0', active: 'true', gateway: '192.168.1.1%ether1,192.168.1.2%ether2' },
+        { 'dst-address': '0.0.0.0/0', active: 'true', gateway: 'pppoe-out1' }
+    ];
+    ctx.addresses = [{ interface: 'ether1', address: '192.168.1.5/24' }, { interface: 'ether2', address: '192.168.1.6/24' }];
+    ctx.uplinks = [{ name: 'ether1' }, { name: 'ether2' }];
+    assert.equal(run('sstpPathChoices(routes, addresses, uplinks).length'), 0);
+    assert.equal(run('sstpPreferredPath([])'), null);
+    assert.equal(run('sstpPreferredPath([{uplink: "ether1", gateway: "192.168.1.1", distance: 1}, '
+        + '{uplink: "ether1", gateway: "192.168.1.1", distance: 1}]).gateway'), '192.168.1.1');
+});
+
+test('SSTP editor generates an unused name and path, but preserves saved settings when editing', async () => {
+    for (const editing of [false, true]) {
+        const { ctx, get, run } = fixture({ interfaces: editing ? [config()] : [] });
+        get('/system/resource').push({ version: '7.25.2' });
+        get('/interface').push({ name: 'sstp-1', type: 'sstp-out' }, { name: 'sstp-2', type: 'sstp-out' });
+        get(route).push({ 'dst-address': '0.0.0.0/0', active: 'true', gateway: '192.168.1.1', 'routing-table': 'main' });
+        const nodes = new Map();
+        ctx.document.getElementById = key => {
+            if (!nodes.has(key)) nodes.set(key, {});
+            return nodes.get(key);
+        };
+        ctx.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
+        ctx.setText = (node, text) => { node.textContent = text; };
+        const fields = new Map();
+        const namedItem = name => {
+            if (!fields.has(name)) fields.set(name, { value: '', checked: false,
+                replaceChildren() { this.value = ''; } });
+            return fields.get(name);
+        };
+        Object.assign(run('sstpForm'), { elements: { namedItem }, reset() { fields.clear(); } });
+        let opened = false;
+        run('sstpEditor').showModal = () => { opened = true; };
+        if (editing) {
+            const saved = { ...config(), gateway: '192.168.1.254', dns: '9.9.9.9', fallback: true };
+            get(path)[0].comment = 'Exitflow SSTP ' + JSON.stringify(saved);
+            Object.assign(get(path)[0], { authentication: 'mschap2', 'max-mtu': '1400', 'max-mru': '1400',
+                'keepalive-timeout': '90', 'verify-server-certificate': 'true', 'verify-server-address-from-certificate': 'true' });
+            await run('readSstp(sstpSession()).then(result => { sstpInterfaces = result; })');
+        }
+        await run(`openSstpEditor(${editing ? JSON.stringify(id) : ''})`);
+        assert.equal(opened, true);
+        assert.equal(namedItem('name').value, editing ? 'sstp-a' : 'sstp-3');
+        assert.equal(namedItem('name').readOnly, editing);
+        assert.equal(namedItem('password').required, !editing);
+        assert.equal(namedItem('gateway').value, editing ? '192.168.1.254' : '192.168.1.1');
+        assert.equal(namedItem('uplink').value, 'ether1');
+        assert.equal(nodes.get('sstpAdvanced').open, false);
+        assert.equal(nodes.get('sstpAdvanced').hidden, !editing);
+        assert.equal(nodes.get('sstpAliasField').hidden, !editing);
+        assert.equal(nodes.get('sstpUplinkField').hidden, !editing);
+        assert.equal(nodes.get('sstpGatewayField').hidden, !editing);
+        if (editing) {
+            assert.equal(namedItem('mtu').value, '1400');
+            assert.equal(namedItem('dns').value, '9.9.9.9');
+            assert.equal(namedItem('fallback').checked, true);
+        }
+        namedItem('uplink').onchange();
+        assert.equal(namedItem('gateway').value, '192.168.1.1');
+    }
+});
+
+test('new WireGuard modal requests only a config file and generates an unused name', async () => {
+    const nodes = new Map();
+    const fields = new Map();
+    const namedItem = name => {
+        if (!fields.has(name)) fields.set(name, {});
+        return fields.get(name);
+    };
+    const ctx = vm.createContext({
+        document: { getElementById: key => {
+            if (!nodes.has(key)) nodes.set(key, {});
+            return nodes.get(key);
+        } },
+        interfaceEditForm: { reset() {}, elements: { namedItem } },
+        interfaceEditMode: { options: [{}, {}] }, interfaceEditSubmit: {},
+        interfacePeerEditors: { replaceChildren() {} }, makePeerEditor: () => ({}),
+        interfaceEditor: { showModal() { this.open = true; } },
+        sstpSession: () => ({}), interfaceToolConnected: () => true,
+        sstpList: async () => [{ name: 'wireguard-1' }, { name: 'wireguard-2' }],
+        paintInterfaceEditMode() {}, interfaceEditTarget: {}
+    });
+    vm.runInContext(html.slice(html.indexOf('    function configureInterfaceEditor('),
+        html.indexOf('    async function openInterfaceEditor(')), ctx);
+    await vm.runInContext('openNewWireguardInterface()', ctx);
+    assert.equal(namedItem('name').value, 'wireguard-3');
+    assert.equal(ctx.interfaceEditor.open, true);
+    assert.equal(ctx.interfaceEditMode.value, 'file');
+    assert.equal(nodes.get('interfaceEditNameField').hidden, true);
+    assert.equal(nodes.get('interfaceEditModeField').hidden, true);
+    vm.runInContext('configureInterfaceEditor(false)', ctx);
+    assert.equal(nodes.get('interfaceEditNameField').hidden, false);
+    assert.equal(nodes.get('interfaceEditModeField').hidden, false);
+});

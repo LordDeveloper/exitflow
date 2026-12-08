@@ -3,15 +3,26 @@
 import asyncio
 import hmac
 import json
+import logging
 import re
 import ssl
 
 from aiohttp import web
+from aiohttp.abc import AbstractAccessLogger
 
 from src.agent_transport import MAX_REQUEST, auth_header
 
 
 INTERFACE_ROUTE = re.compile(rb"/api/interfaces(?:/(ef[0-9a-f]{8})(?:/(config|restart))?)?")
+
+
+class HTTPAccessLogger(AbstractAccessLogger):
+    def log(self, request, response, time):
+        path = request.path
+        if path != "/v1/exits" and not INTERFACE_ROUTE.fullmatch(path.encode("utf-8")):
+            path = "<unknown>"
+        method = request.method if request.method in {"GET", "POST", "PATCH", "DELETE", "PUT", "HEAD", "OPTIONS"} else "<unknown>"
+        self.logger.info("%s %s %s %s %.3fs", request.remote or "-", method, path, response.status, time)
 
 
 class InterfaceNotFound(Exception):
@@ -135,16 +146,26 @@ async def run(config, certificate, key, operate, error_type, ready):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(certificate, key)
+    logger = logging.getLogger("exitflow.http")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    output = logging.StreamHandler()
+    output.setFormatter(logging.Formatter("HTTP %(message)s"))
+    logger.addHandler(output)
     handler = AgentHTTP(config, operate, error_type)
-    runner = web.AppRunner(application(handler), access_log=None, keepalive_timeout=5, lingering_time=0)
+    runner = web.AppRunner(application(handler), access_log=logger, access_log_class=HTTPAccessLogger,
+                           keepalive_timeout=5, lingering_time=0)
     await runner.setup()
     try:
         site = web.TCPSite(runner, config["BIND"], int(config["PORT"]), ssl_context=tls, backlog=32)
         await site.start()
+        logger.info("Listening on %s:%s (HTTPS)", config["BIND"], config["PORT"])
         ready()
         await asyncio.Event().wait()
     finally:
         await runner.cleanup()
+        logger.removeHandler(output)
+        output.close()
 
 
 def application(handler):

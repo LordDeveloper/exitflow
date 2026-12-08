@@ -1,4 +1,5 @@
 import json
+import logging
 import asyncio
 import base64
 import hashlib
@@ -17,15 +18,15 @@ if sys.platform == "linux":
 else:
     with patch.dict(sys.modules, {"fcntl": Mock()}):
         from agent import exitflow_agent as agent
-from agent.http_service import AgentHTTP
+from agent.http_service import AgentHTTP, HTTPAccessLogger
 from agent.http_service import application
-from aiohttp import web
+from aiohttp import ClientSession, web
 from src import agent_registry, agent_transport, storage
 
 
 class ServiceMenuTests(unittest.TestCase):
-    def test_plain_service_actions_and_inactive_status(self):
-        result = subprocess.CompletedProcess([], 3, "Active: inactive (dead)\n", "")
+    def test_plain_service_actions_and_http_logs(self):
+        result = subprocess.CompletedProcess([], 0, "HTTP 203.0.113.8 GET /api/interfaces 200 0.001s\n", "")
         with patch.object(agent.terminal, "interactive", return_value=False), \
                 patch("builtins.input", side_effect=["1", "2", "3", "q"]), \
                 patch.object(agent, "command", return_value=result) as command, \
@@ -34,8 +35,22 @@ class ServiceMenuTests(unittest.TestCase):
         self.assertEqual(command.call_count, 3)
         command.assert_any_call("systemctl", "restart", "exitflow-agent.service")
         command.assert_any_call("systemctl", "stop", "exitflow-agent.service")
-        command.assert_any_call("systemctl", "--no-pager", "--full", "status", "exitflow-agent.service", check=False)
-        output.assert_any_call("Active: inactive (dead)")
+        command.assert_any_call("journalctl", "--unit=exitflow-agent.service", "--grep=^HTTP ",
+                               "--lines=100", "--no-pager", "--output=short-iso", check=False)
+        output.assert_any_call("HTTP 203.0.113.8 GET /api/interfaces 200 0.001s")
+
+    def test_http_log_empty_result_and_read_failure(self):
+        for code, stderr in [(1, ""), (1, "Permission denied")]:
+            with self.subTest(stderr=stderr), patch.object(agent.terminal, "interactive", return_value=False), \
+                    patch("builtins.input", side_effect=["3", "q"]), \
+                    patch.object(agent, "command", return_value=subprocess.CompletedProcess([], code, "", stderr)), \
+                    patch("builtins.print") as output:
+                agent.service_menu(INFO_FOR_MENU)
+            if stderr:
+                self.assertTrue(any(str(call.args[0]) == "Could not read the HTTP server logs."
+                                    for call in output.call_args_list if call.kwargs.get("file") is sys.stderr))
+            else:
+                output.assert_any_call("No HTTP server logs recorded yet.")
 
     def test_service_action_failure_stays_in_submenu(self):
         with patch.object(agent.terminal, "interactive", return_value=False), \
@@ -820,6 +835,43 @@ class ExternalWireGuardKeyTests(unittest.TestCase):
                     configure.assert_not_called()
                 with patch.object(agent, "down"):
                     agent.operate({"action": "remove", "id": node["id"]})
+
+
+class HTTPLoggingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_access_logs_capture_requests_and_errors_without_secrets(self):
+        config = {"USER": "tester", "PASSWORD": "secret-password", "PSK": "secret-psk"}
+        handler = AgentHTTP(config, lambda request: {"interfaces": [], "exits": []}, ValueError)
+        logger = logging.getLogger("exitflow.http")
+        runner = web.AppRunner(application(handler), access_log=logger, access_log_class=HTTPAccessLogger)
+        await runner.setup()
+        try:
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            base = f"http://127.0.0.1:{runner.addresses[0][1]}"
+            with self.assertLogs(logger, level="INFO") as logs:
+                async with ClientSession() as client:
+                    requests = [("GET", "/api/interfaces", {}, None, 401),
+                                ("GET", "/api/interfaces", {"Authorization": handler.authorization.decode()}, None, 200),
+                                ("POST", "/v1/exits", {"Authorization": handler.authorization.decode()},
+                                 {"password": "body-secret"}, 200),
+                                ("POST", "/v1/exits", {"Authorization": handler.authorization.decode()},
+                                 ["body-secret"], 400),
+                                ("GET", "/secret-path?token=query-secret", {}, None, 401)]
+                    for method, path, headers, body, status in requests:
+                        async with client.request(method, base + path, headers=headers, json=body) as response:
+                            await response.read()
+                            self.assertEqual(response.status, status)
+            text = "\n".join(logs.output)
+            self.assertIn("GET /api/interfaces 401", text)
+            self.assertIn("GET /api/interfaces 200", text)
+            self.assertIn("POST /v1/exits 200", text)
+            self.assertIn("POST /v1/exits 400", text)
+            self.assertIn("GET <unknown> 401", text)
+            for secret in ("secret-password", "secret-psk", "body-secret", "secret-path", "query-secret",
+                           handler.authorization.decode()):
+                self.assertNotIn(secret, text)
+        finally:
+            await runner.cleanup()
 
 
 class AgentTransportTests(unittest.IsolatedAsyncioTestCase):

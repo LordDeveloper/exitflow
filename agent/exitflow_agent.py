@@ -1166,10 +1166,12 @@ def service_menu(info):
         selected = choice
         try:
             if action == "status":
-                result = command("systemctl", "--no-pager", "--full", "status", "exitflow-agent.service", check=False)
-                print((result.stdout or result.stderr or "Service status unavailable.").strip())
-                if result.returncode not in (0, 3):
-                    raise AgentError("Could not query the ExitFlow agent service status.")
+                result = command("journalctl", "--unit=exitflow-agent.service", "--grep=^HTTP ",
+                                 "--lines=100", "--no-pager", "--output=short-iso", check=False)
+                if result.returncode and (result.returncode != 1 or result.stderr.strip()):
+                    raise AgentError("Could not read the HTTP server logs.")
+                print("\nExitFlow HTTP server logs (last 100 entries)")
+                print((result.stdout or "No HTTP server logs recorded yet.").strip())
             else:
                 command("systemctl", action, "exitflow-agent.service")
                 print("ExitFlow agent service " + ("restarted." if action == "restart" else "stopped."))

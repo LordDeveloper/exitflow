@@ -1040,6 +1040,20 @@
         .interface-edit-actions button[type="submit"] { background: var(--accent); color: var(--bg); font-weight: 700; }
         #interfaceEditStatus { margin: 0 0 8px; max-height: 20vh; overflow: auto; font-size: 13px; }
         #interfaceEditStatus:empty { display: none; }
+        #wireguardPeerList { display: grid; gap: 8px; }
+        .wireguard-managed-peer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--card-inner); }
+        .wireguard-managed-peer > div { display: grid; gap: 4px; min-width: 0; }
+        .wireguard-managed-peer code { direction: ltr; overflow-wrap: anywhere; }
+        .wireguard-peer-actions { display: flex; gap: 6px; }
+        .wireguard-peer-fields { min-width: 0; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; }
+        .wireguard-peer-fields legend { padding-inline: 6px; font-weight: 700; }
+        #wireguardPeerFields textarea { width: 100%; min-height: 72px; padding: 8px 10px; border: 1px solid #3a4048; border-radius: 8px; background: var(--card-inner); color: var(--text); font: inherit; font-family: ui-monospace, monospace; }
+        #wireguardPeerFields label[dir="ltr"] { text-align: right; }
+        #wireguardPeerFields small { color: var(--muted); font-size: 11px; }
+        #wireguardPeerFields .interface-checkbox { display: flex; align-items: center; gap: 8px; }
+        #wireguardPeerFields input[type="checkbox"] { width: 16px; height: 16px; min-height: auto; margin: 0; accent-color: var(--accent); }
+        #wireguardPeerFields input[dir="ltr"] { font-family: ui-monospace, monospace; }
+        @media (max-width: 560px) { #wireguardPeerFields .tunnel-fields { grid-template-columns: minmax(0, 1fr); } }
         .interface-tool-dialog label, .interface-game-test { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
         .interface-tool-dialog [hidden] { display: none; }
         .interface-tool-dialog input, .interface-tool-dialog select { width: 100%; min-width: 0; min-height: 44px; }
@@ -1649,6 +1663,39 @@
                 <button type="submit" id="tunnelCreateSave" class="success">ساخت روی سرور و اتصال روتر</button>
                 <button type="button" id="tunnelCreateCancel">بستن</button>
                 <button type="button" id="tunnelCreateAbandon" hidden>صرف‌نظر از اتصال روتر</button>
+            </div>
+        </footer>
+    </form>
+</dialog>
+
+<dialog id="wireguardPeerManager" class="interface-tool-dialog" aria-labelledby="wireguardPeerManagerTitle">
+    <form id="wireguardPeerManagerForm">
+        <header>
+            <h2 id="wireguardPeerManagerTitle">مدیریت peerها</h2>
+            <p id="wireguardPeerManagerHint" class="tunnel-help" dir="ltr"></p>
+        </header>
+        <div class="interface-edit-body">
+            <div id="wireguardPeerList" class="wireguard-peer-list"></div>
+            <button type="button" id="wireguardPeerAdd" class="success compact">افزودن peer</button>
+            <fieldset id="wireguardPeerFields" class="wireguard-peer-fields" hidden>
+                <legend id="wireguardPeerFormTitle">افزودن peer</legend>
+                <div class="tunnel-fields">
+                    <label class="tunnel-wide" dir="ltr">Public key<input name="public-key" dir="ltr" required autocomplete="off"></label>
+                    <label class="tunnel-wide" dir="ltr">Preshared key<input name="preshared-key" type="password" dir="ltr" autocomplete="new-password"><small>برای حفظ کلید فعلی، خالی بگذارید.</small></label>
+                    <label class="interface-checkbox"><input name="clear-preshared-key" type="checkbox"> حذف کلید مشترک</label>
+                    <label dir="ltr">Endpoint address<input name="endpoint-address" dir="ltr" autocomplete="off"></label>
+                    <label dir="ltr">Endpoint port<input name="endpoint-port" type="number" min="0" max="65535"></label>
+                    <label class="tunnel-wide" dir="ltr">Allowed IPs<textarea name="allowed-address" dir="ltr" rows="2" required></textarea></label>
+                    <label dir="ltr">Persistent Keepalive (seconds)<input name="persistent-keepalive" type="number" min="0" max="65535" required></label>
+                    <label class="interface-checkbox"><input name="disabled" type="checkbox"> غیرفعال</label>
+                </div>
+            </fieldset>
+        </div>
+        <footer class="interface-edit-footer">
+            <p id="wireguardPeerManagerStatus" role="status" aria-live="polite"></p>
+            <div class="interface-edit-actions">
+                <button type="submit" id="wireguardPeerSave" class="success">افزودن peer</button>
+                <button type="button" id="wireguardPeerCancel">بستن</button>
             </div>
         </footer>
     </form>
@@ -2502,7 +2549,8 @@
         const fingerprint = [...new Uint8Array(await crypto.subtle.digest('SHA-256', der))]
             .map(byte => byte.toString(16).padStart(2, '0')).join('');
         const find = async () => (await sstpList(session, '/certificate?.proplist=.id,name,fingerprint,authority,trusted'))
-            .find(row => String(row.fingerprint || '').replace(/:/g, '').toLowerCase() === fingerprint && isTrue(row.authority));
+            .find(row => String(row.fingerprint || '').replace(/^sha256(?:\s+fingerprint)?\s*[:=]\s*/i, '')
+                .replace(/[^a-f\d]/gi, '').toLowerCase() === fingerprint && isTrue(row.authority));
         let certificate = await find();
         if (!certificate) {
             const name = 'exitflow-ca-' + crypto.randomUUID().replaceAll('-', '') + '.pem';
@@ -10669,6 +10717,7 @@
             swap: 'M7 7h12l-3.5-3.5 M17 17H5l3.5 3.5',
             traffic: 'M4 8h16 M15 3l5 5-5 5 M20 16H4 M9 11l-5 5 5 5',
             add: 'M12 5v14 M5 12h14',
+            peers: 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M10 11a4 4 0 1 0 0-8 M20 8v6 M17 11h6',
             game: 'M7 8h10l4 5-2 5-4-3H9l-4 3-2-5z M8 10v4 M6 12h4 M15 12h.01 M18 12h.01',
             install: 'M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5',
             extract: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z'
@@ -13109,6 +13158,266 @@
         await mapPool(stale, 8, row => deleteById('/ip/firewall/connection', row['.id']).catch(() => {}));
     }
 
+    const wireguardPeerManager = document.getElementById('wireguardPeerManager');
+    const wireguardPeerManagerForm = document.getElementById('wireguardPeerManagerForm');
+    const wireguardPeerManagerList = document.getElementById('wireguardPeerList');
+    const wireguardPeerFields = document.getElementById('wireguardPeerFields');
+    let wireguardPeerManagerTarget = null;
+    let wireguardPeerManagerRows = [];
+    let wireguardPeerEditing = null;
+    let wireguardPeerManagerBusy = false;
+
+    async function wireguardPeerManagerApiList(session, path) {
+        try {
+            return asList(await apiFetch(path, 'GET', null, 12000, session));
+        } catch (error) {
+            if (!String(path).includes('?.proplist=') || !/400|404|unknown/i.test(error.message)) throw error;
+            return asList(await apiFetch(String(path).split('?')[0], 'GET', null, 12000, session));
+        }
+    }
+
+    function resetWireguardPeerForm() {
+        wireguardPeerManagerForm.reset();
+        wireguardPeerEditing = null;
+        wireguardPeerFields.hidden = true;
+        document.getElementById('wireguardPeerFormTitle').textContent = 'افزودن peer';
+        const save = document.getElementById('wireguardPeerSave');
+        save.textContent = 'افزودن peer';
+        save.disabled = true;
+        wireguardPeerManagerForm.elements.namedItem('public-key').readOnly = false;
+        document.getElementById('wireguardPeerManagerStatus').textContent = '';
+    }
+
+    function paintWireguardPeerManager() {
+        const cards = wireguardPeerManagerRows.map(peer => {
+            const card = document.createElement('article');
+            card.className = 'wireguard-managed-peer';
+            const details = document.createElement('div');
+            const key = document.createElement('code');
+            key.textContent = peer['public-key'];
+            const allowed = document.createElement('span');
+            allowed.dir = 'ltr';
+            allowed.textContent = peer['allowed-address'] || 'بدون Allowed IPs';
+            details.append(key, allowed);
+            const actions = document.createElement('div');
+            actions.className = 'wireguard-peer-actions';
+            const edit = document.createElement('button');
+            edit.type = 'button';
+            edit.className = 'compact';
+            edit.textContent = 'ویرایش';
+            edit.addEventListener('click', () => editWireguardPeer(peer));
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'danger compact';
+            remove.textContent = 'حذف';
+            remove.addEventListener('click', () => void removeWireguardPeer(peer));
+            actions.append(edit, remove);
+            card.append(details, actions);
+            return card;
+        });
+        if (!cards.length) {
+            const empty = document.createElement('p');
+            empty.className = 'empty';
+            empty.textContent = 'هنوز peerی به این اینترفیس اضافه نشده است.';
+            cards.push(empty);
+        }
+        wireguardPeerManagerList.replaceChildren(...cards);
+        document.getElementById('wireguardPeerAdd').disabled = wireguardPeerManagerBusy;
+        for (const button of wireguardPeerManagerList.querySelectorAll('button')) button.disabled = wireguardPeerManagerBusy;
+    }
+
+    async function openWireguardPeerManager(target) {
+        if (!monitoring) throw new Error('ابتدا به روتر وصل شوید.');
+        const session = interfaceToolSession(target);
+        const [iface, peers] = await Promise.all([
+            readToolInterface(session),
+            wireguardPeerManagerApiList(session, wireguardPeersPath + '?.proplist=.id,interface,comment,public-key,endpoint-address,endpoint-port,allowed-address,persistent-keepalive,disabled')
+        ]);
+        if (!iface || !isNewWireguardInterface(iface) || !interfaceToolConnected(session)) {
+            throw new Error('اینترفیس جدید پیدا نشد یا دیگر قابل مدیریت نیست.');
+        }
+        wireguardPeerManagerTarget = { ...iface, session };
+        wireguardPeerManagerRows = peers.filter(peer => peer.interface === iface.name);
+        document.getElementById('wireguardPeerManagerTitle').textContent = 'مدیریت peerهای ' + iface.name;
+        document.getElementById('wireguardPeerManagerHint').textContent = iface.name;
+        resetWireguardPeerForm();
+        paintWireguardPeerManager();
+        wireguardPeerManager.showModal();
+    }
+
+    function editWireguardPeer(peer) {
+        resetWireguardPeerForm();
+        wireguardPeerEditing = peer;
+        wireguardPeerFields.hidden = false;
+        document.getElementById('wireguardPeerSave').disabled = false;
+        document.getElementById('wireguardPeerFormTitle').textContent = 'ویرایش peer';
+        document.getElementById('wireguardPeerSave').textContent = 'ذخیره تغییرات';
+        const fields = wireguardPeerManagerForm.elements;
+        for (const key of ['public-key', 'endpoint-address', 'endpoint-port', 'allowed-address', 'disabled']) {
+            const input = fields.namedItem(key);
+            if (input.type === 'checkbox') input.checked = isTrue(peer[key]);
+            else input.value = peer[key] ?? '';
+        }
+        fields.namedItem('persistent-keepalive').value = String(Math.round(parseRosDuration(peer['persistent-keepalive']) || 0));
+        fields.namedItem('public-key').readOnly = String(peer.comment || '').startsWith('ExitFlow peer ');
+        fields.namedItem('preshared-key').value = '';
+        fields.namedItem('clear-preshared-key').checked = false;
+    }
+
+    async function readPeerManagerRows() {
+        const { session, name } = wireguardPeerManagerTarget;
+        if (!interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرده است.');
+        wireguardPeerManagerRows = (await wireguardPeerManagerApiList(session, wireguardPeersPath + '?.proplist=.id,interface,comment,public-key,endpoint-address,endpoint-port,allowed-address,persistent-keepalive,disabled'))
+            .filter(peer => peer.interface === name);
+        paintWireguardPeerManager();
+    }
+
+    async function removeWireguardPeer(peer) {
+        if (wireguardPeerManagerBusy || !wireguardPeerManagerTarget) return;
+        if (!await confirmPanel('این peer از اینترفیس ' + wireguardPeerManagerTarget.name + ' حذف شود؟', {
+            title: 'حذف peer', acceptLabel: 'حذف peer', destructive: true,
+            items: [String(peer['public-key'] || '').slice(0, 24) + '…']
+        })) return;
+        wireguardPeerManagerBusy = true;
+        paintWireguardPeerManager();
+        const status = document.getElementById('wireguardPeerManagerStatus');
+        try {
+            const target = wireguardPeerManagerTarget;
+            if (!interfaceToolConnected(target.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            const current = (await wireguardPeerManagerApiList(target.session, wireguardPeersPath + '?.proplist=.id,interface,comment,public-key,endpoint-port,endpoint-address,allowed-address'))
+                .find(row => row['.id'] === peer['.id'] && row.interface === target.name
+                    && row['public-key'] === peer['public-key']);
+            if (!current) throw new Error('peer تغییر کرده است؛ فهرست را دوباره باز کنید.');
+            const managed = String(current.comment || '').startsWith('ExitFlow peer ');
+            const comment = current.comment || '';
+            const natRows = await wireguardPeerManagerApiList(target.session,
+                '/ip/firewall/nat?.proplist=.id,comment,out-interface,chain,action,dst-address,to-addresses,disabled');
+            const snat = comment.match(/^ExitFlow peer ef[0-9a-f]{8} SNAT ([0-9.]+)(?: |$)/i)?.[1];
+            if (managed && !snat) throw new Error('قانون خروجی این peer قابل شناسایی نیست؛ peer حفظ شد.');
+            const destinations = String(current['allowed-address'] || '').split(',').filter(Boolean);
+            const nats = natRows.filter(row => row.comment === comment && comment.startsWith('ExitFlow peer ')
+                && row['out-interface'] === target.name && row.chain === 'srcnat' && row.action === 'src-nat'
+                && row['to-addresses'] === snat && destinations.includes(row['dst-address']));
+            const addresses = managed
+                ? await wireguardPeerManagerApiList(target.session, '/ip/address?.proplist=.id,interface,address,comment,dynamic,disabled')
+                : [];
+            let serverExits = [];
+            if (managed) {
+                serverExits = await serverExitsForRemoval({ protocol: 'wireguard', name: target.name, peers: [current] });
+                await removeServerExits(serverExits);
+            }
+            for (const nat of nats) {
+                if (!interfaceToolConnected(target.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+                await apiFetch('/ip/firewall/nat/' + assertId(nat['.id']), 'DELETE', null, 12000, target.session);
+            }
+            if (!interfaceToolConnected(target.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            await apiFetch(wireguardPeersPath + '/' + assertId(current['.id']), 'DELETE', null, 12000, target.session);
+            if (managed) {
+                const removedNatIds = new Set(nats.map(row => row['.id']));
+                for (const address of addresses.filter(row => row.interface === target.name
+                    && row.comment === comment && !isTrue(row.dynamic)
+                    && !natRows.some(nat => !removedNatIds.has(nat['.id'])
+                        && nat['to-addresses'] === ipOnly(row.address)))) {
+                    if (!interfaceToolConnected(target.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+                    await apiFetch('/ip/address/' + assertId(address['.id']), 'DELETE', null, 12000, target.session);
+                }
+            }
+            status.textContent = 'peer حذف شد.';
+            await readPeerManagerRows();
+            void loadWireguardSection().catch(error => setPollStatus(error.message));
+        } catch (error) {
+            status.textContent = error.message;
+        } finally {
+            wireguardPeerManagerBusy = false;
+            paintWireguardPeerManager();
+        }
+    }
+
+    wireguardPeerManagerForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (wireguardPeerManagerBusy || !wireguardPeerManagerTarget) return;
+        const fields = wireguardPeerManagerForm.elements;
+        const status = document.getElementById('wireguardPeerManagerStatus');
+        const save = document.getElementById('wireguardPeerSave');
+        const cancel = document.getElementById('wireguardPeerCancel');
+        wireguardPeerManagerBusy = true;
+        save.disabled = cancel.disabled = true;
+        const data = new FormData(wireguardPeerManagerForm);
+        try {
+            const target = wireguardPeerManagerTarget;
+            if (!interfaceToolConnected(target.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            const key = String(data.get('public-key') || '').trim();
+            if (!/^[A-Za-z0-9+/]{43}=$/.test(key)) throw new Error('Public key نامعتبر است.');
+            const endpoint = String(data.get('endpoint-address') || '').trim();
+            const port = String(data.get('endpoint-port') || '0');
+            if (endpoint && !endpoint.includes(':') && !/^[a-z0-9.-]+$/i.test(endpoint)) throw new Error('Endpoint address نامعتبر است.');
+            if (endpoint.includes(':')) parseWireGuardAddress(endpoint.replace(/^\[|\]$/g, ''), false);
+            if (endpoint && !Number(port)) throw new Error('برای Endpoint یک پورت معتبر وارد کنید.');
+            if (!/^\d{1,5}$/.test(port) || Number(port) > 65535) throw new Error('Endpoint port نامعتبر است.');
+            const allowed = String(data.get('allowed-address') || '').split(/[\s,]+/).filter(Boolean)
+                .map(value => parseWireGuardAddress(value, false).address);
+            if (!allowed.length) throw new Error('حداقل یک Allowed IP وارد کنید.');
+            const allowedV4 = allowed.filter(value => !value.includes(':')).flatMap(peerDestinationRanges);
+            const otherPeers = wireguardPeerManagerRows.filter(peer => peer['.id'] !== wireguardPeerEditing?.['.id']);
+            for (const peer of otherPeers) {
+                const ranges = String(peer['allowed-address'] || '').split(',').filter(value => value && !value.includes(':'))
+                    .flatMap(peerDestinationRanges);
+                if (ranges.some(existing => allowedV4.some(candidate => candidate.start <= existing.end && existing.start <= candidate.end))) {
+                    throw new Error('Allowed IPها با peer دیگری روی این اینترفیس هم‌پوشانی دارند.');
+                }
+            }
+            const keepalive = String(data.get('persistent-keepalive') || '0');
+            if (!/^\d{1,5}$/.test(keepalive) || Number(keepalive) > 65535) throw new Error('Persistent Keepalive نامعتبر است.');
+            const patch = { 'public-key': key, 'endpoint-address': endpoint.replace(/^\[|\]$/g, ''), 'endpoint-port': port,
+                'allowed-address': [...new Set(allowed)].join(','), 'persistent-keepalive': keepalive + 's',
+                disabled: data.has('disabled') ? 'yes' : 'no' };
+            const psk = String(data.get('preshared-key') || '').trim();
+            if (psk && !/^[A-Za-z0-9+/]{43}=$/.test(psk)) throw new Error('Preshared key نامعتبر است.');
+            if (psk && data.has('clear-preshared-key')) throw new Error('حذف یا جایگزینی Preshared key را انتخاب کنید.');
+            if (psk) patch['preshared-key'] = psk;
+            else if (data.has('clear-preshared-key')) patch['preshared-key'] = '';
+            if (endpoint && !isIpv4(endpoint) && !endpoint.includes(':')) {
+                const resolved = await resolveExitEndpoint(endpoint);
+                if (resolved.useIp) patch['endpoint-address'] = resolved.address;
+            }
+            const editing = Boolean(wireguardPeerEditing);
+            if (wireguardPeerEditing) {
+                if (wireguardPeerEditing['public-key'] !== key && String(wireguardPeerEditing.comment || '').startsWith('ExitFlow peer ')) {
+                    throw new Error('Public key این peer مدیریت‌شده را نمی‌توان تغییر داد؛ آن را حذف و دوباره بسازید.');
+                }
+                await apiFetch(wireguardPeersPath + '/' + assertId(wireguardPeerEditing['.id']), 'PATCH', patch, 12000, target.session);
+            } else {
+                await apiFetch(wireguardPeersPath, 'PUT', { ...patch, interface: target.name }, 12000, target.session);
+            }
+            resetWireguardPeerForm();
+            await readPeerManagerRows();
+            status.textContent = editing ? 'peer به‌روزرسانی شد.' : 'peer اضافه شد.';
+        } catch (error) {
+            status.textContent = error.message;
+        } finally {
+            wireguardPeerManagerBusy = false;
+            save.disabled = wireguardPeerFields.hidden;
+            cancel.disabled = false;
+            paintWireguardPeerManager();
+        }
+    });
+
+    document.getElementById('wireguardPeerAdd').addEventListener('click', () => {
+        resetWireguardPeerForm();
+        wireguardPeerFields.hidden = false;
+        document.getElementById('wireguardPeerSave').disabled = false;
+        wireguardPeerManagerForm.elements.namedItem('persistent-keepalive').value = '0';
+        fieldsFocus();
+    });
+    document.getElementById('wireguardPeerCancel').addEventListener('click', () => wireguardPeerManager.close());
+    wireguardPeerManager.addEventListener('close', () => {
+        wireguardPeerManagerTarget = null;
+        wireguardPeerManagerRows = [];
+        resetWireguardPeerForm();
+    });
+
+    function fieldsFocus() { wireguardPeerManagerForm.elements.namedItem('public-key').focus(); }
+
     function renderInterfaceCards(interfaces) {
         const newCards = [];
         const legacyCards = [];
@@ -13183,8 +13492,8 @@
                 () => openInterfaceMtu(iface, true), disabled);
             const actions = [route, power, restart, ping, continuous, publicIp, traffic, mtu, game, edit, remove];
             const isNew = isNewWireguardInterface(iface);
-            if (isNew) actions.unshift(relayIcon('افزودن peer به ' + iface.name, 'add', 'success',
-                () => void runInterfaceAction(() => openTunnelCreate('wireguard', iface))));
+            if (isNew) actions.unshift(relayIcon('مدیریت peerهای ' + iface.name, 'peers', 'success',
+                () => void runInterfaceAction(() => openWireguardPeerManager(iface))));
             card.querySelector('footer').append(...actions);
             paintUplinkDns(card, interfaceDnsByName.get(iface.name));
             (isNew ? newCards : legacyCards).push(card);

@@ -409,7 +409,7 @@ test('peer provisioning returns to the target interface group', async () => {
     }
 });
 
-test('all WireGuard interface cards can open peer provisioning', async () => {
+test('new WireGuard interface cards open peer management', async () => {
     const element = () => ({
         dataset: {}, children: [], nodes: new Map(),
         append(...items) { this.children.push(...items); },
@@ -445,7 +445,8 @@ test('all WireGuard interface cards can open peer provisioning', async () => {
         },
         fillIfaceModemSelect() {}, ifaceModemNote() {},
         paintUplinkDns() {}, interfaceDnsByName: new Map(), updateInterfaceCardStats() {},
-        runInterfaceAction: action => action(), openTunnelCreate: (protocol, target) => opened.push([protocol, target])
+        runInterfaceAction: action => action(), openTunnelCreate: (protocol, target) => opened.push([protocol, target]),
+        openWireguardPeerManager: target => opened.push(['manage', target])
     });
     vm.runInContext(html.slice(html.indexOf('    function renderInterfaceCards('),
         html.indexOf('    function interfacePingRecord(')), ctx);
@@ -454,16 +455,22 @@ test('all WireGuard interface cards can open peer provisioning', async () => {
     assert.equal(cards.length, interfaces.length);
     for (const iface of interfaces) {
         const card = cards.find(card => card.dataset.uplinkInterface === iface.name);
-        const add = card.querySelector('footer').children.find(button => button.dataset.icon === 'add');
+        const add = card.querySelector('footer').children.find(button => button.dataset.icon === 'peers');
         if (iface.comment === 'new') {
             assert.ok(add, iface.name);
             await add.click();
-            assert.deepEqual(opened.at(-1), ['wireguard', iface]);
-            assert.match(add.getAttribute('aria-label'), /افزودن peer/);
+            assert.deepEqual(opened.at(-1), ['manage', iface]);
+            assert.match(add.getAttribute('aria-label'), /مدیریت peer/);
         } else {
             assert.equal(add, undefined, iface.name);
         }
     }
+    assert.match(html, /id="wireguardPeerManager"/);
+    assert.match(html, /name="allowed-address"/);
+    assert.match(html, /name="public-key"/);
+    assert.match(html, /name="persistent-keepalive"/);
+    assert.match(html, /name="endpoint-address"/);
+    assert.match(html, /async function removeWireguardPeer\(/);
 });
 
 test('server registration, refresh and forget work without the manual node board', async () => {

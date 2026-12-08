@@ -10,6 +10,7 @@ const config = { id: 'ef-sstp-123456abcdef' };
 const fields = { name: 'sstp-test', comment: 'Exitflow SSTP ' + JSON.stringify(config) };
 const pem = '-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n';
 const fingerprint = Buffer.from(await webcrypto.subtle.digest('SHA-256', Uint8Array.of(1, 2, 3))).toString('hex');
+const routerFingerprint = 'SHA256 Fingerprint=' + fingerprint.match(/../g).join(':').toUpperCase();
 
 function production(name) {
     const match = html.match(new RegExp(`^    (?:async )?function ${name}\\([^]*?^    }`, 'm'));
@@ -47,7 +48,7 @@ function fixture({ shape = row => ({ '.id': row['.id'] }), rowId = '*A', existin
             }
             if (resource === '/certificate/import') {
                 get('/certificate').push({ ...(certificateId === undefined ? {} : { '.id': certificateId }),
-                    name: 'CA / #?% تست', fingerprint, authority: 'yes', trusted: 'no' });
+                    name: 'CA / #?% تست', fingerprint: routerFingerprint, authority: 'yes', trusted: 'no' });
                 if (fail(method, resource)) throw new Error('HTTP 500: secret detail');
                 return null;
             }
@@ -78,7 +79,8 @@ function fixture({ shape = row => ({ '.id': row['.id'] }), rowId = '*A', existin
         + ['assertId', 'isInternalId', 'asId', 'asList', 'isTrue', 'sstpApi', 'sstpList', 'sstpRowPath',
             'sstpConfig', 'readSstp', 'sstpAddRow', 'sstpTransaction', 'createSstpRouter', 'importTunnelCa']
             .map(production).join('\n'), ctx);
-    if (trusted) get('/certificate').push({ name: 'existing CA', fingerprint, authority: 'yes', trusted: 'yes' });
+    if (trusted) get('/certificate').push({ name: 'existing CA', fingerprint: routerFingerprint,
+        authority: 'yes', trusted: 'yes' });
     return { ctx, calls, get, ensureCount: () => ensureCount, failEnsure: value => { ensureFailure = value; } };
 }
 

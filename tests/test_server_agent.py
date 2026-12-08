@@ -148,6 +148,46 @@ class AgentTests(unittest.TestCase):
                 agent.operate({"action": "create", "protocol": "wireguard",
                                "label": "Duplicate", "port": 51820, **self.addresses[1]})
 
+    def test_list_allocates_one_slot_per_protocol_and_address(self):
+        existing = [
+            {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8"},
+            {"id": "ef00000002", "protocol": "wireguard", "address": "203.0.113.9"},
+            {"id": "ef00000003", "protocol": "sstp", "address": "203.0.113.8"},
+        ]
+        with patch.object(agent, "nodes", return_value=existing), patch.object(agent, "public", side_effect=lambda node: node), \
+                patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")):
+            slots = agent.operate({"action": "list"})["slots"]
+        self.assertEqual(len(slots), 4)
+        self.assertEqual([slot for slot in slots if slot["peer_id"] is None], [{
+            "protocol": "sstp", "address": "203.0.113.9", "uplinks": ["eth0"],
+            "peer_id": None, "available": True,
+        }])
+
+    def test_edit_wireguard_endpoint_keeps_keys_and_rolls_back(self):
+        node = {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8",
+                "endpoint": "203.0.113.8", "port": 51820, "label": "Old"}
+        directory = agent.node_dir(node)
+        directory.mkdir(parents=True)
+        client = directory / "client.conf"
+        server = directory / (node["id"] + ".conf")
+        original = "PrivateKey = example-client-key\nEndpoint = 203.0.113.8:51820\n"
+        client.write_text(original)
+        server.write_text("PrivateKey = example-server-key\nListenPort = 51820\n")
+        (directory / "node.json").write_text(json.dumps(node))
+        data = {"action": "update", "id": node["id"], "port": 51900, "endpoint": "203.0.113.9"}
+        good = subprocess.CompletedProcess([], 0, "")
+        with patch.object(agent, "service", side_effect=[good, good, agent.AgentError("start"), good]):
+            with self.assertRaisesRegex(agent.AgentError, "restored"):
+                agent.operate(data)
+        self.assertEqual(client.read_text(), original)
+        self.assertEqual(agent.read_node(node["id"]), node)
+        with patch.object(agent, "service", return_value=good):
+            updated = agent.operate(data)
+        self.assertEqual(updated["port"], 51900)
+        self.assertIn("Endpoint = 203.0.113.9:51900", client.read_text())
+        self.assertIn("example-client-key", client.read_text())
+        self.assertIn("example-server-key", server.read_text())
+
     def test_policy_does_not_replace_existing_table(self):
         node = {"table": 11000, "remote": "10.245.0.2", "gateway": "203.0.113.1", "interface": "eth0"}
         with patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, "existing")) as mocked:
@@ -190,7 +230,9 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
             calls = []
             def operation(request):
                 calls.append(request)
-                return {"exits": []}
+                if request["action"] == "list":
+                    return {"interfaces": [{"address": "203.0.113.8", "interface": "eth0"}], "exits": []}
+                return {"id": "ef00000001"}
             handler = AgentHTTP(config, operation, ValueError)
             server = await asyncio.start_server(handler.serve, "127.0.0.1", 0, ssl=ctx, limit=8192)
             async with server:
@@ -206,8 +248,19 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(agent_transport.AgentTransportError, "authentication failed"):
                     await run("wrong-password")
                 self.assertEqual(calls, [])
-                self.assertEqual(await run(config["PSK"]), {"exits": []})
+                self.assertEqual((await run(config["PSK"]))["interfaces"], [{"address": "203.0.113.8", "interface": "eth0"}])
                 self.assertEqual(calls, [req])
+                for operation in [
+                    {"action": "create", "address": "203.0.113.8"},
+                    {"action": "get", "id": "ef00000001"},
+                    {"action": "update", "id": "ef00000001", "label": "new"},
+                    {"action": "restart", "id": "ef00000001"},
+                    {"action": "export", "id": "ef00000001"},
+                    {"action": "remove", "id": "ef00000001"},
+                ]:
+                    req = operation
+                    self.assertEqual(await run(config["PSK"]), {"id": "ef00000001"})
+                    self.assertEqual(calls[-1], operation)
 
     async def test_registry_persists_without_returning_secrets(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(storage, "DB_PATH", Path(temp) / "exitflow.sqlite"):
@@ -223,6 +276,22 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(agent_call.call_args.args[0]["link"], link)
                 agent_registry.dispatch("POST", {"action": "forget", "id": registered["id"]})
                 self.assertEqual(agent_registry.dispatch("GET", {}), {"servers": []})
+
+    def test_dashboard_can_still_read_an_older_agent(self):
+        def response(status, content):
+            from unittest.mock import Mock
+            return Mock(status=status, read=Mock(return_value=json.dumps(content).encode()))
+        link = "exitflow://tester:secret-password@agent.example:8443?psk=test-secret"
+        with patch.object(agent_transport.http.client, "HTTPSConnection") as https:
+            connection = https.return_value
+            connection.getresponse.side_effect = [
+                response(400, {"error": "Invalid request."}),
+                response(200, {"result": {"interfaces": [], "exits": []}}),
+            ]
+            self.assertEqual(agent_transport.dispatch({"link": link, "request": {"action": "list"}}),
+                             {"interfaces": [], "exits": []})
+            self.assertEqual([call.args for call in connection.request.call_args_list],
+                             [("GET", "/api/interfaces"), ("POST", "/v1/exits")])
 
     def test_invalid_urls_are_rejected(self):
         for link in [

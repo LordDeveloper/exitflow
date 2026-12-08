@@ -26,11 +26,27 @@ Change the credentials, bind IPv4, management host, or port in the root-only `/e
 
 1. Configure each assigned IPv4 in the VPS provider and the operating system. On a multihomed host, configure the peer IP's source route through its intended physical gateway. The agent discovers configured addresses. It leaves provider networking and secondary IP attachment to the host administrator.
 2. In the ExitFlow desktop or local dashboard, open **Server management → Ordinary server · Manual node**. The Server management button is also on the MikroTik login screen. Paste the displayed enrollment link. The same operations are available on the server in `sudo exitflow`.
-3. Pick the IPv4, protocol, and tunnel port, then create the exit. WireGuard needs a unique UDP port across the entire Linux host. SSTP binds to its selected local IPv4, so multiple local IPs can use TCP 443 if each socket is free. If the provider DNATs a public address to the selected local address, enter that public address as the client endpoint and allow the tunnel protocol and port in the provider firewall.
+3. In the WireGuard or SSTP section, choose **Create peer** and select an available IPv4, or click the empty slot for a specific IP. Each configured IPv4 has one independent slot per protocol. For example, two IPs with two WireGuard peers and one SSTP peer leave the other IP's SSTP slot empty. Creating a peer never adds an IP to Linux. WireGuard needs a unique UDP port across the entire Linux host. SSTP binds to its selected local IPv4, so multiple local IPs can use TCP 443 if each socket is free. If the provider DNATs a public address to the selected local address, enter that public address as the client endpoint and allow the tunnel protocol and port in the provider firewall.
 4. For SSTP, supply the existing PEM certificate chain and unencrypted server key paths or leave both blank to generate a dedicated CA and leaf certificate. For the generated certificate, download and import the CA into MikroTik and mark it Trusted. The generated leaf lasts 397 days. Before expiration, plan a replacement exit or use a maintained certificate. The agent validates the certificate against the public endpoint's IP SAN. SSTP clients use MS-CHAPv2. The listener accepts authenticated clients from changing upstream IPs. Use provider firewall restrictions if your client source ranges are stable.
 5. Export the client config, or use **Add to MikroTik** while signed into a router. WireGuard uses the existing config importer. For SSTP, the button opens the existing editor with server fields populated. Choose the MikroTik's direct uplink and gateway before saving. Finally assign your client device in the Clients tab.
 
 The dashboard stores the enrollment secret in its local application database and does not include it in dashboard backup exports. The server registry API shows only labels and addresses. Keep the enrollment link private. The server-side TUI remains available with `sudo exitflow`.
+
+## Interface management API
+
+The authenticated agent exposes these HTTPS routes. Requests use the existing ExitFlow enrollment credentials. Responses use the same JSON result/error envelope as the desktop integration.
+
+| Method and route | Operation |
+| --- | --- |
+| `GET /api/interfaces` | List managed interfaces (one peer/node each), Linux IPv4 addresses, and per-protocol slots |
+| `POST /api/interfaces` | Create using `label`, `protocol`, `address`, and the Linux uplink `interface`. Optional fields are `endpoint`, `port`, and SSTP `cert` and `key`. |
+| `GET /api/interfaces/{id}` | Read a peer and its current status |
+| `PATCH /api/interfaces/{id}` | Edit `label`, `endpoint`, or `port`. Send a separate boolean `enabled` update to start or stop the peer. |
+| `DELETE /api/interfaces/{id}` | Remove the peer and free its slot |
+| `POST /api/interfaces/{id}/restart` | Restart the running peer |
+| `GET /api/interfaces/{id}/config` | Export client configuration and a generated CA, when present |
+
+The local IPv4 and protocol identify a slot. To move a peer to a different slot, create a peer there. Endpoint and port changes keep existing peer keys. Re-export and update any clients already using the previous connection details. An updated SSTP endpoint must be covered by the installed certificate. Older dashboards can still use the legacy agent route.
 
 ## Update the server agent
 

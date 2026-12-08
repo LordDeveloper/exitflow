@@ -890,6 +890,10 @@
         .wireguard-groups-divider { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
         .wireguard-group h3 { margin: 0 0 10px; }
         .wireguard-group .empty { margin: 0; }
+        .agent-peer-slot { display: grid; gap: 6px; border-style: dashed; text-align: start; }
+        .agent-peer-slot span { color: var(--muted); }
+        #agentNodeForm[hidden], #agentNodeForm [hidden] { display: none; }
+        #agentNodeFormTitle, #agentTlsHint { grid-column: 1 / -1; }
         .wireguard-tab-actions { display: flex; flex-wrap: wrap; gap: 8px; }
         #interfaceCards .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         .uplink-dns { display: grid; gap: 4px; margin-top: 8px; }
@@ -1268,18 +1272,20 @@
         </section>
         <section class="card" id="agentNodePanel" hidden>
             <div class="relay-board-head"><h2>سرور عادی · نود دستی</h2></div>
-            <form id="agentNodeForm" class="exit-config">
+            <form id="agentNodeForm" class="exit-config" hidden>
+                <h3 id="agentNodeFormTitle">ایجاد پیر جدید</h3>
                 <label>نام خروجی <input name="label" maxlength="60" required></label>
-                <label>IPv4 محلی سرور <select name="address" required></select></label>
+                <label>IPv4 اضافهٔ سرور <select name="address" required></select></label>
                 <label>IPv4 عمومی Endpoint (اختیاری) <input name="endpoint" dir="ltr"></label>
-                <label>پروتکل <select name="protocol"><option value="wireguard">WireGuard</option><option value="sstp">SSTP</option></select></label>
+                <label>پروتکل <select name="protocol" disabled><option value="wireguard">WireGuard</option><option value="sstp">SSTP</option></select></label>
                 <label>پورت تونل <input name="port" type="number" min="1" max="65535" value="51820" required></label>
                 <label data-agent-tls hidden>مسیر PEM گواهی روی سرور <input name="cert" dir="ltr"></label>
                 <label data-agent-tls hidden>مسیر کلید گواهی روی سرور <input name="key" dir="ltr"></label>
-                <button type="submit" class="success compact">ساخت خروجی</button>
+                <button type="submit" class="success compact">ایجاد پیر جدید</button>
+                <button type="button" class="compact" id="agentNodeCancel">انصراف</button>
+                <p class="muted" id="agentTlsHint" hidden>برای صدور گواهی با CA اختصاصی، فیلدهای PEM را خالی بگذارید. CA را در MikroTik وارد و Trusted کنید.</p>
             </form>
-            <p class="muted" id="agentTlsHint" hidden>برای صدور گواهی با CA اختصاصی، فیلدهای PEM را خالی بگذارید. CA را در MikroTik وارد و Trusted کنید.</p>
-            <div id="agentNodes" class="client-cards"></div>
+            <div id="agentNodes"></div>
         </section>
     </div>
 
@@ -2089,6 +2095,7 @@
     const agentNodeForm = document.getElementById('agentNodeForm');
     const agentPicker = document.getElementById('agentServerPicker');
     let agentInventory = null;
+    let agentPeerDraft = null;
     let agentBusy = false;
     let agentServers = [];
 
@@ -2118,10 +2125,58 @@
         return localDashboard('server-agent', { action: 'request', id: connection.id, request });
     }
 
-    function agentNodeType() {
-        const tls = agentNodeForm.elements.namedItem('protocol').value === 'sstp';
+    function agentPeerSlots(info) {
+        if (Array.isArray(info.slots)) return info.slots;
+        const addresses = new Map();
+        for (const { address, interface: uplink } of info.interfaces) {
+            if (!addresses.has(address)) addresses.set(address, []);
+            addresses.get(address).push(uplink);
+        }
+        return ['wireguard', 'sstp'].flatMap(protocol => [...addresses].map(([address, uplinks]) => ({
+            protocol, address, uplinks, available: protocol === 'wireguard' || info.sstp,
+            peer_id: info.exits.find(node => node.protocol === protocol && node.address === address)?.id
+        })));
+    }
+
+    function closeAgentPeerEditor() {
+        agentPeerDraft = null;
+        agentNodeForm.hidden = true;
+        agentNodeForm.reset();
+    }
+
+    function openAgentPeerEditor(protocol, slot = null, node = null) {
+        const slots = agentPeerSlots(agentInventory).filter(item =>
+            item.protocol === protocol && item.available && !item.peer_id);
+        const addresses = node ? [{ address: node.address, interface: node.interface }]
+            : slots.flatMap(item => item.uplinks.map(uplink => ({ address: item.address, interface: uplink })));
+        if (!addresses.length) return;
+        const kind = protocol === 'sstp' ? 'SSTP' : 'WireGuard';
+        agentPeerDraft = { protocol, addresses, id: node?.id };
+        const form = agentNodeForm.elements;
+        agentNodeForm.reset();
+        form.namedItem('protocol').value = protocol;
+        const select = form.namedItem('address');
+        select.replaceChildren(...addresses.map((row, index) =>
+            new Option(row.address + ' · ' + row.interface, String(index))));
+        if (!node && !slot) select.prepend(new Option('IP سرور را انتخاب کنید', '', true, true));
+        select.value = node ? '0' : slot ? String(addresses.findIndex(row => row.address === slot.address)) : '';
+        select.disabled = Boolean(node);
+        form.namedItem('label').value = node?.label || '';
+        form.namedItem('endpoint').value = node && node.endpoint !== node.address ? node.endpoint : '';
+        let port = protocol === 'sstp' ? 443 : 51820;
+        if (protocol === 'wireguard' && !node) {
+            const occupied = new Set(agentInventory.exits.filter(row => row.protocol === protocol).map(row => row.port));
+            while (occupied.has(port)) port += 1;
+        }
+        form.namedItem('port').value = node?.port || port;
+        const tls = protocol === 'sstp' && !node;
         agentNodeForm.querySelectorAll('[data-agent-tls]').forEach(label => { label.hidden = !tls; });
         document.getElementById('agentTlsHint').hidden = !tls;
+        document.getElementById('agentNodeFormTitle').textContent =
+            (node ? 'ویرایش پیر ' : 'ایجاد پیر جدید ') + kind;
+        agentNodeForm.querySelector('[type="submit"]').textContent = node ? 'ذخیره' : 'ایجاد پیر جدید';
+        agentNodeForm.hidden = false;
+        (node || slot ? form.namedItem('label') : select).focus();
     }
 
     function downloadAgentFile(name, data) {
@@ -2136,28 +2191,10 @@
     async function refreshAgent(info = null) {
         info ||= await agentCall({ action: 'list' });
         agentInventory = info;
-        const form = agentNodeForm.elements;
-        const previous = form.namedItem('address').value;
-        form.namedItem('address').replaceChildren(...info.interfaces.map((row, index) =>
-            new Option(row.address + ' · ' + row.interface, String(index))));
-        if (previous !== '' && Number(previous) < info.interfaces.length) form.namedItem('address').value = previous;
-        form.namedItem('protocol').querySelector('[value="sstp"]').disabled = !info.sstp;
-        if (!info.sstp && form.namedItem('protocol').value === 'sstp') {
-            form.namedItem('protocol').value = 'wireguard';
-            form.namedItem('port').value = '51820';
-        }
-        if (form.namedItem('protocol').value === 'wireguard') {
-            const occupied = new Set(info.exits.filter(node => node.protocol === 'wireguard').map(node => node.port));
-            let port = Number(form.namedItem('port').value) || 51820;
-            if (occupied.has(port)) {
-                port = 51820;
-                while (occupied.has(port)) port += 1;
-                form.namedItem('port').value = String(port);
-            }
-        }
-        agentNodeType();
+        closeAgentPeerEditor();
         document.getElementById('agentNodePanel').hidden = false;
-        const cards = info.exits.map(node => {
+        const slots = agentPeerSlots(info);
+        const makePeerCard = node => {
             const card = document.createElement('article');
             card.className = 'client-card';
             const name = document.createElement('strong');
@@ -2185,6 +2222,14 @@
                     await refreshAgent();
                 });
             }
+            if (info.editable) {
+                const edit = document.createElement('button');
+                edit.type = 'button';
+                edit.className = 'compact';
+                edit.textContent = 'ویرایش پیر';
+                edit.addEventListener('click', () => openAgentPeerEditor(node.protocol, null, node));
+                card.append(edit);
+            }
             add('دریافت کانفیگ', async () => {
                 const result = await agentCall({ action: 'export', id: node.id });
                 downloadAgentFile(node.id + (result.protocol === 'wireguard' ? '.conf' : '.json'), result.config);
@@ -2211,8 +2256,59 @@
                 }
             });
             return card;
+        };
+
+        const groups = ['wireguard', 'sstp'].map((protocol, index) => {
+            const section = document.createElement('section');
+            section.className = 'wireguard-group';
+            if (index) {
+                const divider = document.createElement('hr');
+                divider.className = 'wireguard-groups-divider';
+                section.append(divider);
+            }
+            const header = document.createElement('div');
+            header.className = 'relay-board-head';
+            const title = document.createElement('h3');
+            title.textContent = protocol === 'sstp' ? 'SSTP' : 'WireGuard';
+            section.append(header);
+            const freeSlots = slots.filter(slot => slot.protocol === protocol && !slot.peer_id && slot.available);
+            const add = document.createElement('button');
+            add.type = 'button';
+            add.className = 'success compact';
+            add.textContent = 'ایجاد پیر جدید';
+            add.disabled = !freeSlots.length;
+            add.addEventListener('click', () => openAgentPeerEditor(protocol));
+            header.append(title, add);
+
+            const cards = document.createElement('div');
+            cards.className = 'client-cards';
+            cards.append(...info.exits.filter(node => node.protocol === protocol).map(makePeerCard));
+            for (const slot of freeSlots) {
+                const card = document.createElement('button');
+                card.type = 'button';
+                card.className = 'client-card agent-peer-slot';
+                card.dataset.agentSlot = slot.address;
+                const address = document.createElement('strong');
+                address.dir = 'ltr';
+                address.textContent = slot.address;
+                const label = document.createElement('span');
+                label.textContent = 'پیر خالی · ایجاد پیر جدید';
+                card.append(address, label);
+                card.addEventListener('click', () => openAgentPeerEditor(protocol, slot));
+                cards.append(card);
+            }
+            if (!cards.children.length) {
+                const empty = document.createElement('p');
+                empty.className = 'muted';
+                empty.textContent = protocol === 'sstp' && !info.sstp
+                    ? 'SSTP روی این سرور نصب نشده است.'
+                    : 'سرور IPv4 قابل استفاده‌ای گزارش نکرده است.';
+                cards.append(empty);
+            }
+            section.append(cards);
+            return section;
         });
-        document.getElementById('agentNodes').replaceChildren(...cards);
+        document.getElementById('agentNodes').replaceChildren(...groups);
         agentResult(info.host + ' · ' + info.exits.length + ' خروجی');
     }
 
@@ -2259,24 +2355,28 @@
                 await refreshAgent(registration.info);
             });
         });
-        agentNodeForm.elements.namedItem('protocol').addEventListener('change', () => {
-            agentNodeForm.elements.namedItem('port').value =
-                agentNodeForm.elements.namedItem('protocol').value === 'sstp' ? '443' : '51820';
-            agentNodeType();
-        });
+        document.getElementById('agentNodeCancel').addEventListener('click', closeAgentPeerEditor);
         agentNodeForm.addEventListener('submit', event => {
             event.preventDefault();
+            const fields = Object.fromEntries(new FormData(agentNodeForm));
+            const draft = agentPeerDraft;
+            if (!draft) return;
             void runAgent(async () => {
-                const fields = Object.fromEntries(new FormData(agentNodeForm));
-                const iface = agentInventory?.interfaces[Number(fields.address)];
-                if (!iface) throw new Error('یک IPv4 روی سرور انتخاب کنید.');
-                await agentCall({ ...fields, ...iface, action: 'create', port: Number(fields.port) });
-                agentNodeForm.elements.namedItem('label').value = '';
+                const address = draft.addresses[draft.id ? 0 : Number(fields.address)];
+                if (!address || (!draft.id && fields.address === '')) throw new Error('یک IPv4 روی سرور انتخاب کنید.');
+                const peer = { label: fields.label, endpoint: fields.endpoint || address.address, port: Number(fields.port) };
+                if (draft.id) {
+                    await agentCall({ action: 'update', id: draft.id, ...peer });
+                } else {
+                    await agentCall({ action: 'create', ...peer, ...address, protocol: draft.protocol,
+                        ...(draft.protocol === 'sstp' ? { cert: fields.cert, key: fields.key } : {}) });
+                }
                 await refreshAgent();
             });
         });
         const load = () => void runAgent(async () => {
             agentInventory = null;
+            closeAgentPeerEditor();
             document.getElementById('agentNodePanel').hidden = true;
             await refreshAgent();
         });
@@ -2288,6 +2388,7 @@
             await localDashboard('server-agent', { action: 'forget', id: server.id });
             await readAgentServers();
             agentInventory = null;
+            closeAgentPeerEditor();
             document.getElementById('agentNodePanel').hidden = true;
             agentResult('سرور از فهرست این داشبورد برداشته شد.');
         }));

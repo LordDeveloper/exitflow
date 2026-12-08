@@ -43,6 +43,14 @@ class AgentError(Exception):
     pass
 
 
+class ExitNotFound(AgentError, http_service.InterfaceNotFound):
+    pass
+
+
+class ExitConflict(AgentError, http_service.InterfaceConflict):
+    pass
+
+
 def command(*args, data=None, check=True, live=False, timeout=90):
     env = {**os.environ, "PATH": PATH, "LC_ALL": "C"}
     if args[0] == "apt-get":
@@ -127,7 +135,7 @@ def read_node(node_id):
     try:
         return json.loads((ROOT / "exits" / node_id / "node.json").read_text())
     except FileNotFoundError:
-        raise AgentError("Exit not found.") from None
+        raise ExitNotFound("Exit not found.") from None
 
 
 def node_dir(node):
@@ -161,12 +169,30 @@ def select_pool(current):
     raise AgentError("No unused pool in 10.245.0.0/16.")
 
 
+def exit_label(value):
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 60 or not value.strip().isprintable():
+        raise AgentError("Enter an exit name of 1–60 printable characters.")
+    return value.strip()
+
+
+def exit_port(value):
+    raw = str(value)
+    if not re.fullmatch(r"[0-9]{1,5}", raw) or not 1 <= int(raw) <= 65535:
+        raise AgentError("Invalid listen port.")
+    return int(raw)
+
+
+def check_exit_conflict(current, proto, address, endpoint, port, exclude=None):
+    if any(item["id"] != exclude and item["protocol"] == proto and (item["address"] == address or (
+        item["port"] == port and (proto == "wireguard" or item["endpoint"] == endpoint)
+    )) for item in current):
+        raise ExitConflict("An exit already uses that IP or port for this protocol.")
+
+
 def create_node(data):
     if not (ROOT / "installed").exists():
         raise AgentError("Run the installation wizard on the server first.")
-    label = str(data.get("label", "")).strip()
-    if not label or len(label) > 60 or not label.isprintable():
-        raise AgentError("Enter an exit name of 1–60 printable characters.")
+    label = exit_label(data.get("label"))
     proto = data.get("protocol")
     if proto not in ("wireguard", "sstp"):
         raise AgentError("Use wireguard or sstp.")
@@ -176,17 +202,9 @@ def create_node(data):
     endpoint = ipv4(data.get("endpoint") or address)
     if {"interface": egress, "address": address} not in inventory():
         raise AgentError("Assign the selected IPv4 to the host interface before registering it.")
-    raw_port = str(data.get("port", 51820 if proto == "wireguard" else 443))
-    if not re.fullmatch(r"[0-9]{1,5}", raw_port):
-        raise AgentError("Invalid listen port.")
-    port = int(raw_port)
-    if not 1 <= port <= 65535:
-        raise AgentError("Invalid listen port.")
+    port = exit_port(data.get("port", 51820 if proto == "wireguard" else 443))
     current = nodes()
-    if any(item["protocol"] == proto and (item["address"] == address or (
-        item["port"] == port and (proto == "wireguard" or item["endpoint"] == endpoint)
-    )) for item in current):
-        raise AgentError("An exit already uses that IP or port for this protocol.")
+    check_exit_conflict(current, proto, address, endpoint, port)
     # Verify the host's route for this source address uses the interface that NAT will match.
     route = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", address).stdout)
     if not route or route[0].get("dev") != egress:
@@ -263,16 +281,7 @@ def configure_sstp(node, data):
     for path in (Path(cert), Path(key)):
         if not path.is_file() or path.stat().st_size > 1024 * 1024:
             raise AgentError("TLS inputs must be regular PEM files of at most 1 MiB.")
-    # Validate that the key matches and the leaf certificate identifies the public endpoint.
-    try:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(cert, key, password=lambda: "")
-        ip_check = command("openssl", "x509", "-in", cert, "-noout", "-checkip", node["endpoint"])
-        command("openssl", "x509", "-in", cert, "-noout", "-checkend", "0")
-        if " does match certificate" not in ip_check.stdout:
-            raise AgentError("The TLS certificate must include the public IPv4 in its SAN.")
-    except (OSError, ssl.SSLError):
-        raise AgentError("Could not load the TLS certificate and matching private key.") from None
+    validate_sstp_certificate(cert, key, node["endpoint"])
     if not generated:
         write(directory / "server.pem", Path(cert).read_text())
         write(directory / "server.key", Path(key).read_text())
@@ -322,6 +331,19 @@ ifname={node['id']}%d
 gw-ip-address={node['local']}
 chap-secrets={directory / 'chap-secrets'}
 """)
+
+
+def validate_sstp_certificate(cert, key, endpoint):
+    # Validate that the key matches and the leaf certificate identifies the public endpoint.
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key, password=lambda: "")
+        ip_check = command("openssl", "x509", "-in", cert, "-noout", "-checkip", endpoint)
+        command("openssl", "x509", "-in", cert, "-noout", "-checkend", "0")
+        if " does match certificate" not in ip_check.stdout:
+            raise AgentError("The TLS certificate must include the public IPv4 in its SAN.")
+    except (OSError, ssl.SSLError):
+        raise AgentError("Could not load the TLS certificate and matching private key.") from None
 
 
 def generate_tls(directory, endpoint):
@@ -464,18 +486,97 @@ def public(node):
     return out
 
 
+def list_interfaces():
+    addresses = inventory()
+    exits = [public(node) for node in nodes()]
+    sstp = bool(accel_binary())
+    occupied = {(node["protocol"], node["address"]): node["id"] for node in exits}
+    # Several Linux interfaces can report the same address; a peer occupies one IP slot per protocol.
+    by_address = {}
+    for address in addresses:
+        by_address.setdefault(address["address"], []).append(address["interface"])
+    slots = [{"protocol": proto, "address": address, "uplinks": uplinks,
+              "peer_id": occupied.get((proto, address)), "available": proto == "wireguard" or sstp}
+             for proto in ("wireguard", "sstp") for address, uplinks in by_address.items()]
+    return {"interfaces": addresses, "exits": exits, "slots": slots,
+            "sstp": sstp, "host": socket.gethostname()}
+
+
+def update_node(node, settings):
+    if not settings or set(settings) - {"label", "port", "endpoint", "enabled"}:
+        raise AgentError("Only label, port, endpoint, and enabled can be updated.")
+    if "enabled" in settings:
+        if len(settings) != 1 or type(settings["enabled"]) is not bool:
+            raise AgentError("Change enabled separately using a boolean value.")
+        operation = "enable" if settings["enabled"] else "disable"
+        service(node, operation, "--now")
+        return public(node)
+
+    updated = {**node}
+    if "label" in settings:
+        updated["label"] = exit_label(settings["label"])
+    if "port" in settings:
+        updated["port"] = exit_port(settings["port"])
+    if "endpoint" in settings:
+        updated["endpoint"] = ipv4(settings["endpoint"])
+    directory = node_dir(node)
+    config_path = directory / "node.json"
+    if all(updated[key] == node[key] for key in ("port", "endpoint")):
+        if updated != node:
+            write(config_path, json.dumps(updated) + "\n")
+        return public(updated)
+
+    check_exit_conflict(nodes(), node["protocol"], node["address"], updated["endpoint"], updated["port"], node["id"])
+    if node["protocol"] == "wireguard":
+        server_path, client_path = directory / (node["id"] + ".conf"), directory / "client.conf"
+        server_config = re.sub(r"(?m)^ListenPort = [0-9]+$", f"ListenPort = {updated['port']}", server_path.read_text())
+        client_config = re.sub(r"(?m)^Endpoint = .+$", f"Endpoint = {updated['endpoint']}:{updated['port']}", client_path.read_text())
+    else:
+        if updated["endpoint"] != node["endpoint"]:
+            validate_sstp_certificate(directory / "server.pem", directory / "server.key", updated["endpoint"])
+        server_path, client_path = directory / "sstp.conf", directory / "client.json"
+        server_config = re.sub(r"(?m)^port=[0-9]+$", f"port={updated['port']}", server_path.read_text())
+        profile = json.loads(client_path.read_text())
+        profile.update(endpoint=updated["endpoint"], port=updated["port"])
+        client_config = json.dumps(profile) + "\n"
+
+    originals = {path: path.read_text() for path in (server_path, client_path, config_path)}
+    active = service(node, "is-active", check=False).returncode == 0
+    if active:
+        service(node, "stop")
+    try:
+        write(server_path, server_config)
+        write(client_path, client_config)
+        write(config_path, json.dumps(updated) + "\n")
+        if active:
+            service(updated, "start")
+    except (OSError, AgentError):
+        try:
+            for path, content in originals.items():
+                write(path, content)
+            if active:
+                service(node, "start")
+        except (OSError, AgentError):
+            raise AgentError("Could not restore the previous exit configuration. Check its systemd unit.") from None
+        raise AgentError("The update failed. The previous exit configuration was restored.") from None
+    return public(updated)
+
+
 def operate(payload):
     if not isinstance(payload, dict):
         raise AgentError("Expected a JSON object.")
     action = payload.get("action")
     if action == "list":
-        return {"interfaces": inventory(), "exits": [public(node) for node in nodes()],
-                "sstp": bool(accel_binary()), "host": socket.gethostname()}
+        return list_interfaces()
     if action == "create":
         return create_node(payload)
-    if action not in ("start", "stop", "restart", "remove", "export"):
+    if action not in ("get", "update", "start", "stop", "restart", "remove", "export"):
         raise AgentError("Unsupported action.")
     node = read_node(payload.get("id"))
+    if action == "get":
+        return public(node)
+    if action == "update":
+        return update_node(node, {key: value for key, value in payload.items() if key not in {"action", "id"}})
     if action == "export":
         path = node_dir(node) / ("client.conf" if node["protocol"] == "wireguard" else "client.json")
         ca = node_dir(node) / "ca.pem"

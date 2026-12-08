@@ -419,6 +419,7 @@ test('all WireGuard interface cards can open peer provisioning', async () => {
             return this.nodes.get(selector);
         },
         before() {}, setAttribute() {},
+        getAttribute(name) { return this[name]; },
         addEventListener(event, handler) { this[event] = handler; }
     });
     const newCards = element();
@@ -427,14 +428,22 @@ test('all WireGuard interface cards can open peer provisioning', async () => {
     const interfaces = [
         { name: 'new-wg', comment: 'new' },
         { name: 'legacy-wg' },
-        { name: 'mv-wg-de-test' },
-        { name: 'disabled-wg', disabled: 'true' }
+        { name: 'mv-wg-de-test', comment: 'new' },
+        { name: 'disabled-wg', disabled: 'true', comment: 'new' }
     ];
     const ctx = vm.createContext({
         document: { createElement: element }, interfaces, mullvadUpstream: '',
         wireguardNewCards: newCards, wireguardLegacyCards: legacyCards,
         isTrue: value => value === 'true', isNewWireguardInterface: iface => iface.comment === 'new',
-        relayIcon: element, fillIfaceModemSelect() {}, ifaceModemNote() {},
+        relayIcon: (label, icon, style, action) => {
+            const button = element();
+            button.dataset.icon = icon;
+            button.setAttribute('aria-label', label);
+            button['aria-label'] = label;
+            button.addEventListener('click', action);
+            return button;
+        },
+        fillIfaceModemSelect() {}, ifaceModemNote() {},
         paintUplinkDns() {}, interfaceDnsByName: new Map(), updateInterfaceCardStats() {},
         runInterfaceAction: action => action(), openTunnelCreate: (protocol, target) => opened.push([protocol, target])
     });
@@ -445,10 +454,15 @@ test('all WireGuard interface cards can open peer provisioning', async () => {
     assert.equal(cards.length, interfaces.length);
     for (const iface of interfaces) {
         const card = cards.find(card => card.dataset.uplinkInterface === iface.name);
-        const add = card.querySelector('footer').children.find(button => button.textContent === 'افزودن peer');
-        assert.ok(add, iface.name);
-        await add.click();
-        assert.deepEqual(opened.at(-1), ['wireguard', iface]);
+        const add = card.querySelector('footer').children.find(button => button.dataset.icon === 'add');
+        if (iface.comment === 'new') {
+            assert.ok(add, iface.name);
+            await add.click();
+            assert.deepEqual(opened.at(-1), ['wireguard', iface]);
+            assert.match(add.getAttribute('aria-label'), /افزودن peer/);
+        } else {
+            assert.equal(add, undefined, iface.name);
+        }
     }
 });
 

@@ -762,6 +762,7 @@
         }
         .relay-actions .relay-icon:hover { transform: translateY(-1px); }
         .relay-icon[data-icon="power"] { background: #3a3224; color: #ffe7c2; border-color: #6a5530; }
+        .relay-icon[data-icon="add"] { background: #1e3328; color: #d8f3e4; border-color: #35664c; }
         #chrDhcpServers .relay-icon[data-icon="power"][aria-pressed="true"],
         #chrDhcpServers .relay-icon[data-icon="route"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
         .dhcp-subhead { margin: 18px 0 0; font-size: 15px; }
@@ -10667,6 +10668,7 @@
             route: 'M4 19h5a6 6 0 0 0 6-6V5 M10 10l5-5 5 5 M4 15v8',
             swap: 'M7 7h12l-3.5-3.5 M17 17H5l3.5 3.5',
             traffic: 'M4 8h16 M15 3l5 5-5 5 M20 16H4 M9 11l-5 5 5 5',
+            add: 'M12 5v14 M5 12h14',
             game: 'M7 8h10l4 5-2 5-4-3H9l-4 3-2-5z M8 10v4 M6 12h4 M15 12h.01 M18 12h.01',
             install: 'M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5',
             extract: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z'
@@ -13164,11 +13166,6 @@
                 }, `اینترفیس ${iface.name} راه‌اندازی مجدد شد.`), disabled);
             const edit = relayIcon('ویرایش ' + iface.name, 'edit', '',
                 () => void runInterfaceAction(() => openInterfaceEditor(iface)));
-            const addPeer = document.createElement('button');
-            addPeer.type = 'button';
-            addPeer.className = 'success compact';
-            addPeer.textContent = 'افزودن peer';
-            addPeer.addEventListener('click', () => void runInterfaceAction(() => openTunnelCreate('wireguard', iface)));
             const remove = relayIcon('حذف ' + iface.name, 'remove', '',
                 () => {
                     void runInterfaceAction(() => removeUplink(iface), 'اینترفیس حذف شد.');
@@ -13184,9 +13181,13 @@
             const mtu = relayIcon('تنظیم MTU', 'mtu', '', () => openInterfaceMtu(iface));
             const game = relayIcon('بهینه‌سازی برای بازی', 'game', '',
                 () => openInterfaceMtu(iface, true), disabled);
-            card.querySelector('footer').append(addPeer, route, power, restart, ping, continuous, publicIp, traffic, mtu, game, edit, remove);
+            const actions = [route, power, restart, ping, continuous, publicIp, traffic, mtu, game, edit, remove];
+            const isNew = isNewWireguardInterface(iface);
+            if (isNew) actions.unshift(relayIcon('افزودن peer به ' + iface.name, 'add', 'success',
+                () => void runInterfaceAction(() => openTunnelCreate('wireguard', iface))));
+            card.querySelector('footer').append(...actions);
             paintUplinkDns(card, interfaceDnsByName.get(iface.name));
-            (isNewWireguardInterface(iface) ? newCards : legacyCards).push(card);
+            (isNew ? newCards : legacyCards).push(card);
         }
         for (const [container, cards] of [[wireguardNewCards, newCards], [wireguardLegacyCards, legacyCards]]) {
             if (!cards.length) {

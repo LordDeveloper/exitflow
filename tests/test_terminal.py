@@ -40,7 +40,7 @@ class Window:
 
 
 class TerminalTests(unittest.TestCase):
-    def select(self, keys, size=(40, 80), info=INFO, selected="1", color=False):
+    def select(self, keys, size=(40, 80), info=INFO, selected="1", color=False, **options):
         window = Window(keys, size)
         curses = types.SimpleNamespace(
             error=RuntimeError, curs_set=lambda value: None, has_colors=lambda: color,
@@ -51,7 +51,7 @@ class TerminalTests(unittest.TestCase):
             wrapper=lambda callback: callback(window),
         )
         with patch.dict(sys.modules, curses=curses):
-            choice = terminal.choose(info, "2.0.1", "Running", selected)
+            choice = terminal.choose(info, "2.0.1", "Running", selected, **options)
         return choice, window
 
     def test_navigation_and_wrapping(self):
@@ -61,8 +61,9 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.select([343], selected="7")[0], "7")
 
     def test_shortcuts_and_escape(self):
-        for key in "123456789":
+        for key in "123456789s":
             self.assertEqual(self.select([ord(key)])[0], key)
+        self.assertEqual(self.select([ord("S")])[0], "s")
         for key in (27, ord("q"), ord("Q"), ord("0")):
             self.assertEqual(self.select([key])[0], "q")
 
@@ -74,9 +75,22 @@ class TerminalTests(unittest.TestCase):
                 text = "\n".join(value[0] for value in window.frames[-1].values())
                 self.assertIn("Uninstall ExitFlow", text)
                 self.assertIn("Reset all exits", text)
+                self.assertIn("s) Status", text)
+                self.assertIn("q) Exit", text)
                 self.assertIn("Enter select", text)
                 if size[0] >= 35:
                     self.assertIn("LordDeveloper/exitflow", text)
+
+    def test_status_submenu_navigation_shortcuts_and_back(self):
+        options = {"menu": terminal.STATUS_MENU, "title": "Status / ExitFlow agent service"}
+        self.assertEqual(self.select([258, 10], **options)[0], "2")
+        self.assertEqual(self.select([ord("3")], **options)[0], "3")
+        self.assertEqual(self.select([27], **options)[0], "q")
+        choice, window = self.select([ord("9"), 10], size=(20, 40), **options)
+        self.assertEqual(choice, "1")
+        text = "\n".join(value[0] for value in window.frames[-1].values())
+        for label in ("Restart", "Stop", "Status", "Back"):
+            self.assertIn(label, text)
 
     def test_undersized_terminal_blocks_actions_but_allows_exit(self):
         choice, window = self.select([ord("9"), 27], (12, 30))

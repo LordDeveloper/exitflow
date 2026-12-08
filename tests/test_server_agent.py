@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 if sys.platform == "linux":
@@ -20,6 +21,63 @@ from agent.http_service import AgentHTTP
 from agent.http_service import application
 from aiohttp import web
 from src import agent_registry, agent_transport, storage
+
+
+class ServiceMenuTests(unittest.TestCase):
+    def test_plain_service_actions_and_inactive_status(self):
+        result = subprocess.CompletedProcess([], 3, "Active: inactive (dead)\n", "")
+        with patch.object(agent.terminal, "interactive", return_value=False), \
+                patch("builtins.input", side_effect=["1", "2", "3", "q"]), \
+                patch.object(agent, "command", return_value=result) as command, \
+                patch("builtins.print") as output:
+            agent.service_menu(INFO_FOR_MENU)
+        self.assertEqual(command.call_count, 3)
+        command.assert_any_call("systemctl", "restart", "exitflow-agent.service")
+        command.assert_any_call("systemctl", "stop", "exitflow-agent.service")
+        command.assert_any_call("systemctl", "--no-pager", "--full", "status", "exitflow-agent.service", check=False)
+        output.assert_any_call("Active: inactive (dead)")
+
+    def test_service_action_failure_stays_in_submenu(self):
+        with patch.object(agent.terminal, "interactive", return_value=False), \
+                patch("builtins.input", side_effect=["2", "q"]), \
+                patch.object(agent, "command", side_effect=agent.AgentError("Stop failed")), \
+                patch("builtins.print") as output:
+            agent.service_menu(INFO_FOR_MENU)
+        output.assert_any_call(unittest.mock.ANY, file=sys.stderr)
+        self.assertFalse(any(call.args == ("ExitFlow agent service stopped.",) for call in output.call_args_list))
+
+    def test_interactive_service_menu_refreshes_status_and_preserves_selection(self):
+        with patch.dict(agent.os.environ, TERM="xterm"), \
+                patch.object(agent.terminal, "interactive", return_value=True), \
+                patch.object(agent.terminal, "choose", side_effect=["2", "q"]) as choose, \
+                patch.object(agent, "command", side_effect=[subprocess.CompletedProcess([], 0),
+                             subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 3)]), \
+                patch("builtins.input", return_value=""), patch("builtins.print"):
+            agent.service_menu(INFO_FOR_MENU)
+        self.assertEqual(choose.call_args_list[0].args[2:4], ("Running", "1"))
+        self.assertEqual(choose.call_args_list[1].args[2:4], ("Stopped", "2"))
+        self.assertEqual(choose.call_args.kwargs["menu"], agent.terminal.STATUS_MENU)
+
+    def test_service_menu_falls_back_to_plain_text(self):
+        with patch.dict(agent.os.environ, TERM="xterm"), \
+                patch.object(agent.terminal, "interactive", return_value=True), \
+                patch.object(agent.terminal, "choose", return_value=None), \
+                patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0)) as command, \
+                patch("builtins.input", side_effect=["q"]), patch("builtins.print"):
+            agent.service_menu(INFO_FOR_MENU)
+        command.assert_called_once_with("systemctl", "is-active", "exitflow-agent.service", check=False)
+
+    def test_main_menu_opens_status_and_returns(self):
+        with patch.object(agent.terminal, "interactive", return_value=False), \
+                patch.object(agent, "locked", side_effect=lambda: nullcontext()), \
+                patch.object(agent, "operate", return_value=INFO_FOR_MENU), \
+                patch.object(agent, "service_menu") as menu, \
+                patch("builtins.input", side_effect=["s", "q"]), patch("builtins.print"):
+            agent.tui()
+        menu.assert_called_once_with(INFO_FOR_MENU)
+
+
+INFO_FOR_MENU = {"host": "test", "interfaces": [], "exits": []}
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux server agent")

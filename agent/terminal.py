@@ -21,7 +21,15 @@ MENU = (
     ("7", "Update ExitFlow", "Download and verify the latest release", "normal"),
     ("8", "Reset all exits", "Remove all exits; keep management settings", "danger"),
     ("9", "Uninstall ExitFlow", "Remove exits, management services and installed files", "danger"),
+    ("s", "Status", "Restart, stop or inspect the ExitFlow agent service", "normal"),
     ("q", "Exit", "Return to the shell", "normal"),
+)
+
+STATUS_MENU = (
+    ("1", "Restart", "Restart the ExitFlow agent service", "normal"),
+    ("2", "Stop", "Stop the ExitFlow agent service", "danger"),
+    ("3", "Status", "Show the current service status", "normal"),
+    ("q", "Back", "Return to the main menu", "normal"),
 )
 
 
@@ -45,11 +53,11 @@ def overview(info, version, service):
     )
 
 
-def choose(info, version, service="Unknown", selected="1"):
+def choose(info, version, service="Unknown", selected="1", menu=MENU, title="VPN exit manager for WireGuard and SSTP"):
     # Keep curses out of noninteractive commands and Windows test imports.
     import curses
 
-    index = next((i for i, item in enumerate(MENU) if item[0] == selected), 0)
+    index = next((i for i, item in enumerate(menu) if item[0] == selected), 0)
 
     def screen(window):
         nonlocal index
@@ -106,8 +114,8 @@ def choose(info, version, service="Unknown", selected="1"):
                 else:
                     put(y, "EXITFLOW", "accent")
                     y += 1
-                put(y, "VPN exit manager for WireGuard and SSTP", "muted")
-                y += 2
+                put(y, title, "muted")
+                y += 2 if full else 1
                 put(y, "=" * min(width - 4, 68), "line")
                 y += 1
                 rows = overview(info, version, service)
@@ -118,15 +126,15 @@ def choose(info, version, service="Unknown", selected="1"):
                     put(y, value, style, 18)
                     y += 1
                 put(y, "=" * min(width - 4, 68), "line")
-                y += 2
-                for item_index, (key, label, _, style) in enumerate(MENU):
+                y += 2 if full else 1
+                for item_index, (key, label, _, style) in enumerate(menu):
                     mark = ">" if item_index == index else " "
                     put(y, f" {mark} {key}) {label}".ljust(min(width - 4, 68)),
                         "selected" if item_index == index else style)
                     y += 1
                 if y < height - 2:
-                    put(y + 1, MENU[index][2], "muted")
-                put(height - 1, "Up/Down move   Enter select   Esc back   1-9 shortcut", "muted")
+                    put(y + 1, menu[index][2], "muted")
+                put(height - 1, "Up/Down move   Enter select   Esc back   Key shortcut", "muted")
             window.refresh()
             key = window.getch()
             if key in (27, ord("q"), ord("Q"), ord("0")):
@@ -134,13 +142,13 @@ def choose(info, version, service="Unknown", selected="1"):
             if height < 20 or width < 40:
                 continue
             if key in (curses.KEY_UP, ord("k")):
-                index = (index - 1) % len(MENU)
+                index = (index - 1) % len(menu)
             elif key in (curses.KEY_DOWN, ord("j")):
-                index = (index + 1) % len(MENU)
+                index = (index + 1) % len(menu)
             elif key in (10, 13, curses.KEY_ENTER):
-                return MENU[index][0]
-            elif ord("1") <= key <= ord("9"):
-                return chr(key)
+                return menu[index][0]
+            elif 0 <= key < 256 and chr(key).lower() in {item[0] for item in menu}:
+                return chr(key).lower()
 
     try:
         return curses.wrapper(screen)

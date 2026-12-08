@@ -1144,6 +1144,41 @@ def update_binary():
     return True
 
 
+def service_menu(info):
+    selected = "1"
+    while True:
+        interactive = terminal.interactive() and os.environ.get("TERM", "dumb") != "dumb"
+        if interactive:
+            running = command("systemctl", "is-active", "exitflow-agent.service", check=False).returncode == 0
+            choice = terminal.choose(info, agent_version(), "Running" if running else "Stopped", selected,
+                                     menu=terminal.STATUS_MENU, title="Status / ExitFlow agent service")
+            if choice is None:
+                interactive = False
+        if not interactive:
+            print("\nExitFlow / Status / Agent service")
+            print("  ".join(f"[{key}] {label}" for key, label, _, _ in terminal.STATUS_MENU))
+            choice = input("> ").strip().lower()
+        if choice in {"q", "0"}:
+            return
+        action = {"1": "restart", "2": "stop", "3": "status"}.get(choice)
+        if action is None:
+            continue
+        selected = choice
+        try:
+            if action == "status":
+                result = command("systemctl", "--no-pager", "--full", "status", "exitflow-agent.service", check=False)
+                print((result.stdout or result.stderr or "Service status unavailable.").strip())
+                if result.returncode not in (0, 3):
+                    raise AgentError("Could not query the ExitFlow agent service status.")
+            else:
+                command("systemctl", action, "exitflow-agent.service")
+                print("ExitFlow agent service " + ("restarted." if action == "restart" else "stopped."))
+        except AgentError as exc:
+            print(exc, file=sys.stderr)
+        if interactive:
+            input("\nPress Enter to return to Status...")
+
+
 def tui():
     selected = "1"
     while True:
@@ -1178,6 +1213,9 @@ def tui():
                     for node in info["exits"]:
                         print(f"{node['id']}  {node['label']}  {node['protocol']}  "
                               + ("active" if node["active"] else "stopped"))
+            if choice == "s":
+                service_menu(info)
+                continue
             if choice in {"8", "9"}:
                 if maintenance("reset" if choice == "8" else "uninstall") and choice == "9":
                     leaving = True

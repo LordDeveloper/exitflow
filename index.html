@@ -12564,10 +12564,13 @@
             interfaceMtuStatus.textContent = 'در حال آزمون بسته‌های ' + size + ' بایتی…';
             try {
                 const result = await pingToolInterface(session, address, {
-                    size: String(size), count: '3', 'dont-fragment': 'yes'
+                    size: String(size), count: '3', 'do-not-fragment': 'yes'
                 });
                 return active() && summarizePing(result).received >= 3;
             } catch (error) {
+                if (/(?:unknown|unsupported|invalid).*do-not-fragment/i.test(error.message)) {
+                    throw new Error('این نسخهٔ RouterOS پارامتر do-not-fragment را از طریق REST نمی‌پذیرد. تنظیم دستی MTU همچنان در دسترس است.');
+                }
                 if (/fragmentation needed|message too long|packet (?:size )?(?:is )?too (?:large|big)|packet size exceeds/i.test(error.message)) return false;
                 throw error;
             }

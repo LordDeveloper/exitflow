@@ -14,9 +14,9 @@ release.py
 /relays.json
 /mullvad-ping.spec
 /*.exe
-
 /release-assets/
 
 /packaging/MicrosoftEdgeWebview2Setup.exe
 /packaging/windows/bin/
 /packaging/windows/obj/
+/.kilo/

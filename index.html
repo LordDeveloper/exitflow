@@ -1018,7 +1018,8 @@
         .client-card-header .badge { white-space: normal; overflow-wrap: anywhere; }
         .client-device-icon { width: 35px; height: 35px; display: grid; place-items: center; background: #263650; color: #91c9ff; border-radius: 9px; }
         .client-device-icon svg { width: 20px; height: 20px; }
-        .client-addresses { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; color: var(--muted); font-size: 12px; }
+        .client-addresses { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
+        .client-addresses strong, .client-addresses span { white-space: nowrap; }
         .client-modem { margin: 0; color: #d7e3f4; font-size: 12px; }
         .client-modem[data-empty="true"] { color: var(--muted); }
         .client-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -7400,12 +7401,19 @@
     }
 
     function stickyLeaseSource() {
+        const server = LAN_DHCP_NAME;
         return [
             ':if ($leaseBound = 1) do={',
-            '  :if ($leaseServerName = "' + LAN_DHCP_NAME + '") do={',
+            '  :if ($leaseServerName = "' + server + '") do={',
             '    :local mac $leaseActMAC',
-            '    :local sticky [/ip dhcp-server lease find where server="' + LAN_DHCP_NAME + '" and mac-address=$mac and dynamic=no]',
-            '    :local rows [/ip dhcp-server lease find where server="' + LAN_DHCP_NAME + '" and mac-address=$mac]',
+            '    :local host $"lease-hostname"',
+            '    :local sticky [/ip dhcp-server lease find where server="' + server + '" and mac-address=$mac and dynamic=no]',
+            '    :local rows [/ip dhcp-server lease find where server="' + server + '" and mac-address=$mac]',
+            '    :if ([:len $host] > 1) do={',
+            '      :local named [/ip dhcp-server lease find where server="' + server + '" and host-name=$host and dynamic=no]',
+            '      :if ([:len $named] > 0) do={ :set sticky $named }',
+            '      :set rows [/ip dhcp-server lease find where server="' + server + '" and host-name=$host]',
+            '    }',
             '    :local keep [:pick $rows 0]',
             '    :if ([:len $sticky] > 0) do={ :set keep [:pick $sticky 0] }',
             '    :foreach extra in=$rows do={',
@@ -7413,8 +7421,9 @@
             '        :do { /ip dhcp-server lease remove $extra } on-error={}',
             '      }',
             '    }',
+            '    :do { /ip dhcp-server lease set $keep mac-address=$mac } on-error={}',
             '    :do { /ip dhcp-server lease make-static numbers=$keep } on-error={}',
-            '      :do { /ip dhcp-server lease make-static $keep } on-error={}',
+            '    :do { /ip dhcp-server lease make-static $keep } on-error={}',
             '    :do { /ip dhcp-server lease unset numbers=$keep client-id } on-error={}',
             '  }',
             '}'
@@ -7473,23 +7482,65 @@
                 authoritative: 'yes', 'lease-time': '1d', 'lease-script': source
             });
         }
-        const leases = await apiList('/ip/dhcp-server/lease?.proplist=.id,address,mac-address,server,active-server,dynamic,client-id');
+        const leases = await apiList('/ip/dhcp-server/lease?.proplist=.id,address,mac-address,host-name,last-seen,server,active-server,dynamic,client-id');
+        const mine = leases.filter(row => (row['active-server'] || row.server) === LAN_DHCP_NAME && row['mac-address'] && row['.id']);
+        const removed = new Set();
+        const macOf = row => String(row['mac-address'] || '').toUpperCase();
+        const hostOf = row => {
+            const host = String(row['host-name'] || '').trim().toLowerCase();
+            return host.length > 1 ? host : '';
+        };
+        const ageOf = row => {
+            const age = parseRosDuration(row['last-seen']);
+            return age == null ? Number.POSITIVE_INFINITY : age;
+        };
+        async function collapse(rows, macFrom) {
+            if (rows.length < 2) return rows[0] || null;
+            const ordered = rows.slice().sort((a, b) => leaseIdOrder(a['.id']) - leaseIdOrder(b['.id']));
+            const keep = ordered.find(row => !removed.has(row['.id'])) || ordered[0];
+            const current = macFrom || ordered.slice().sort((a, b) => ageOf(a) - ageOf(b))[0];
+            for (const extra of ordered) {
+                if (extra === keep || removed.has(extra['.id'])) continue;
+                await deleteById('/ip/dhcp-server/lease', extra['.id']);
+                removed.add(extra['.id']);
+            }
+            if (current && macOf(keep) !== macOf(current)) {
+                await apiFetch('/ip/dhcp-server/lease/' + assertId(keep['.id']), 'PATCH', { 'mac-address': macOf(current) });
+                keep['mac-address'] = macOf(current);
+            }
+            return keep;
+        }
         const byMac = new Map();
-        for (const row of leases) {
-            const owner = row['active-server'] || row.server;
-            const mac = String(row['mac-address'] || '').toUpperCase();
-            if (owner !== LAN_DHCP_NAME || !mac || !row['.id']) continue;
+        for (const row of mine) {
+            const mac = macOf(row);
             if (!byMac.has(mac)) byMac.set(mac, []);
             byMac.get(mac).push(row);
         }
-        for (const rows of byMac.values()) {
-            rows.sort((a, b) => leaseIdOrder(a['.id']) - leaseIdOrder(b['.id']));
-            const keep = rows.find(row => !isTrue(row.dynamic)) || rows[0];
-            for (const extra of rows) {
-                if (extra !== keep) await deleteById('/ip/dhcp-server/lease', extra['.id']);
-            }
-            if (isTrue(keep.dynamic)) await makeLeaseStatic(keep['.id'], true);
-            if (keep['client-id']) await clearLeaseClientId(keep['.id']);
+        const kept = [];
+        for (const rows of byMac.values()) kept.push(await collapse(rows));
+        const byHost = new Map();
+        for (const row of kept) {
+            if (!row || removed.has(row['.id'])) continue;
+            const host = hostOf(row);
+            if (!host) continue;
+            if (!byHost.has(host)) byHost.set(host, []);
+            byHost.get(host).push(row);
+        }
+        const finalRows = [];
+        const mergedHosts = new Set();
+        for (const [host, rows] of byHost) {
+            if (rows.length < 2) continue;
+            mergedHosts.add(host);
+            finalRows.push(await collapse(rows));
+        }
+        for (const row of kept) {
+            if (!row || removed.has(row['.id']) || mergedHosts.has(hostOf(row))) continue;
+            finalRows.push(row);
+        }
+        for (const row of finalRows) {
+            if (!row || removed.has(row['.id'])) continue;
+            if (isTrue(row.dynamic)) await makeLeaseStatic(row['.id'], true);
+            if (row['client-id']) await clearLeaseClientId(row['.id']);
         }
     }
 
@@ -8441,8 +8492,9 @@
                 ? (' · ' + (clientTotals.get(row.ip)?.count || 0) + ' کانکشن ثبت‌شده')
                 : ' · بدون کانکشن';
             const modem = modemForClient(row.ip, row.dhcpServer);
+            const onSharedDhcp = row.dhcpServer === LAN_DHCP_NAME || sharedLan?.contains(row.ip);
             if (modem) row.modem = modemDisplayName(modem);
-            else if (sharedLan?.contains(row.ip)) row.modem = sharedEgress ? ('مشترک · ' + modemDisplayName(sharedEgress)) : 'DHCP مشترک';
+            else if (onSharedDhcp) row.modem = sharedEgress ? ('مشترک · ' + modemDisplayName(sharedEgress)) : 'DHCP مشترک';
             else row.modem = '';
             if (row.here) row.kind = ' · همین دستگاه' + place + connTag;
             else if (row.source === 'arp') row.kind = ' · سیمی' + place + connTag;

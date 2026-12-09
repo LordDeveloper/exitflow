@@ -1,0 +1,164 @@
+import { SSTP_OWN } from '../sstp/constants.js';
+
+export function createTunnelConnection(context) {
+    const { live } = context;
+    const sstpSessionCurrent = (...args) => context.sstpSessionCurrent(...args);
+    const sstpApi = (...args) => context.sstpApi(...args);
+    const sstpList = (...args) => context.sstpList(...args);
+    const sstpRowPath = (...args) => context.sstpRowPath(...args);
+    const parseSstpForm = (...args) => context.parseSstpForm(...args);
+    const sstpCapabilities = (...args) => context.sstpCapabilities(...args);
+    const sstpTransaction = (...args) => context.sstpTransaction(...args);
+    const createSstpRouter = (...args) => context.createSstpRouter(...args);
+    const assertId = (...args) => context.assertId(...args);
+    const chrIpNumber = (...args) => context.chrIpNumber(...args);
+    const isTrue = (...args) => context.isTrue(...args);
+    const parseExitConfig = (...args) => context.parseExitConfig(...args);
+    const isNewWireguardInterface = (...args) => context.isNewWireguardInterface(...args);
+    const applyExitConfig = (...args) => context.applyExitConfig(...args);
+    const parseWireGuardAddress = (...args) => context.parseWireGuardAddress(...args);
+
+    function provisionedServerExit(draft) {
+        return { serverId: draft.connection.id, host: draft.connection.host, port: draft.connection.port, id: draft.node.id };
+    }
+
+    async function importTunnelCa(session, pem) {
+        if (!/^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*$/.test(pem)) {
+            throw new Error('گواهی CA دریافتی از سرور نامعتبر است.');
+        }
+        const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, '')), char => char.charCodeAt(0));
+        const fingerprint = [...new Uint8Array(await crypto.subtle.digest('SHA-256', der))]
+            .map(byte => byte.toString(16).padStart(2, '0')).join('');
+        const find = async () => (await sstpList(session, '/certificate?.proplist=.id,name,fingerprint,authority,trusted'))
+            .find(row => String(row.fingerprint || '').replace(/^sha256(?:\s+fingerprint)?\s*[:=]\s*/i, '')
+                .replace(/[^a-f\d]/gi, '').toLowerCase() === fingerprint && isTrue(row.authority));
+        let certificate = await find();
+        if (!certificate) {
+            const name = 'exitflow-ca-' + crypto.randomUUID().replaceAll('-', '') + '.pem';
+            let file;
+            try {
+                await sstpApi(session, '/file', 'PUT', { name, type: 'file' });
+                file = (await sstpList(session, '/file?.proplist=.id,name')).find(row => row.name === name);
+                if (!file) throw new Error('ساخت فایل موقت گواهی روی روتر تأیید نشد.');
+                await sstpApi(session, sstpRowPath('/file', file), 'PATCH', { contents: pem });
+                await sstpApi(session, '/certificate/import', 'POST', { 'file-name': name, passphrase: '' });
+                certificate = await find();
+                if (!certificate) throw new Error('اثر انگشت گواهی واردشده با سرور مطابقت ندارد.');
+            } finally {
+                try {
+                    await sstpApi(session, '/file/remove', 'POST', { numbers: name });
+                } catch {
+                    // A leftover public CA file must not mask the import result or prevent retry.
+                }
+            }
+        }
+        if (!isTrue(certificate.trusted)) {
+            await sstpApi(session, sstpRowPath('/certificate', certificate), 'PATCH', { trusted: 'yes' });
+        }
+        return certificate.name;
+    }
+
+    async function connectProvisionedTunnel(draft, result) {
+        const session = draft.session;
+        if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است؛ به روتر قبلی وصل شوید و دوباره تلاش کنید.');
+        if (draft.protocol === 'wireguard') {
+            if (draft.target) {
+                await connectProvisionedPeer(draft, result);
+                return;
+            }
+            const config = parseExitConfig(result.config);
+            if (draft.values.listen_port) config.settings['listen-port'] = draft.values.listen_port;
+            else delete config.settings['listen-port'];
+            const interfaces = await sstpList(session, live.wireguardPath + '?.proplist=.id,name,comment,private-key');
+            const target = interfaces.find(row => row.name === draft.name);
+            if (target && (!draft.routerStarted || !isNewWireguardInterface(target)
+                || target['private-key'] !== config.settings['private-key'])) {
+                throw new Error('نام اینترفیس روی روتر استفاده شده است.');
+            }
+            draft.routerStarted = true;
+            const tag = live.newWireguardInterfaceTag + ' ' + JSON.stringify({ dns: config.dns || ['1.1.1.1', '1.0.0.1'],
+                serverExit: provisionedServerExit(draft) });
+            await applyExitConfig(config, draft.name, target || null, !target, tag, session);
+        } else {
+            const profile = JSON.parse(result.config);
+            const ca = result.ca ? await importTunnelCa(session, result.ca) : '';
+            const capabilities = await sstpCapabilities(session);
+            const data = new Map(Object.entries({
+                name: draft.name, alias: draft.values.name || draft.node.label, endpoint: profile.endpoint,
+                port: String(profile.port), user: profile.user, password: profile.password,
+                auth: 'mschap2', ca, verify: true, mtu: String(draft.values.mtu || 1460),
+                mru: String(draft.values.mtu || 1460), keepalive: '60', dns: draft.values.dns || '1.1.1.1',
+                gateway: draft.values.gateway, uplink: draft.values.uplink, lan: '', notes: ''
+            }));
+            const { config, fields, password } = parseSstpForm(data, null, capabilities);
+            config.id = draft.sstpId ||= config.id;
+            config.serverExit = provisionedServerExit(draft);
+            fields.comment = SSTP_OWN + JSON.stringify(config);
+            await sstpTransaction(undo => createSstpRouter(session, config, fields, password, undo));
+        }
+    }
+
+    function peerDestinationRanges(value) {
+        return value.split(/[\s,]+/).filter(Boolean).map(value => {
+            const parsed = parseWireGuardAddress(value, false);
+            if (parsed.path !== '/ip/address') throw new Error('برای خروجی سرور، مقصد IPv4 وارد کنید.');
+            const [ip, prefix] = parsed.address.split('/');
+            const size = 2 ** (32 - Number(prefix));
+            const start = Math.floor(chrIpNumber(ip) / size) * size;
+            return { address: parsed.address, start, end: start + size - 1 };
+        });
+    }
+
+    async function readPeerTarget(draft, allowed) {
+        const interfaces = await sstpList(draft.session, live.wireguardPath + '?.proplist=.id,name,public-key');
+        const target = interfaces.find(row => row['.id'] === draft.target['.id'] && row.name === draft.target.name);
+        if (!target || !/^[A-Za-z0-9+/]{43}=$/.test(target['public-key'] || '')) {
+            throw new Error('اینترفیس یا کلید عمومی آن تغییر کرده است؛ فرم peer را دوباره باز کنید.');
+        }
+        if (draft.createRequest && target['public-key'] !== draft.createRequest.client_public_key) {
+            throw new Error('کلید اینترفیس پس از ساخت peer تغییر کرده است.');
+        }
+        const peers = await sstpList(draft.session, live.wireguardPeersPath + '?.proplist=.id,interface,allowed-address,comment,public-key');
+        for (const peer of peers.filter(row => row.interface === target.name
+            && (!draft.node || !String(row.comment || '').startsWith('ExitFlow peer ' + draft.node.id + ' ')))) {
+            const ranges = String(peer['allowed-address'] || '').split(',').filter(value => !value.includes(':'));
+            if (ranges.flatMap(value => peerDestinationRanges(value)).some(other =>
+                allowed.some(range => range.start <= other.end && other.start <= range.end))) {
+                throw new Error('مقصدهای این peer با Allowed IPs یکی از peerهای فعلی هم‌پوشانی دارد.');
+            }
+        }
+        return { target, peers };
+    }
+
+    async function connectProvisionedPeer(draft, result) {
+        const ranges = peerDestinationRanges(draft.values.allowed_address);
+        const { target, peers } = await readPeerTarget(draft, ranges);
+        const config = parseExitConfig(result.config, false);
+        const comment = 'ExitFlow peer ' + draft.node.id + ' SNAT ' + draft.node.address
+            + ' ' + JSON.stringify({ serverExit: provisionedServerExit(draft) });
+        const existing = peers.find(row => row.interface === target.name && row.comment === comment);
+        if (existing && existing['public-key'] !== config.peer['public-key']) throw new Error('peer ذخیره‌شده تغییر کرده است.');
+        const addresses = await sstpList(draft.session, '/ip/address?.proplist=.id,interface,address');
+        for (const row of config.addresses) {
+            if (!addresses.some(item => item.interface === target.name && item.address === row.address)) {
+                await sstpApi(draft.session, row.path, 'PUT', { address: row.address, interface: target.name, comment });
+            }
+        }
+        const nats = await sstpList(draft.session, '/ip/firewall/nat?.proplist=.id,comment,dst-address,to-addresses,out-interface,action,chain,disabled');
+        const source = config.addresses[0].address.split('/')[0];
+        for (const range of ranges) {
+            if (!nats.some(row => row.comment === comment && row['dst-address'] === range.address
+                && row['to-addresses'] === source && row['out-interface'] === target.name
+                && row.action === 'src-nat' && row.chain === 'srcnat' && !isTrue(row.disabled))) {
+                await sstpApi(draft.session, '/ip/firewall/nat', 'PUT', { chain: 'srcnat', action: 'src-nat',
+                    'out-interface': target.name, 'dst-address': range.address, 'to-addresses': source, comment,
+                    ...(nats.length ? { 'place-before': '0' } : {}) });
+            }
+        }
+        const fields = { ...config.peer, 'allowed-address': ranges.map(row => row.address).join(','), comment };
+        if (existing) await sstpApi(draft.session, live.wireguardPeersPath + '/' + assertId(existing['.id']), 'PATCH', fields);
+        else await sstpApi(draft.session, live.wireguardPeersPath, 'PUT', { ...fields, interface: target.name });
+    }
+
+    return { importTunnelCa, connectProvisionedTunnel, peerDestinationRanges, readPeerTarget, connectProvisionedPeer };
+}

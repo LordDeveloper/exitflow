@@ -38,13 +38,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Test dashboard and desktop service
+      - name: Test dashboard services and Python on the target OS
+        shell: bash
         run: |
           python -m unittest discover -s tests
           node --test tests/test_sstp.mjs tests/test_sstp_ids.mjs
+      - name: Download compiled dashboard
+        uses: actions/download-artifact@v4
+        with:
+          name: exitflow-dashboard
+          path: web-dist
       - name: Bundle Exitflow
         shell: bash
-        run: python packaging/build_desktop.py "$EXITFLOW_VERSION"
+        run: |
+          test -s web-dist/index.html
+          python packaging/build_desktop.py "$EXITFLOW_VERSION"
+          python packaging/validate_desktop.py
       - name: Package and test on Linux
         if: runner.os == 'Linux'
         shell: bash

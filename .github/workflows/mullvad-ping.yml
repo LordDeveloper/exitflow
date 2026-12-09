@@ -2,15 +2,73 @@ name: Build and release Exitflow
 
 on:
   push:
+    branches:
+      - "**"
     tags:
       - "v*"
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  frontend:
+    name: Validate and build dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Validate and build React frontend
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+      - name: Validate compiled dashboard
+        run: node tests/validate-dashboard.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install browser regression tools
+        run: |
+          python -m pip install playwright==1.57.0
+          python -m playwright install --with-deps chromium
+      - name: Exercise production React components in Chromium
+        run: |
+          python tests/run_browser_tests.py
+      - name: Upload compiled dashboard
+        uses: actions/upload-artifact@v4
+        with:
+          name: exitflow-dashboard
+          path: web-dist/index.html
+          if-no-files-found: error
+
+  python-tests:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-agent.txt
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-agent.txt
+      - name: Run Python tests
+        run: python -m unittest discover -s tests
+
   build:
+    needs: [frontend, python-tests]
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -61,9 +119,11 @@ jobs:
           if-no-files-found: error
 
   desktop:
+    needs: [frontend, python-tests]
     uses: ./.github/workflows/desktop-build.yml
 
   agent:
+    needs: [frontend, python-tests]
     name: Build Linux server agent (${{ matrix.arch }})
     strategy:
       matrix:
@@ -80,7 +140,7 @@ jobs:
           python-version: "3.12"
       - name: Install agent dependencies
         run: python -m pip install -r requirements-agent.txt
-      - name: Test server agent
+      - name: Test server agent on target architecture
         run: python -m unittest discover -s tests
       - name: Build and verify standalone agent
         run: |
@@ -102,7 +162,7 @@ jobs:
     name: Attach to GitHub Release
     permissions:
       contents: write
-    needs: [build, desktop, agent]
+    needs: [frontend, python-tests, build, desktop, agent]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -116,10 +176,18 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-files
+          test -s artifacts/exitflow-dashboard/index.html
           find artifacts -type f -print -exec cp {} release-files/ \;
+          mkdir -p web-dist
+          cp artifacts/exitflow-dashboard/index.html web-dist/index.html
           python3 packaging/update_manifest.py "${GITHUB_REF_NAME#v}" release-files/exitflow-update.json
           cp packaging/install-exitflow-agent.sh release-files/install-exitflow-agent.sh
           (cd release-files && sha256sum exitflow-agent-linux-amd64 exitflow-agent-linux-arm64 > exitflow-agent-SHA256SUMS)
+          test -s release-files/exitflow-update.json
+          python3 -m json.tool release-files/exitflow-update.json >/dev/null
+          for asset in index.html mullvad-ping-linux-amd64 mullvad-ping-windows-amd64.exe exitflow-linux-amd64.deb Exitflow-Windows-x64-Setup.exe exitflow-agent-linux-amd64 exitflow-agent-linux-arm64; do
+            test -s "release-files/$asset"
+          done
           ls -lh release-files
 
       - name: Publish GitHub Release

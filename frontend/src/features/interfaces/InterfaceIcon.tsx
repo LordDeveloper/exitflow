@@ -1,0 +1,16 @@
+const paths: Record<string, string> = {
+  route: 'M4 17V7a3 3 0 0 1 3-3h10M13 1l4 3-4 3M4 17a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+  power: 'M12 2v10M6 5a9 9 0 1 0 12 0',
+  restart: 'M20 7v5h-5M20 12a8 8 0 1 0-2 6',
+  ping: 'M2 12h4l3-8 6 16 3-8h4',
+  continuous: 'M2 12h4l3-8 6 16 3-8h4',
+  publicIp: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18',
+  traffic: 'M7 3v18m-4-4 4 4 4-4M17 21V3m-4 4 4-4 4 4',
+  mtu: 'M3 7h18v10H3ZM7 7v4m4-4v6m4-6v4m4-4v6',
+  game: 'M8 8h8l4 3 1 8-4-3H7l-4 3 1-8 4-3ZM6 12h4m-2-2v4m7-2h.01m3 2h.01',
+  edit: 'm15 3 6 6-12 12H3v-6L15 3ZM12 6l6 6',
+  remove: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+};
+export function InterfaceIcon({ name }: { name: string }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] || paths.ping} /></svg>;
+}

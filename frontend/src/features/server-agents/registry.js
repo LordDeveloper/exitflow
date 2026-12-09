@@ -1,0 +1,123 @@
+export function createServerRegistry({ localDashboard, showTab }) {
+    let servers = [];
+    let selected = '';
+    const publish = () => {
+        if (!servers.some(server => String(server.id) === selected)) selected = String(servers[0]?.id || '');
+        window.dispatchEvent(new Event('exitflow:servers-update'));
+    };
+    async function read() {
+        servers = (await localDashboard('server-agent')).servers;
+        publish();
+    }
+    async function call(request, connection = servers.find(server => String(server.id) === selected)) {
+        if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
+        return localDashboard('server-agent', { action: 'request', id: connection.id, request });
+    }
+    function peerServerExit(peer) {
+        const comment = String(peer.comment || '');
+        const marker = comment.indexOf(' {');
+        if (!comment.startsWith('ExitFlow peer ') || marker < 0) return null;
+        try { return JSON.parse(comment.slice(marker + 1)).serverExit || null; }
+        catch { throw new Error('اطلاعات سرور peer نامعتبر است؛ اینترفیس حفظ شد.'); }
+    }
+    async function removalPlan({ protocol, name, serverExit = null, peers = [], endpoint, port }) {
+        const links = [serverExit, ...peers.map(peerServerExit)].filter(Boolean);
+        const { servers: registered } = await localDashboard('server-agent');
+        const plan = [];
+        const inventories = new Map();
+        const inventory = async server => {
+            if (!inventories.has(server.id)) inventories.set(server.id, await call({ action: 'list' }, server));
+            return inventories.get(server.id);
+        };
+        for (const link of links) {
+            if (!/^ef[0-9a-f]{8}$/.test(link.id || '')) throw new Error('شناسهٔ خروجی سرور نامعتبر است؛ اینترفیس حفظ شد.');
+            const server = registered.find(row => link.host && link.port
+                ? row.host === link.host && Number(row.port) === Number(link.port) : row.id === link.serverId);
+            if (!server) throw new Error('سرور این اتصال در پنل ثبت نیست؛ ابتدا همان سرور را دوباره ثبت کنید.');
+            const node = (await inventory(server)).exits.find(row => row.id === link.id);
+            if (node && node.protocol !== protocol) throw new Error('نوع خروجی سرور با این اتصال مطابقت ندارد.');
+            if (node) plan.push({ server, id: node.id });
+        }
+        // Older interfaces stored only their endpoint and generated exit name.
+        const legacyPeers = peers.filter(peer => !peerServerExit(peer));
+        if (!serverExit && (protocol === 'sstp' || legacyPeers.length)) {
+            for (const server of registered) {
+                let info;
+                try { info = await inventory(server); }
+                catch (error) {
+                    const knownPeer = legacyPeers.some(peer => /^ExitFlow peer ef[0-9a-f]{8} /.test(peer.comment || ''));
+                    if (server.host === endpoint || legacyPeers.some(peer => peer['endpoint-address'] === server.host) || knownPeer) throw error;
+                    continue;
+                }
+                for (const node of info.exits.filter(row => row.protocol === protocol)) {
+                    const matches = protocol === 'sstp'
+                        ? node.endpoint === endpoint && Number(node.port) === Number(port)
+                        : legacyPeers.some(peer => node.endpoint === peer['endpoint-address'] && Number(node.port) === Number(peer['endpoint-port']));
+                    if (matches && (node.label === name || node.id === name
+                        || legacyPeers.some(peer => String(peer.comment || '').startsWith('ExitFlow peer ' + node.id + ' ')))) {
+                        plan.push({ server, id: node.id });
+                    }
+                }
+            }
+        }
+        return plan.filter((item, index) => plan.findIndex(other => other.server.id === item.server.id && other.id === item.id) === index);
+    }
+    async function remove(plan) {
+        for (const { server, id } of plan) {
+            try { await call({ action: 'remove', id }, server); }
+            catch (error) {
+                // Resolve uncertain deletion by checking the same server inventory.
+                const info = await call({ action: 'list' }, server);
+                if (info.exits.some(node => node.id === id)) {
+                    throw new Error('حذف خروجی ' + id + ' از سرور ناموفق بود؛ اتصال روتر برای تلاش مجدد حفظ شد. ' + error.message);
+                }
+            }
+        }
+    }
+    function slots(info) {
+        if (Array.isArray(info.slots)) return info.slots;
+        const addresses = new Map();
+        for (const { address, interface: uplink } of info.interfaces) {
+            if (!addresses.has(address)) addresses.set(address, []);
+            addresses.get(address).push(uplink);
+        }
+        return ['wireguard', 'sstp'].flatMap(protocol => [...addresses].map(([address, uplinks]) => ({
+            protocol, address, uplinks, available: protocol === 'wireguard' || info.sstp,
+            peer_id: info.exits.find(node => node.protocol === protocol && node.address === address)?.id
+        })));
+    }
+    const bridge = {
+        getServers: () => servers.map(({ id, label, host, port }) => ({ id, label, host, port })),
+        getSelected: () => selected,
+        select: id => { selected = String(id); }, read,
+        async register(label, link) {
+            const registration = await localDashboard('server-agent', { action: 'register', label: label.trim(), link: link.trim() });
+            await read();
+            selected = String(registration.id);
+            publish();
+            return { host: registration.info.host, count: registration.info.exits.length };
+        },
+        async refresh(id) {
+            const connection = servers.find(server => String(server.id) === String(id));
+            if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
+            const info = await call({ action: 'list' }, connection);
+            return { host: info.host, count: info.exits.length };
+        },
+        async forget(id) {
+            if (!servers.some(server => String(server.id) === String(id))) return;
+            await localDashboard('server-agent', { action: 'forget', id });
+            await read();
+        },
+        backToLogin() { window.dispatchEvent(new Event('exitflow:session-login')); }
+    };
+    return {
+        bridge, read, call, removalPlan, remove, slots, peerServerExit,
+        getServers: () => servers,
+        bind() {
+            window.addEventListener('exitflow:agent-standalone', () => {
+                document.body.classList.add('is-agent-only');
+                showTab('serverAgents');
+            });
+        }
+    };
+}

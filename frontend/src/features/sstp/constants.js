@@ -1,0 +1,13 @@
+export const SSTP_PATH = '/interface/sstp-client';
+export const SSTP_ID = /^ef-sstp-[a-f0-9]{12}$/;
+export const SSTP_OWN = 'Exitflow SSTP ';
+export const SSTP_PROPS = '.id,name,comment,connect-to,port,user,authentication,verify-server-certificate,verify-server-address-from-certificate,add-sni,max-mtu,max-mru,keepalive-timeout,disabled,running,add-default-route,use-peer-dns';
+export const SSTP_MANGLE = '/ip/firewall/mangle';
+export const SSTP_ROUTE = '/ip/route';
+export const SSTP_RULE = '/routing/rule';
+export const SSTP_NAT = '/ip/firewall/nat';
+export const SSTP_LIST = '/ip/firewall/address-list';
+export const SSTP_FILTER = '/ip/firewall/filter';
+export const SSTP_V6 = '/ipv6/firewall/filter';
+export const SSTP_TABLE = '/routing/table';
+export const sstpUplinkTypes = new Set(['ether', 'bridge', 'vlan', 'bonding', 'pppoe-out', 'lte']);

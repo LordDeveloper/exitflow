@@ -81,7 +81,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
     def asset_path(self, name):
         updater = getattr(self.server, "desktop_updater", None)
-        return updater.asset(name) if updater else os.path.join(ASSET_ROOT, name)
+        if updater:
+            return updater.asset(name)
+        if name == "index.html":
+            built_html = os.path.join(ASSET_ROOT, "web-dist", "index.html")
+            if os.path.isfile(built_html):
+                return built_html
+        return os.path.join(ASSET_ROOT, name)
 
     def do_GET(self):
         if self.path == "/" or self.path == "/index.html":

@@ -1,0 +1,78 @@
+import { isTrue, isIpv4 } from '../../shared/router/utilities.js';
+
+export function register(runtime) {
+runtime.wireguardDnsSlots = function wireguardDnsSlots(iface) {
+    try {
+        const dns = JSON.parse(String(iface.comment || '').slice(runtime.newWireguardInterfaceTag.length + 1)).dns;
+        if (runtime.isNewWireguardInterface(iface) && Array.isArray(dns) && dns.length && dns.every(isIpv4)) {
+            return runtime.CONSOLE_DNS_SLOTS.map((slot, index) => ({ ...slot, upstream: dns[index] || dns[0] }));
+        }
+    } catch { /* Existing interfaces use the default DNS pair. */ }
+    return runtime.CONSOLE_DNS_SLOTS;
+};
+
+runtime.consoleDnsComment = function consoleDnsComment(name, secondary = false) {
+    return 'Exitflow dns ' + name + (secondary ? ' secondary' : '');
+};
+
+runtime.consoleDnsComments = function consoleDnsComments(name) {
+    return runtime.CONSOLE_DNS_SLOTS.map(slot => runtime.consoleDnsComment(name, slot.secondary));
+};
+
+runtime.consoleDnsRecentlyUsed = function consoleDnsRecentlyUsed(name, now = Date.now()) {
+    const seen = runtime.consoleDnsUse.get(name)?.seenAt || 0;
+    return Boolean(seen) && now - seen < runtime.CONSOLE_DNS_USE_MS;
+};
+
+runtime.noteConsoleDnsUse = function noteConsoleDnsUse(totals, now) {
+    const active = new Set();
+    totals.forEach((bytes, name) => {
+        const previous = runtime.consoleDnsUse.get(name);
+        const seenAt = previous && bytes > previous.bytes ? now : (previous?.seenAt || 0);
+        runtime.consoleDnsUse.set(name, { bytes, seenAt });
+        if (runtime.consoleDnsRecentlyUsed(name, now)) active.add(name);
+    });
+    runtime.publishInterfaces();
+};
+
+runtime.consoleDnsMark = function consoleDnsMark(name) {
+    const full = 'efd-' + name;
+    if (full.length <= 32) return full;
+    let hash = 0;
+    for (const char of name) hash = (Math.imul(hash, 33) + char.charCodeAt(0)) >>> 0;
+    return 'efd-' + hash.toString(16);
+};
+
+runtime.prefixContainsIp = function prefixContainsIp(prefix, ip) {
+    const [base, bitsRaw] = String(prefix || '').trim().split('/');
+    if (!isIpv4(base) || !isIpv4(ip)) return false;
+    const bits = bitsRaw == null || bitsRaw === '' ? 32 : Number(bitsRaw);
+    if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+    if (bits === 0) return true;
+    const toInt = value => value.split('.').reduce((acc, part) => ((acc << 8) + Number(part)) >>> 0, 0);
+    const mask = bits === 32 ? 0xffffffff : (0xffffffff << (32 - bits)) >>> 0;
+    return (toInt(base) & mask) === (toInt(ip) & mask);
+};
+
+runtime.tunnelAllowsUpstream = function tunnelAllowsUpstream(peers, name, upstream) {
+    return peers.some(peer => peer.interface === name && !isTrue(peer.disabled)
+        && String(peer['allowed-address'] || '').split(',')
+            .some(prefix => runtime.prefixContainsIp(prefix, upstream)));
+};
+
+runtime.tunnelDnsWarning = function tunnelDnsWarning(peers, name, slots = runtime.CONSOLE_DNS_SLOTS) {
+    const missing = slots.filter(slot => !runtime.tunnelAllowsUpstream(peers, name, slot.upstream));
+    if (!missing.length) return '';
+    const addresses = missing.map(slot => slot.upstream).join(' و ');
+    return 'Peer فعال ' + addresses + ' را در AllowedIPs ندارد؛ تا باز نشود این DNS جواب نمی‌دهد';
+};
+
+runtime.addRouterRow = async function addRouterRow(path, body) {
+    try {
+        return await runtime.apiFetch(path, 'PUT', body);
+    } catch (error) {
+        if (/already/i.test(error.message)) return null;
+        throw error;
+    }
+};
+}

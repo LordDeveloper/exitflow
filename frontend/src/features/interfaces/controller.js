@@ -1,0 +1,126 @@
+export function createInterfaceController(ctx) {
+  const drafts = new Map();
+  let nextToken = 0;
+  const { state, hooks } = ctx;
+  const check = session => hooks.assertInterfaceSession(session);
+  function capture(generation) {
+    if (!state.monitoring || generation !== state.clientConnectionGeneration) throw new Error('اتصال به روتر تغییر کرد.');
+    return hooks.interfaceToolSession(null);
+  }
+  function target(name) {
+    const row = state.interfaceRows.find(iface => iface.name === name);
+    if (!row) throw new Error('اینترفیس در روتر پیدا نشد.');
+    return { ...row };
+  }
+  function getDraft(token) {
+    const draft = drafts.get(token);
+    if (!draft) throw new Error('فرم بسته شده است. دوباره آن را باز کنید.');
+    check(draft.session);
+    return draft;
+  }
+  function remember(session, row) {
+    check(session);
+    const token = ++nextToken;
+    drafts.set(token, { session, target: row });
+    return token;
+  }
+  async function operation(session, action) {
+    check(session);
+    if (state.interfaceBusy || state.relayBusy || state.interfacePingAllBusy || state.chrDhcpBusy) throw new Error('پس از پایان عملیات جاری دوباره تلاش کنید.');
+    state.interfaceBusy = state.relayBusy = true;
+    hooks.publishInterfaces();
+    try { const result = await action(); check(session); return result; }
+    finally { state.interfaceBusy = state.relayBusy = false; hooks.publishInterfaces(); }
+  }
+  const bridge = {
+    snapshot: hooks.interfacesSnapshot,
+    release: token => drafts.delete(token),
+    async editor(generation, name) {
+      const session = capture(generation);
+      const result = await hooks.readInterfaceDraft(name ? target(name) : null, session);
+      return { ...result, token: remember(session, result.target) };
+    },
+    async save(input) {
+      const draft = getDraft(input.token);
+      await operation(draft.session, () => hooks.saveInterfaceDraft(input, draft.target, draft.session));
+    },
+    async peers(generation, name) {
+      const row = target(name);
+      const session = capture(generation); session.iface = row;
+      const peers = await hooks.readInterfacePeers(row, session);
+      return { token: remember(session, row), name, peers };
+    },
+    async savePeer(token, id, values) {
+      const draft = getDraft(token);
+      return operation(draft.session, async () => {
+        const peers = await hooks.readInterfacePeers(draft.target, draft.session);
+        const peer = id ? peers.find(row => row['.id'] === id) : null;
+        if (id && !peer) throw new Error('peer تغییر کرده است؛ فهرست را دوباره باز کنید.');
+        await hooks.saveInterfacePeer({ ...draft.target, session: draft.session }, peers, peer, values);
+        return { token, name: draft.target.name, peers: await hooks.readInterfacePeers(draft.target, draft.session) };
+      });
+    },
+    async removePeer(token, id) {
+      const draft = getDraft(token);
+      return operation(draft.session, async () => {
+        const peers = await hooks.readInterfacePeers(draft.target, draft.session);
+        const peer = peers.find(row => row['.id'] === id);
+        if (!peer) throw new Error('peer تغییر کرده است؛ فهرست را دوباره باز کنید.');
+        await hooks.removeWireguardPeer({ ...draft.target, session: draft.session }, peer);
+        return { token, name: draft.target.name, peers: await hooks.readInterfacePeers(draft.target, draft.session) };
+      });
+    },
+    async import(generation, files, name, keepalive, progress) {
+      const session = capture(generation);
+      return operation(session, () => hooks.importInterfaceFiles(files, name, keepalive, progress, session));
+    },
+    async tool(generation, name, kind) {
+      const session = capture(generation); session.iface = target(name);
+      const row = await hooks.readToolInterface(session);
+      return { token: remember(session, row), name, kind, mtu: row.mtu || '' };
+    },
+    async toolPing(token, raw, size) {
+      const { session } = getDraft(token);
+      if (raw.includes('/') || (size !== undefined && !hooks.isIpv4(raw))) throw new Error('یک آدرس IP معتبر وارد کنید.');
+      const address = hooks.ipOnly(hooks.parseWireGuardAddress(raw.trim(), false).address);
+      const current = await hooks.readToolInterface(session); check(session);
+      if (hooks.isTrue(current.disabled)) throw new Error('اینترفیس غیرفعال است.');
+      const result = await hooks.pingToolInterface(session, address, size === undefined ? {} : { size: String(size), count: '3', 'do-not-fragment': 'yes' });
+      getDraft(token);
+      const sample = hooks.summarizePing(result);
+      return { received: sample.received, avg: sample.avg || '', milliseconds: hooks.pingMilliseconds(sample.avg) };
+    },
+    async toolMtu(token, mtu) {
+      const { session } = getDraft(token);
+      if (!Number.isInteger(mtu) || mtu < 68 || mtu > 65535) throw new Error('MTU نامعتبر است.');
+      await operation(session, async () => {
+        const current = await hooks.readToolInterface(session); check(session);
+        if (Number(current.mtu) !== mtu) {
+          await hooks.apiFetch('/interface/wireguard/' + hooks.assertId(current['.id']), 'PATCH', { mtu: String(mtu) }, 8000, session);
+          if (Number((await hooks.readToolInterface(session)).mtu) !== mtu) throw new Error('مقدار MTU روی روتر تأیید نشد.');
+        }
+        check(session); await hooks.loadInterfacePanel({}, session);
+        check(session); hooks.showRelayToast('MTU ذخیره شد', session.iface.name + ' · ' + mtu);
+      });
+    },
+    async action(action, generation, name, value) {
+      const session = capture(generation);
+      if (action === 'dns') return hooks.applyInterfaceDns(session);
+      if (action === 'pingAll') return hooks.pingAllInterfaces(session);
+      const row = target(name);
+      if (action === 'modem') return hooks.changeInterfaceModem(name, value, session);
+      const tests = { ping: hooks.testUplinkInternetPing, traffic: hooks.testPeerTraffic, publicIp: hooks.testUplinkPublicIp };
+      if (tests[action]) { await tests[action](name); check(session); return; }
+      await operation(session, async () => {
+        if (action === 'route') await hooks.saveMullvadUpstream(name, session);
+        else if (action === 'power') await hooks.setPeerDisabledState(name, !hooks.isTrue(row.disabled), undefined, session);
+        else if (action === 'restart') await hooks.bounceWireGuardInterface(name, session);
+        else if (action === 'remove') await hooks.removeUplink(row, session);
+        else throw new Error('Unknown interface action.');
+        check(session); await hooks.loadInterfacePanel({}, session);
+        check(session); void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
+      });
+    },
+  };
+  return { bridge, invalidate: () => drafts.clear() };
+}

@@ -1,0 +1,134 @@
+import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
+import { preferredPath } from '../sstp/SstpEditor';
+import type { PathChoice } from '../sstp/types';
+import type { TunnelAddress, TunnelController } from './tunnel-types';
+
+export function TunnelCreateDialog() {
+  const [controller, setController] = useState<TunnelController | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = (event: WindowEventMap['exitflow:tunnel-open']) => { setController(event.detail); setOpen(true); };
+    window.addEventListener('exitflow:tunnel-open', show);
+    return () => window.removeEventListener('exitflow:tunnel-open', show);
+  }, []);
+  // Keep a pending request mounted so reopening preserves its retry fields.
+  return controller && <TunnelForm key={controller.protocol + ':' + controller.targetName} controller={controller} open={open} close={(discard) => { setOpen(false); if (discard) setController(null); }} />;
+}
+
+function TunnelForm({ controller, open, close }: { controller: TunnelController; open: boolean; close: (discard: boolean) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  const active = useRef(true);
+  const running = useRef(false);
+  const inventoryRequest = useRef(0);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
+  const [status, setStatus] = useState(controller.servers.length ? '' : 'ابتدا سرور ExitFlow را در بخش سرورها ثبت کنید.');
+  const [hint, setHint] = useState('هر آدرس سرور برای هر پروتکل یک خروجی دارد.');
+  const [server, setServer] = useState(controller.selected);
+  const [address, setAddress] = useState('');
+  const [addresses, setAddresses] = useState<TunnelAddress[]>([]);
+  const [paths, setPaths] = useState<{ uplinks: string[]; choices: PathChoice[] }>({ uplinks: [], choices: [] });
+  const [uplink, setUplink] = useState('');
+  const [gateway, setGateway] = useState('');
+  const [advanced, setAdvanced] = useState(false);
+  const [state, setState] = useState(controller.getState);
+  const sstp = controller.protocol === 'sstp';
+  const target = Boolean(controller.targetName);
+  const needsEndpoint = addresses[Number(address)]?.needsEndpoint && address !== '';
+
+  useEffect(() => {
+    if (open) { if (!dialog.current?.open) dialog.current?.showModal(); }
+    else dialog.current?.close();
+  }, [open]);
+  useEffect(() => {
+    active.current = true;
+    let current = true;
+    void controller.paths().then(async (data) => {
+      if (!current || !controller.isCurrent()) return;
+      setPaths(data);
+      const path = preferredPath(data.choices);
+      setUplink(path?.uplink || ''); setGateway(path?.gateway || '');
+      setReady(true);
+      if (controller.selected) await loadAddresses(controller.selected);
+      else setLoading(false);
+    }).catch((error: unknown) => { if (current) { setLoading(false); setStatus(error instanceof Error ? error.message : 'دریافت مسیرها ناموفق بود'); } });
+    return () => { current = false; active.current = false; inventoryRequest.current++; };
+  }, [controller]);
+
+  async function loadAddresses(id: string) {
+    const token = ++inventoryRequest.current;
+    setLoading(true); setAddresses([]); setAddress(''); setStatus('');
+    const endpoint = form.current?.elements.namedItem('endpoint') as HTMLInputElement | null;
+    if (endpoint) endpoint.value = '';
+    try {
+      const inventory = await controller.addresses(id);
+      if (!active.current || token !== inventoryRequest.current || !controller.isCurrent()) return;
+      setAddresses(inventory.addresses); setHint(inventory.hint);
+      if (inventory.addresses.length === 1) setAddress('0');
+    } catch (error) {
+      if (active.current && token === inventoryRequest.current) setStatus(error instanceof Error ? error.message : 'دریافت آدرس‌ها ناموفق بود');
+    } finally { if (active.current && token === inventoryRequest.current) setLoading(false); }
+  }
+  function dismiss() {
+    if (running.current) return;
+    inventoryRequest.current++;
+    controller.close();
+    close(!controller.getState().locked);
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (running.current || loading || !ready) return;
+    running.current = true; setBusy(true);
+    const values = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
+    const password = form.current?.elements.namedItem('password') as HTMLInputElement | null;
+    try {
+      const success = await controller.create(values, (message) => { if (active.current && controller.isCurrent()) setStatus(message); });
+      if (success && active.current) close(true);
+    } catch (error) {
+      if (active.current) setStatus(error instanceof Error ? error.message : 'ساخت اتصال ناموفق بود');
+    } finally {
+      delete values.password;
+      if (password) password.value = '';
+      running.current = false;
+      if (active.current) { setBusy(false); setState(controller.getState()); }
+    }
+  }
+  const locked = state.locked;
+  const input = (name: string, label: string, props: InputHTMLAttributes<HTMLInputElement> = {}) => <label>{label}<input name={name} dir="ltr" disabled={busy || locked} {...props} /></label>;
+  return <dialog ref={dialog} id="tunnelCreateDialog" className="interface-tool-dialog" aria-labelledby="tunnelCreateTitle" aria-describedby="tunnelCreateHint" onCancel={(event) => { event.preventDefault(); dismiss(); }}>
+    <form ref={form} id="tunnelCreateForm" onSubmit={(event) => void submit(event)} onInvalid={() => setAdvanced(true)}>
+      <header><h2 id="tunnelCreateTitle">{target ? 'افزودن peer به ' + controller.targetName : 'ایجاد اینترفیس جدید ' + (sstp ? 'SSTP' : 'WireGuard')}</h2><p id="tunnelCreateHint" className="tunnel-help">{target ? 'سرور و آی‌پی خروجی این peer را انتخاب کنید. کلید و تنظیمات اینترفیس فعلی حفظ می‌شوند.' : 'سرور ExitFlow را انتخاب کنید. اینترفیس روی سرور ساخته می‌شود و روتر به آن متصل می‌شود.'}</p></header>
+      <div className="interface-edit-body"><div className="tunnel-fields">
+        <label className="tunnel-wide">سرور ExitFlow <select name="server" required disabled={busy || locked} value={server} onChange={(event) => { const id = event.currentTarget.value; setServer(id); void loadAddresses(id); }}><option value="">انتخاب سرور ثبت‌شده</option>{controller.servers.map((row) => <option key={row.id} value={row.id}>{row.label + ' · ' + row.host}</option>)}</select><small>سرورها را از بخش «سرورهای ExitFlow» و با لینک اتصال ثبت کنید.</small></label>
+        <label className="tunnel-wide">آدرس خروجی سرور <select name="address" required disabled={busy || locked || loading || !addresses.length} value={address} onChange={(event) => {
+          setAddress(event.currentTarget.value);
+          const endpoint = form.current?.elements.namedItem('endpoint') as HTMLInputElement | null;
+          if (endpoint) endpoint.value = '';
+        }}><option value="">{loading ? 'در حال دریافت آدرس‌های سرور…' : 'انتخاب آدرس خروجی'}</option>{addresses.map((row, index) => <option key={row.address + ':' + row.interface} value={String(index)}>{row.address + ' · ' + row.interface}</option>)}</select><small>{hint}</small></label>
+        <label className="tunnel-wide" hidden={!needsEndpoint}>IPv4 عمومی سرور <input name="endpoint" dir="ltr" placeholder="203.0.113.10" required={Boolean(needsEndpoint)} disabled={busy || locked} /><small>برای سرور پشت NAT، آدرس عمومی متناظر با خروجی انتخاب‌شده را وارد کنید.</small></label>
+        {!target && input('name', 'نام اینترفیس (اختیاری)', { pattern: '[A-Za-z0-9._\\-]{1,30}', maxLength: 30, placeholder: 'خودکار', autoComplete: 'off' })}
+        {target && input('allowed_address', 'مقصدهای این peer (Allowed IPs)', { defaultValue: '0.0.0.0/0', required: true })}
+      </div>
+      {sstp && <div className="tunnel-router-path"><div className="tunnel-fields">
+        <label>مسیر اینترنت مستقیم <select name="uplink" required disabled={busy} value={uplink} onChange={(event) => { const value = event.currentTarget.value; setUplink(value); setGateway(preferredPath(paths.choices, value)?.gateway || ''); }}><option value="">انتخاب مسیر اینترنت</option>{paths.uplinks.map((name) => <option key={name}>{name}</option>)}</select></label>
+        <label>دروازهٔ اینترنت <input name="gateway" dir="ltr" placeholder="192.168.1.1" required disabled={busy} value={gateway} onChange={(event) => setGateway(event.currentTarget.value)} /></label>
+      </div><small>مسیر اتصال روتر به سرور؛ از مسیر فعال اینترنت تشخیص داده می‌شود و قابل تغییر است.</small></div>}
+      <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}><summary>تنظیمات اختیاری اتصال</summary><div className="tunnel-fields">
+        {input('port', 'پورت سرور', { type: 'number', min: 1, max: 65535, placeholder: 'انتخاب خودکار پورت آزاد' })}
+        {!target && input('mtu', 'MTU', { type: 'number', min: 1280, max: 1500, placeholder: 'مقدار مناسب پروتکل' })}
+        {!target && <label>DNS <input name="dns" dir="ltr" placeholder="1.1.1.1" disabled={busy || locked} /><small>{sstp ? 'یک IPv4 عمومی DNS.' : 'یک یا دو IPv4 برای DNS این خروجی، جداشده با ویرگول.'}</small></label>}
+        <label>Address روتر در تونل <input name="client_address" dir="ltr" placeholder="10.245.0.2/30" disabled={busy || locked} /><small>خالی: انتخاب خودکار شبکهٔ خصوصی بدون تداخل؛ مقدار دستی یک آدرس میزبان با /30 یا /32 است.</small></label>
+        {!sstp && !target && input('listen_port', 'Listen Port روتر', { type: 'number', min: 1, max: 65535, placeholder: 'انتخاب خودکار', disabled: busy })}
+        {sstp && input('username', 'نام کاربری (اختیاری)', { maxLength: 128, autoComplete: 'off', placeholder: 'ساخت خودکار' })}
+        {sstp && input('password', 'رمز عبور (اختیاری)', { type: 'password', maxLength: 256, autoComplete: 'new-password', placeholder: 'ساخت خودکار' })}
+      </div></details></div>
+      <footer className="interface-edit-footer"><p id="tunnelCreateStatus" role="status" aria-live="polite">{status}</p><div className="interface-edit-actions">
+        <button type="submit" className="success" disabled={busy || loading || !ready || (!locked && !address)}>{state.nodeId ? 'تلاش مجدد اتصال روتر' : locked ? 'تلاش مجدد ساخت و اتصال' : target ? 'افزودن peer' : 'ساخت روی سرور و اتصال روتر'}</button>
+        <button type="button" disabled={busy} onClick={dismiss}>بستن</button>
+        {locked && <button type="button" disabled={busy} onClick={() => { controller.abandon(); close(true); }}>صرف‌نظر از اتصال روتر</button>}
+      </div></footer>
+    </form>
+  </dialog>;
+}

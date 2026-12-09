@@ -1,0 +1,99 @@
+import { isTrue, markOf, assertId } from '../../shared/router/utilities.js';
+
+export function register(runtime) {
+runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
+    updateDefault = true, repairModem = null, modems = runtime.ifaceModems, policy = runtime.ifaceModemPolicy
+} = {}, session = runtime.interfaceToolSession(null)) {
+    const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
+    const fallback = runtime.modemByKey(modems, policy.fallback);
+    if (!repairModem && updateDefault && fallback) await runtime.ensureRouterDefaultViaModem(fallback, {}, session);
+    const uplinks = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name));
+    const names = new Set(uplinks.map(iface => iface.name));
+    for (const row of repairModem ? [] : (policy.mine || [])) {
+        const comment = String(row.comment || '');
+        if (!comment.startsWith(runtime.IFACE_MODEM_PREFIX) || !row['.id']) continue;
+        const ifaceName = comment.slice(runtime.IFACE_MODEM_PREFIX.length).trim().split(' ')[0];
+        if (names.has(ifaceName)) continue;
+        await deleteById('/ip/firewall/address-list', row['.id']);
+        policy.byIface.delete(ifaceName);
+    }
+    const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,protocol,src-port,new-routing-mark,routing-mark,passthrough,comment,disabled');
+    const ours = mangles.filter(rule => String(rule.comment || '').startsWith(runtime.IFACE_MODEM_RULE));
+    const wanted = new Map();
+    let portsChanged = false;
+    for (const iface of uplinks) {
+        const { modem } = runtime.resolvedIfaceModem(iface.name, modems, policy);
+        if (!modem || !iface['.id'] || (repairModem && runtime.modemKey(modem) !== runtime.modemKey(repairModem))) continue;
+        let port = Number(iface['listen-port']);
+        const conflict = !port || interfaces.some(other => other !== iface && Number(other['listen-port']) === port);
+        if (conflict) {
+            if (repairModem) throw new Error('پورت WireGuard تکراری یا نامعتبر است؛ مسیر اینترفیس قابل بازسازی نیست.');
+            port = Number(runtime.availableWireGuardPort(interfaces));
+            await apiFetch(runtime.wireguardPath + '/' + assertId(iface['.id']), 'PATCH', { 'listen-port': String(port) });
+            iface['listen-port'] = String(port);
+            portsChanged = true;
+        }
+        wanted.set(iface.name, { modem, port, table: runtime.modemTableName(modem.gateway) });
+    }
+    if (!wanted.size && !ours.length) return portsChanged;
+    const cache = {};
+    const prepared = new Set();
+    for (const item of wanted.values()) {
+        if (repairModem || prepared.has(item.table)) continue;
+        prepared.add(item.table);
+        await runtime.ensureModemEgress(item.modem, cache, session);
+    }
+    for (const [name, item] of wanted) {
+        const comment = runtime.IFACE_MODEM_RULE + name;
+        const matches = ours.filter(rule => rule.comment === comment);
+        const body = {
+            chain: 'output',
+            action: 'mark-routing',
+            protocol: 'udp',
+            'src-port': String(item.port),
+            'new-routing-mark': item.table,
+            passthrough: 'no',
+            comment,
+            disabled: 'no'
+        };
+        const current = matches.find(rule => rule.chain === 'output' && rule.action === 'mark-routing'
+            && runtime.isUdpProtocol(rule.protocol) && String(rule['src-port']) === String(item.port)
+            && markOf(rule) === item.table && !isTrue(rule.passthrough) && !isTrue(rule.disabled));
+        const keeper = current || matches.find(rule => rule['.id']);
+        for (const extra of matches) {
+            if (extra !== keeper && extra['.id']) await deleteById('/ip/firewall/mangle', extra['.id']);
+        }
+        if (current) continue;
+        if (keeper?.['.id']) await apiFetch('/ip/firewall/mangle/' + assertId(keeper['.id']), 'PATCH', body);
+        else await apiFetch('/ip/firewall/mangle', 'PUT', body);
+        portsChanged = true;
+    }
+    for (const rule of repairModem ? [] : ours) {
+        const name = String(rule.comment || '').slice(runtime.IFACE_MODEM_RULE.length);
+        if (!wanted.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
+    }
+    const outputRules = async () => (await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,comment,disabled'))
+        .filter(rule => rule.chain === 'output' && !isTrue(rule.disabled));
+    const managed = rule => String(rule.comment || '').startsWith(runtime.IFACE_MODEM_RULE);
+    const firstForeign = rules => rules.findIndex(rule => !managed(rule) && rule.action === "mark-routing");
+    const placed = await outputRules();
+    const anchor = firstForeign(placed);
+    if (anchor !== -1) {
+        const affected = rule => managed(rule) && (!repairModem || wanted.has(rule.comment.slice(runtime.IFACE_MODEM_RULE.length)));
+        const later = placed.slice(anchor + 1).filter(affected);
+        for (const rule of later) {
+            await apiFetch('/ip/firewall/mangle/move', 'POST', {
+                numbers: assertId(rule['.id']), destination: assertId(placed[anchor]['.id'])
+            });
+        }
+        if (later.length) {
+            const updated = await outputRules();
+            const start = firstForeign(updated);
+            if (start !== -1 && updated.slice(start).some(affected)) {
+                throw new Error('اولویت قوانین مودم خروجی روی روتر تأیید نشد.');
+            }
+        }
+    }
+    return portsChanged;
+};
+}

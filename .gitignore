@@ -21,3 +21,5 @@ release.py
 /packaging/windows/obj/
 /.kilo/
 /RULES.md
+/node_modules/
+/web-dist/

@@ -153,6 +153,9 @@ class DesktopUpdate:
             if self.installer not in names:
                 return {"mode": "unavailable", "version": tag}
             fallback = {"mode": "installer", "version": tag}
+            if "index.html" not in names:
+                self.installer_release = tag
+                return fallback
             self.installer_release = tag
             if not self.packaged or MANIFEST not in names:
                 return fallback
@@ -183,8 +186,11 @@ class DesktopUpdate:
                     if self.active and self.active[1]["files"].get(name) == meta:
                         data = self.asset(name).read_bytes()
                     if data is None or digest(data) != meta["sha256"]:
-                        raw = f"https://raw.githubusercontent.com/{REPOSITORY}/{manifest['commit']}/{quote(name)}"
-                        data = read_url(raw, meta["size"])
+                        if name == "index.html":
+                            source = f"{RELEASES}/v{manifest['version']}/{quote(name)}"
+                        else:
+                            source = f"https://raw.githubusercontent.com/{REPOSITORY}/{manifest['commit']}/{quote(name)}"
+                        data = read_url(source, meta["size"])
                     if len(data) != meta["size"] or digest(data) != meta["sha256"]:
                         raise ValueError("هش فایل دانلودشده با نسخهٔ منتشرشده مطابقت ندارد.")
                     path = folder / name

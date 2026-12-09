@@ -1,0 +1,45 @@
+export type RouterRow = Record<string, string>;
+export interface InterfaceCard {
+  id: string; name: string; isNew: boolean; disabled: boolean; offline: boolean;
+  selected: boolean; state: string; mtu: string; port: string;
+  ping: string; pingTitle: string; pingRunning: boolean; publicIp: string;
+  handshake: string; endpoint: string; rxSpeed: string; txSpeed: string;
+  rx: string; tx: string; test: string; trafficRunning: boolean;
+  modem: string; modemNote: string; dns: { ips?: string[]; ip?: string; state?: string; detail?: string }; dnsLive: boolean;
+}
+export interface InterfacesSnapshot {
+  session: number; connected: boolean; busy: boolean; pingAllBusy: boolean; status: string;
+  cards: InterfaceCard[]; modems: { value: string; label: string }[];
+}
+export interface InterfaceDraft {
+  token: number; target: RouterRow | null; name: string; mtu: string; port: string;
+  disabled: boolean; addresses: string; peers: RouterRow[];
+}
+export interface PeerDraft { token: number; name: string; peers: RouterRow[] }
+export interface ToolDraft { token: number; name: string; mtu: string; kind: 'continuous' | 'mtu' | 'game' }
+export interface ManualPeer { id?: string; values: Record<string, string | boolean> }
+export interface InterfaceSave {
+  token: number; name: string; mode: 'manual' | 'file'; file?: File;
+  values: Record<string, string | boolean>; peers: ManualPeer[];
+}
+export interface InterfacesBridge {
+  snapshot(): InterfacesSnapshot;
+  action(action: 'route' | 'power' | 'restart' | 'ping' | 'traffic' | 'publicIp' | 'continuous' | 'mtu' | 'game' | 'remove' | 'dns' | 'modem' | 'pingAll', session: number, name?: string, value?: string): Promise<void>;
+  editor(session: number, name?: string): Promise<InterfaceDraft>;
+  save(input: InterfaceSave): Promise<void>;
+  peers(session: number, name: string): Promise<PeerDraft>;
+  savePeer(token: number, id: string | undefined, values: Record<string, string | boolean>): Promise<PeerDraft>;
+  removePeer(token: number, id: string): Promise<PeerDraft>;
+  import(session: number, files: File[], name: string, keepalive: string, progress: (text: string) => void): Promise<File[]>;
+  release(token: number): void;
+  tool(session: number, name: string, kind: ToolDraft['kind']): Promise<ToolDraft>;
+  toolPing(token: number, address: string, size?: number): Promise<{ received: number; avg: string; milliseconds: number | null }>;
+  toolMtu(token: number, mtu: number): Promise<void>;
+}
+declare global {
+  interface Window { exitflowInterfaces: InterfacesBridge }
+  interface WindowEventMap {
+    'exitflow:interfaces': CustomEvent<InterfacesSnapshot>;
+    'exitflow:interfaces-group': CustomEvent<{ group: 'new' | 'legacy'; focus: boolean }>;
+  }
+}

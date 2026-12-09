@@ -1,0 +1,160 @@
+import { isIpv4 } from '../../shared/router/utilities.js';
+
+export function register(runtime) {
+runtime.ifacePolicyAddress = function ifacePolicyAddress(name) {
+    if (!name) return '192.0.2.1';
+    let hash = 0;
+    for (const char of name) hash = (Math.imul(hash, 33) + char.charCodeAt(0)) >>> 0;
+    return '192.0.2.' + (2 + (hash % 253));
+};
+
+runtime.modemKey = function modemKey(modem) {
+    return modem.gateway + '%' + modem.iface;
+};
+
+runtime.parseModemKey = function parseModemKey(value) {
+    const match = String(value || '').match(/^(\d{1,3}(?:\.\d{1,3}){3})%([A-Za-z0-9_.:-]+)$/);
+    if (!match || !isIpv4(match[1])) return null;
+    return { gateway: match[1].split('.').map(Number).join('.'), iface: match[2] };
+};
+
+runtime.modemByKey = function modemByKey(modems, key) {
+    const parsed = runtime.parseModemKey(key);
+    if (!parsed) return null;
+    return modems.find(modem => modem.gateway === parsed.gateway && modem.iface === parsed.iface) || null;
+};
+
+runtime.selectedModemKey = function selectedModemKey(key) {
+    return key.startsWith(runtime.SMART_MODEM_PREFIX) ? key.slice(runtime.SMART_MODEM_PREFIX.length) : key;
+};
+
+runtime.chooseSmartIfaceModem = async function chooseSmartIfaceModem(router, excluded, session = runtime.interfaceToolSession(null)) {
+    let best;
+    for (const modem of [...runtime.ifaceModems]) {
+        if (excluded.has(runtime.modemKey(modem))) continue;
+        runtime.assertInterfaceSession(session);
+        if (!runtime.monitoring || runtime.getBaseUrl() !== router) return null;
+        const result = await runtime.pingModemInternet(modem, true, session);
+        runtime.assertInterfaceSession(session);
+        if (!result?.received) continue;
+        const latency = runtime.pingMilliseconds(result.avg) ?? Infinity;
+        if (!best || result.received > best.received || (result.received === best.received && latency < best.latency)) {
+            best = { modem, received: result.received, latency };
+        }
+    }
+    return best?.modem || null;
+};
+
+runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, previous, router, changeRoute = true, session = runtime.interfaceToolSession(null)) {
+    runtime.assertInterfaceSession(session);
+    const [interfaces] = await runtime.readUplinks(session);
+    if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
+    const iface = interfaces.find(item => item.name === name);
+    if (!iface) throw new Error('اینترفیس در روتر پیدا نشد.');
+    const port = iface['listen-port'];
+    const portBefore = interfaces.some(item => item !== iface && item['listen-port'] === port) ? '' : port || '';
+    const policy = await runtime.readIfaceModemPolicy(session);
+    runtime.assertInterfaceSession(session);
+    if ((policy.byIface.get(name) || '') !== previous) throw new Error('انتخاب مودم قبلاً تغییر کرده است.');
+    if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
+    const oldModem = runtime.resolvedIfaceModem(name).modem;
+    await runtime.writeIfaceModemEntry('iface', name, key, session);
+    try {
+        const nextPolicy = await runtime.readIfaceModemPolicy(session);
+        runtime.assertInterfaceSession(session);
+        runtime.ifaceModemPolicy = nextPolicy;
+        if (changeRoute) await runtime.reconcileIfaceModems(interfaces, { updateDefault: false }, session);
+    } catch (error) {
+        runtime.assertInterfaceSession(session);
+        if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw error;
+        try {
+            await runtime.writeIfaceModemEntry('iface', name, previous, session);
+            const restoredPolicy = await runtime.readIfaceModemPolicy(session);
+            runtime.assertInterfaceSession(session);
+            runtime.ifaceModemPolicy = restoredPolicy;
+            if (changeRoute) await runtime.reconcileIfaceModems(interfaces, { updateDefault: false }, session);
+        } catch (rollback) {
+            throw new Error(error.message + ' · بازگردانی مسیر قبلی ناموفق بود: ' + rollback.message);
+        }
+        throw error;
+    }
+    const newModem = runtime.resolvedIfaceModem(name).modem;
+    if (changeRoute && (oldModem ? runtime.modemKey(oldModem) : '') !== (newModem ? runtime.modemKey(newModem) : '')) {
+        try {
+            await runtime.restartAfterModemChange(iface, session, portBefore);
+        } catch (error) {
+            throw new Error('مسیر مودم ذخیره شد، اما ری‌استارت اینترفیس کامل نشد. ' + error.message);
+        }
+    }
+};
+
+runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = Date.now(), session = runtime.interfaceToolSession(null)) {
+    if (!runtime.monitoring || !runtime.isLive || runtime.smartModemMonitorBusy || runtime.interfaceBusy || runtime.relayBusy || runtime.chrDhcpBusy || runtime.interfacePingAllBusy) return;
+    const candidate = runtime.wgCatalog.find(model => !model.disabled && !/^mv-wg-/i.test(model.name)
+        && runtime.ifaceModemPolicy.byIface.get(model.name)?.startsWith(runtime.SMART_MODEM_PREFIX)
+        && now >= (runtime.smartModemChecks.get(model.name)?.next || 0));
+    if (!candidate) return;
+    runtime.assertInterfaceSession(session);
+    const name = candidate.name;
+    const router = runtime.getBaseUrl();
+    const previous = runtime.ifaceModemPolicy.byIface.get(name);
+    const state = runtime.smartModemChecks.get(name) || { failures: 0, tried: new Set() };
+    state.next = now + 60000;
+    runtime.smartModemChecks.set(name, state);
+    const current = () => runtime.interfaceToolConnected(session) && runtime.monitoring && runtime.isLive && runtime.getBaseUrl() === router
+        && runtime.smartModemChecks.get(name) === state && runtime.ifaceModemPolicy.byIface.get(name) === previous;
+    runtime.smartModemMonitorBusy = true;
+    try {
+        const result = await runtime.testUplinkPublicIp(name, true);
+        if (!current()) return;
+        if (result !== false) {
+            state.failures = 0;
+            if (result === true) state.tried.clear();
+            return;
+        }
+        state.failures += 1;
+        if (state.failures < 2) {
+            state.next = Date.now() + 15000;
+            return;
+        }
+        const { modem } = runtime.resolvedIfaceModem(name);
+        if (modem) state.tried.add(runtime.modemKey(modem));
+        if (!runtime.ifaceModems.some(item => !state.tried.has(runtime.modemKey(item)))) return;
+        const alternative = await runtime.chooseSmartIfaceModem(router, state.tried, session);
+        if (!alternative || !current() || runtime.interfaceBusy || runtime.relayBusy || runtime.chrDhcpBusy || runtime.interfacePingAllBusy) return;
+        await runtime.runInterfaceAction(async () => {
+            await runtime.saveIfaceModemChoice(name, runtime.SMART_MODEM_PREFIX + runtime.modemKey(alternative), previous, router, true, session);
+            state.failures = 0;
+            state.next = Date.now() + 60000;
+            await runtime.loadInterfacePanel({}, session);
+            runtime.showRelayToast('مودم خروجی · ' + name, 'پس از قطع اینترنت، مسیر به ' + runtime.modemDisplayName(alternative) + ' تغییر کرد.');
+        });
+    } finally {
+        runtime.smartModemMonitorBusy = false;
+    }
+};
+
+runtime.resolvedIfaceModem = function resolvedIfaceModem(name, modems = runtime.ifaceModems, policy = runtime.ifaceModemPolicy) {
+    const chosen = policy.byIface.get(name) || '';
+    const explicit = runtime.modemByKey(modems, runtime.selectedModemKey(chosen));
+    const fallback = runtime.modemByKey(modems, policy.fallback);
+    if (chosen && chosen !== runtime.SMART_MODEM_PREFIX + runtime.SMART_MODEM_DEFAULT && !explicit) return { modem: fallback, missing: true };
+    return { modem: explicit || fallback, missing: false };
+};
+
+runtime.ifaceModemNote = function ifaceModemNote(name) {
+    const chosen = runtime.ifaceModemPolicy.byIface.get(name) || '';
+    const { modem, missing } = runtime.resolvedIfaceModem(name);
+    if (missing) {
+        return modem
+            ? 'مودم ذخیره‌شده در دسترس نیست؛ ترافیک از مودم پیش‌فرض ' + modem.gateway + ' می‌رود'
+            : 'مودم ذخیره‌شده در دسترس نیست و مودم پیش‌فرض هم انتخاب نشده';
+    }
+    if (!modem && chosen.startsWith(runtime.SMART_MODEM_PREFIX)) return 'انتخاب هوشمند: مسیر اصلی روتر تا زمان قطع اینترنت';
+    if (!modem) return 'مودم پیش‌فرض انتخاب نشده؛ ترافیک از مسیر اصلی روتر می‌رود';
+    if (chosen.startsWith(runtime.SMART_MODEM_PREFIX)) return 'انتخاب هوشمند: ' + runtime.modemDisplayName(modem);
+    return chosen
+        ? 'ترافیک این اینترفیس از مودم ' + modem.gateway + ' خارج می‌شود'
+        : 'از مودم پیش‌فرض ' + modem.gateway + ' خارج می‌شود';
+};
+}

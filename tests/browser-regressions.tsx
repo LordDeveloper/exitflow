@@ -1,0 +1,91 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { InterfacesPanel } from '../frontend/src/features/interfaces/InterfacesPanel';
+import { SstpEditor } from '../frontend/src/features/sstp/SstpEditor';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const container = document.getElementById('test-root')!;
+const root = createRoot(container);
+function check(value: unknown, message: string): asserts value {
+  if (!value) throw new Error(message);
+}
+const input = (name: string) => document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+const results: string[] = [];
+
+async function interfaces() {
+  const opened: string[] = [];
+  const cards = [
+    { id: '*A', name: 'new-wg', isNew: true },
+    { id: '*B', name: 'legacy-wg', isNew: false },
+    { id: '*C', name: 'mv-wg-de-test', isNew: true },
+    { id: '*D', name: 'disabled-wg', isNew: true, disabled: true },
+  ].map(card => ({ ...card, dns: {}, modem: '', state: 'ready' }));
+  const snapshot = { session: 1, connected: true, cards, modems: [], busy: false };
+  Object.assign(window, { exitflowInterfaces: {
+    snapshot: async () => snapshot,
+    peers: async (_session: number, name: string) => { opened.push(name); return { token: name, name, peers: [] }; },
+    release() {},
+  } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(['wireguard-interfaces'], snapshot);
+  await act(async () => root.render(<QueryClientProvider client={client}><InterfacesPanel /></QueryClientProvider>));
+  check(document.querySelectorAll('article.client-card').length === cards.length, 'Every interface must render');
+  for (const card of cards) {
+    const article = [...document.querySelectorAll('article.client-card')].find(node => node.querySelector('strong')?.textContent === card.name)!;
+    const peers = [...article.querySelectorAll('button')].find(button => button.textContent === 'peerها');
+    check(Boolean(peers) === card.isNew, `Peer management classification: ${card.name}`);
+    if (peers) {
+      await act(async () => peers.click());
+      check(opened.at(-1) === card.name, 'Peer manager must receive the selected interface');
+      check(document.getElementById('wireguardPeerManager')?.hasAttribute('open'), 'Peer manager must open');
+      const dialog = document.getElementById('wireguardPeerManager')!;
+      const add = [...dialog.querySelectorAll('button')].find(button => button.type === 'button' && button.classList.contains('success'))!;
+      await act(async () => add.click());
+      for (const name of ['allowed-address', 'public-key', 'persistent-keepalive', 'endpoint-address']) {
+        check(input(name), `Peer editor field ${name}`);
+      }
+      await act(async () => [...dialog.querySelectorAll('button')].at(-1)!.click());
+    }
+  }
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  await act(async () => { tabs[0].focus(); tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+  check(tabs[1].getAttribute('aria-selected') === 'true' && tabs[0].tabIndex === -1, 'Keyboard navigation selects one tab');
+  check(document.activeElement === tabs[1], 'Keyboard navigation moves focus');
+  check(document.getElementById('wireguard-new-panel')!.hidden && !document.getElementById('wireguard-legacy-panel')!.hidden, 'Only selected panel is visible');
+  await act(async () => window.dispatchEvent(new CustomEvent('exitflow:interfaces-group', { detail: { group: 'new', focus: true } })));
+  check(document.activeElement === tabs[0] && tabs[0].getAttribute('aria-selected') === 'true', 'Service group selection restores focus');
+  await act(async () => root.render(null));
+  client.clear();
+  results.push('Interface cards, peer management fields and keyboard navigation');
+}
+
+async function sstp() {
+  for (const editing of [false, true]) {
+    const data = { id: editing ? 'ef-sstp-123456abcdef' : '', version: '7.25.2', sni: true,
+      uplinks: ['ether1'], cas: [], choices: [{ uplink: 'ether1', gateway: '192.168.1.1', distance: 1 }],
+      values: { name: editing ? 'sstp-a' : 'sstp-3', gateway: editing ? '192.168.1.254' : '192.168.1.1',
+        uplink: 'ether1', mtu: editing ? '1400' : '1460', dns: editing ? '9.9.9.9' : '1.1.1.1', fallback: editing } };
+    await act(async () => root.render(<SstpEditor key={String(editing)} data={data} busy={false} status="" close={() => {}} save={async () => {}} />));
+    check(document.getElementById('sstpEditor')!.hasAttribute('open'), 'SSTP editor opens');
+    check(input('name').value === data.values.name && input('name').readOnly === editing, 'SSTP name and edit protection');
+    check(input('password').required === !editing, 'SSTP password is required only for creation');
+    check(input('gateway').value === data.values.gateway, 'Saved gateway is preserved');
+    check(input('mtu').value === data.values.mtu && input('dns').value === data.values.dns, 'Saved MTU and DNS are preserved');
+    check(input('fallback').checked === editing, 'Fallback is preserved');
+    check(!document.querySelector('details')!.open, 'Advanced settings start closed');
+    const select = document.querySelector<HTMLSelectElement>('[name="uplink"]')!;
+    await act(async () => { select.value = 'ether1'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    check(input('gateway').value === '192.168.1.1', 'Changing uplink recalculates gateway');
+  }
+  await act(async () => root.render(null));
+  results.push('SSTP editor defaults, saved values, password requirements and path selection');
+}
+
+try {
+  await interfaces();
+  await sstp();
+  Object.assign(window, { regressionResult: { passed: results } });
+} catch (error) {
+  Object.assign(window, { regressionResult: { error: error instanceof Error ? error.stack : String(error) } });
+}

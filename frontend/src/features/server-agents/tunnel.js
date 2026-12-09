@@ -1,0 +1,187 @@
+export function createTunnelProvisioning(context) {
+    const { live } = context;
+    const sstpSession = (...args) => context.sstpSession(...args);
+    const sstpSessionCurrent = (...args) => context.sstpSessionCurrent(...args);
+    const sstpList = (...args) => context.sstpList(...args);
+    const sstpPublicIp = (...args) => context.sstpPublicIp(...args);
+    const parseSstpForm = (...args) => context.parseSstpForm(...args);
+    const sstpCapabilities = (...args) => context.sstpCapabilities(...args);
+    const sstpPathChoices = (...args) => context.sstpPathChoices(...args);
+    const refreshSstp = (...args) => context.refreshSstp(...args);
+    const connectProvisionedTunnel = (...args) => context.connectProvisionedTunnel(...args);
+    const peerDestinationRanges = (...args) => context.peerDestinationRanges(...args);
+    const readPeerTarget = (...args) => context.readPeerTarget(...args);
+    const isIpv4 = (...args) => context.isIpv4(...args);
+    const showTab = (...args) => context.showTab(...args);
+    const isNewWireguardInterface = (...args) => context.isNewWireguardInterface(...args);
+    const validateInterfaceName = (...args) => context.validateInterfaceName(...args);
+    const showWireguardGroup = (...args) => context.showWireguardGroup(...args);
+    const loadInterfacePanel = (...args) => context.loadInterfacePanel(...args);
+    const showRelayToast = (...args) => context.showRelayToast(...args);
+    const agentCall = (...args) => context.agentCall(...args);
+    const readAgentServers = (...args) => context.readAgentServers(...args);
+    const agentPeerSlots = (...args) => context.agentPeerSlots(...args);
+
+    async function loadTunnelAddresses(draft, serverId) {
+        const request = ++live.tunnelInventoryRequest;
+        if (!sstpSessionCurrent(draft.session) || live.tunnelDraft !== draft || draft.createRequest) throw new Error('اتصال به روتر تغییر کرده است.');
+        const connection = live.agentServers.find(server => String(server.id) === serverId);
+        if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
+            const inventory = await agentCall({ action: 'list' }, connection);
+            if (request !== live.tunnelInventoryRequest || live.tunnelDraft !== draft || !sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            if (!inventory.create_options?.includes('request_id')) {
+                throw new Error('نسخهٔ ExitFlow سرور از فرم جدید پشتیبانی نمی‌کند؛ ابتدا از منوی Update روی سرور، آن را به‌روزرسانی کنید.');
+            }
+            draft.connection = connection;
+            draft.inventory = inventory;
+            draft.addresses = agentPeerSlots(inventory).filter(slot => slot.protocol === draft.protocol
+                && slot.available && !slot.peer_id).flatMap(slot => slot.uplinks.map(uplink => ({
+                    address: slot.address, interface: uplink
+                })));
+            return { addresses: draft.addresses.map(row => ({ ...row, needsEndpoint: !sstpPublicIp(row.address) })),
+                hint: inventory.sstp === false && draft.protocol === 'sstp'
+                ? 'SSTP روی این سرور نصب نشده است؛ نصب سرور را با پشتیبانی SSTP تکمیل کنید.'
+                : draft.addresses.length ? 'آدرس و کارت شبکه‌ای که ترافیک تونل از آن خارج می‌شود.'
+                    : 'آدرس خالی برای این پروتکل وجود ندارد؛ خروجی‌های موجود را از منوی ExitFlow در ترمینال سرور مدیریت کنید.' };
+    }
+
+    async function openTunnelCreate(protocol, target = null) {
+        if (!live.monitoring) throw new Error('ابتدا به روتر متصل شوید.');
+        if ((live.tunnelDraft?.node || live.tunnelDraft?.createRequest) && live.tunnelDraft.protocol !== protocol) {
+            throw new Error('اتصال قبلی روی سرور ساخته شده است؛ ابتدا اتصال همان پروتکل را تکمیل کنید.');
+        }
+        if (live.tunnelDraft?.node || live.tunnelDraft?.createRequest) {
+            if (live.tunnelDraft.target?.['.id'] !== target?.['.id']) {
+                throw new Error('ابتدا افزودن peer قبلی را تکمیل کنید یا از اتصال آن صرف‌نظر کنید.');
+            }
+            window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', { detail: live.tunnelDraft.controller }));
+            return;
+        }
+        const session = sstpSession();
+        await readAgentServers();
+        if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است.');
+        const draft = live.tunnelDraft = { protocol, session, target };
+        draft.controller = {
+            protocol, targetName: target?.name || '', servers: context.publicServers(), selected: live.selectedAgentId,
+            isCurrent: () => live.tunnelDraft === draft && sstpSessionCurrent(session),
+            getState: () => ({ locked: Boolean(draft.createRequest), nodeId: draft.node?.id || '' }),
+            addresses: id => loadTunnelAddresses(draft, id),
+            async paths() {
+                if (protocol !== 'sstp') return { uplinks: [], choices: [] };
+                const [capabilities, routes, addresses] = await Promise.all([
+                    sstpCapabilities(session),
+                    sstpList(session, '/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled,distance'),
+                    sstpList(session, '/ip/address?.proplist=address,interface,disabled')
+                ]);
+                if (live.tunnelDraft !== draft || !sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است.');
+                draft.capabilities = capabilities;
+                const choices = sstpPathChoices(routes, addresses, capabilities.uplinks);
+                return { uplinks: capabilities.uplinks.map(row => row.name), choices };
+            },
+            create: (values, progress) => createTunnel(draft, values, progress),
+            close() {
+                live.tunnelInventoryRequest++;
+                if (!draft.createRequest && !live.tunnelCreating && live.tunnelDraft === draft) live.tunnelDraft = null;
+            },
+            abandon() {
+                if (live.tunnelCreating) return;
+                live.tunnelInventoryRequest++;
+                if (live.tunnelDraft === draft) live.tunnelDraft = null;
+                draft.values = draft.createRequest = null;
+                showRelayToast('اتصال روتر متوقف شد', 'خروجی احتمالی سرور حفظ شده است و از منوی ExitFlow در ترمینال سرور قابل مدیریت است.');
+            }
+        };
+        window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', { detail: draft.controller }));
+    }
+
+    async function createTunnel(draft, submitted, progress) {
+        if (live.tunnelCreating || live.tunnelDraft !== draft) return false;
+        live.tunnelCreating = true;
+        try {
+            if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            if (!draft.node && !draft.createRequest) {
+                const values = submitted;
+                const address = values.address === '' ? null : draft.addresses?.[Number(values.address)];
+                if (!address || !draft.connection) throw new Error('سرور و آدرس خروجی را انتخاب کنید.');
+                const interfaces = await sstpList(draft.session, '/interface?.proplist=name');
+                const names = new Set(interfaces.map(row => row.name));
+                let suffix = 1;
+                while (names.has(draft.protocol + '-' + suffix)) suffix++;
+                draft.name = draft.target?.name || validateInterfaceName(values.name.trim() || draft.protocol + '-' + suffix);
+                if (!draft.target && (!/^[A-Za-z0-9._-]{1,30}$/.test(draft.name) || names.has(draft.name))) {
+                    throw new Error('نام اینترفیس معتبر و یکتا نیست.');
+                }
+                if (draft.protocol === 'wireguard' && values.dns?.trim()) {
+                    const dns = values.dns.split(',').map(value => value.trim());
+                    if (dns.length > 2 || dns.some(value => !isIpv4(value))) throw new Error('یک یا دو IPv4 معتبر برای DNS وارد کنید.');
+                }
+                if (draft.protocol === 'wireguard' && !draft.target && values.listen_port) {
+                    const ports = await sstpList(draft.session, live.wireguardPath + '?.proplist=listen-port');
+                    if (ports.some(row => Number(row['listen-port']) === Number(values.listen_port))) {
+                        throw new Error('Listen Port انتخاب‌شده روی روتر در حال استفاده است؛ آن را تغییر دهید یا خالی بگذارید.');
+                    }
+                }
+                if (draft.protocol === 'sstp') {
+                    const validation = new Map(Object.entries({ ...values, name: draft.name, endpoint: values.endpoint || address.address,
+                        user: 'generated', password: 'generated', auth: 'mschap2', verify: true, port: values.port || '443',
+                        mtu: values.mtu || '1460', mru: values.mtu || '1460', keepalive: '60', dns: values.dns || '1.1.1.1' }));
+                    parseSstpForm(validation, null, draft.capabilities);
+                }
+                draft.values = values;
+                let clientPublicKey;
+                if (draft.target) {
+                    if (!draft.inventory?.create_options?.includes('client_public_key')) {
+                        throw new Error('برای افزودن peer، ExitFlow سرور را به‌روزرسانی کنید.');
+                    }
+                    const ranges = peerDestinationRanges(values.allowed_address);
+                    if (!ranges.length) throw new Error('مقصدهای این peer را وارد کنید.');
+                    clientPublicKey = (await readPeerTarget(draft, ranges)).target['public-key'];
+                }
+                const optional = {};
+                for (const key of ['port', 'mtu', 'dns', 'client_address', ...(draft.protocol === 'sstp' ? ['username', 'password'] : ['listen_port'])]) {
+                    if (values[key]?.trim() && !(draft.target && ['mtu', 'listen_port'].includes(key))) optional[key] = values[key].trim();
+                }
+                draft.createRequest = { action: 'create', protocol: draft.protocol, label: draft.name,
+                    ...address, endpoint: values.endpoint.trim() || address.address, ...optional,
+                    ...(clientPublicKey ? { client_public_key: clientPublicKey } : {}),
+                    request_id: crypto.randomUUID().replaceAll('-', '') };
+            } else if (draft.values) {
+                for (const key of draft.protocol === 'wireguard' ? ['listen_port'] : ['uplink', 'gateway']) {
+                    if (Object.hasOwn(submitted, key)) draft.values[key] = submitted[key];
+                }
+            }
+            if (!draft.node) {
+                progress('در حال ساخت یا بازیابی اینترفیس روی سرور…');
+                draft.node = await agentCall(draft.createRequest, draft.connection);
+            }
+            if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            progress('اینترفیس روی سرور ساخته شد؛ در حال پیکربندی اتصال روتر…');
+            const result = await agentCall({ action: 'export', id: draft.node.id }, draft.connection);
+            if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            await connectProvisionedTunnel(draft, result);
+            if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            live.tunnelDraft = null;
+            draft.values = draft.createRequest = null;
+            if (draft.protocol === 'wireguard') {
+                showWireguardGroup(draft.target && !isNewWireguardInterface(draft.target) ? 'legacy' : 'new');
+                showTab('interfaces');
+                await loadInterfacePanel();
+            } else {
+                showTab('sstp');
+                await refreshSstp(true);
+            }
+            showRelayToast(draft.target ? 'peer اضافه شد' : 'اتصال جدید', draft.target
+                ? 'peer با آی‌پی خروجی انتخاب‌شده به ' + draft.name + ' اضافه شد.'
+                : 'اینترفیس روی سرور ساخته و اتصال روی روتر پیکربندی شد.');
+            return true;
+        } catch (error) {
+            throw new Error(error.message + (draft.node
+                ? ' · خروجی سرور حفظ شده است. مسیر مستقیم یا پورت روتر را می‌توانید اصلاح و دوباره تلاش کنید. شناسه: ' + draft.node.id
+                : draft.createRequest ? ' · تلاش مجدد همان درخواست را بازیابی می‌کند. برای تغییر تنظیمات سرور، از اتصال صرف‌نظر کرده و فرم تازه باز کنید.' : ''));
+        } finally {
+            live.tunnelCreating = false;
+        }
+    }
+
+    return { loadTunnelAddresses, openTunnelCreate, createTunnel };
+}

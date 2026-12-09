@@ -26,6 +26,9 @@ def main():
     entry = "windows_backend.py" if windows else "desktop.py"
     output = "exitflow-backend" if windows else "Exitflow"
     mode = "--console" if windows else "--windowed"
+    built_html = ROOT / "web-dist" / "index.html"
+    if not built_html.is_file():
+        raise SystemExit("The compiled dashboard artifact is required before packaging")
     with tempfile.TemporaryDirectory() as directory:
         version_file = Path(directory) / "desktop-version.txt"
         version_file.write_text(version, encoding="utf-8")
@@ -33,7 +36,7 @@ def main():
         metadata = build_manifest(version)
         manifest.write_text(json.dumps(metadata), encoding="utf-8")
         canonical_html = Path(directory) / "index.html"
-        canonical_html.write_bytes(subprocess.check_output(["git", "show", f"{metadata['commit']}:index.html"]))
+        canonical_html.write_bytes(built_html.read_bytes())
         data = {
             str(manifest): ".",
             str(canonical_html): ".",

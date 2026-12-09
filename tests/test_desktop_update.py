@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from src.desktop_update import DesktopUpdate, LATEST, MANIFEST, digest
+from src.desktop_update import DesktopUpdate, LATEST, MANIFEST, RELEASES, digest
 
 
 class DesktopUpdateTests(unittest.TestCase):
@@ -33,11 +33,13 @@ class DesktopUpdateTests(unittest.TestCase):
             "files": {name: {"size": len(data), "sha256": digest(data)} for name, data in files.items()},
         }
 
-    def mock_release(self, manifest, html):
+    def mock_release(self, manifest, html, include_html=True):
         def read(url, limit):
             if url == LATEST:
-                return json.dumps({"tag_name": "v" + manifest["version"],
-                    "assets": [{"name": self.installer}, {"name": MANIFEST}]}).encode()
+                assets = [{"name": self.installer}, {"name": MANIFEST}]
+                if include_html:
+                    assets.append({"name": "index.html"})
+                return json.dumps({"tag_name": "v" + manifest["version"], "assets": assets}).encode()
             if url.endswith("/" + MANIFEST):
                 return json.dumps(manifest).encode()
             if url.endswith("/index.html"):
@@ -52,6 +54,7 @@ class DesktopUpdateTests(unittest.TestCase):
             self.assertEqual(self.updater.check()["bytes"], 7)
             self.updater.apply("v1.2.1")
             self.assertEqual(downloads.call_count, 3)
+            self.assertIn(f"{RELEASES}/v1.2.1/index.html", [call.args[0] for call in downloads.call_args_list])
         restored = DesktopUpdate(self.base, self.data, self.installer)
         self.assertEqual(restored.status(), {"installed_version": "1.2.0", "dashboard_version": "1.2.1"})
         self.assertEqual(restored.asset("index.html").read_bytes(), b"updated")
@@ -78,3 +81,8 @@ class DesktopUpdateTests(unittest.TestCase):
             request = installer.call_args.args[0]
             self.assertEqual(request.full_url,
                              "https://github.com/LordDeveloper/exitflow/releases/download/v1.2.1/" + self.installer)
+
+    def test_missing_dashboard_asset_falls_back_to_installer(self):
+        target = self.make_manifest("1.2.1", b"updated")
+        with self.mock_release(target, b"updated", include_html=False):
+            self.assertEqual(self.updater.check(), {"mode": "installer", "version": "v1.2.1"})

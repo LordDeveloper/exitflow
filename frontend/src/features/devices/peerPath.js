@@ -4,7 +4,7 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
   async function ensurePeerDataPath(peerName, session = null) {
     const router = requests.bind(session);
     session = router.session;
-    const { apiFetch, apiList } = router;
+    const { apiFetch, apiList, moveItem } = router;
     const notes = [];
     const warnings = [];
     const [mangles, rules, routes, nats, filters, ifaces, peers] = await Promise.all([

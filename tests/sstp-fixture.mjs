@@ -25,7 +25,7 @@ export function createSstpFixture({ interfaces = [], memberships = [], fail = ()
             '.id': '*I' + (index + 1), name: item.row?.name || item.name,
             comment: item.row ? 'Exitflow SSTP ' + JSON.stringify(item) : item.comment, type: item.type || 'sstp-out',
             'connect-to': item.endpoint, port: item.port, 'add-default-route': 'false', running: 'true',
-        }))],
+        }))]],
         ['/ip/address', [{ interface: 'ether1', address: '192.168.1.5/24' }]],
         ['/routing/rule', []], ['/ip/route', []], ['/ip/firewall/nat', []], ['/ipv6/firewall/filter', []],
         ['/file', []], ['/certificate', []], ['/system/resource', [{ version: '7.25.2' }]],

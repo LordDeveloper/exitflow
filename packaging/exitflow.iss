@@ -29,8 +29,14 @@ Name: "{group}\Exitflow"; Filename: "{app}\Exitflow.exe"
 
 [Run]
 Filename: "{app}\Exitflow.exe"; Description: "Launch Exitflow"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Exitflow.exe"; Flags: nowait; Check: IsSilentUpdate
 
 [Code]
+function IsSilentUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:EXITFLOWUPDATE|0}') = '1');
+end;
+
 function HasWebView2Runtime: Boolean;
 var
   Version: String;

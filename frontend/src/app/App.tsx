@@ -18,6 +18,7 @@ import { SstpPanel } from '../features/sstp/SstpPanel';
 import { ServerAgentsPanel } from '../features/server-agents/ServerAgentsPanel';
 import { TunnelCreateDialog } from '../features/server-agents/TunnelCreateDialog';
 import { SharedFeedback } from '../shared/feedback/SharedFeedback';
+import { DesktopUpdate } from '../features/desktop-update/DesktopUpdate';
 
 const panels: Record<TabId, ReactNode> = {
   clients: <Devices />, wireguard: <RelaysPanel />, interfaces: <InterfacesPanel />,
@@ -31,7 +32,7 @@ export function App() {
   const loading = useSyncExternalStore(panelLoading.subscribe, panelLoading.getSnapshot);
   return <>
     <div className="container">
-      <SessionHeader /><LoginCard /><SessionStatus />
+      <DesktopUpdate /><SessionHeader /><LoginCard /><SessionStatus />
       <div className="tab-bar" id="mainTabs"><TabNavigation /></div>
       {tabs.map(tab => <div key={tab.id} id={tab.panel} className="tab-panel" role="tabpanel" hidden={active !== tab.id}
         aria-busy={loading[tab.panel]?.loading || undefined}>

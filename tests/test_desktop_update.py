@@ -2,10 +2,12 @@ import json
 import io
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.desktop_update import DesktopUpdate, LATEST, MANIFEST, RELEASES, digest, load_json, validate
+from src.desktop_installer import InstallerError, MAX_INSTALLER
 
 
 class DesktopUpdateTests(unittest.TestCase):
@@ -337,6 +339,8 @@ class DesktopUpdateTests(unittest.TestCase):
             (b"short", "9", None, False),
             (b"oversized", "3", None, False),
             (b"data", "invalid", None, False),
+            (b"data", str(MAX_INSTALLER + 1), None, False),
+            (b"data", "\u0664", None, False),
         ]:
             with self.subTest(body=body, length=length):
                 self.updater.installer_release = "v1.2.1"
@@ -351,3 +355,191 @@ class DesktopUpdateTests(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             self.updater.open_installer()
+
+    def prepare_installer(self, callback=None, checksum=True):
+        self.updater = DesktopUpdate(self.base, self.data, self.installer, install_callback=callback)
+        self.updater.installer_release = "v1.2.1"
+        self.updater.release_assets = {self.installer: {"size": 9}}
+        if checksum:
+            self.updater.release_assets[self.installer]["digest"] = "sha256:" + digest(b"installer")
+
+    def response(self, body=b"installer", length="9"):
+        response = io.BytesIO(body)
+        response.headers = {"Content-Length": length}
+        return response
+
+    def finish_installer(self):
+        self.updater.installer_job.worker.join(timeout=5)
+        self.assertFalse(self.updater.installer_job.worker.is_alive())
+        return self.updater.installer_progress()
+
+    def test_progress_remains_responsive_and_operations_are_single_flight(self):
+        self.prepare_installer()
+        entered, release = Event(), Event()
+
+        class SlowResponse(io.BytesIO):
+            headers = {"Content-Length": "9"}
+
+            def read(response, size=-1):
+                if response.tell() == 0:
+                    return super(SlowResponse, response).read(3)
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("Test download was not released")
+                return super(SlowResponse, response).read(size)
+
+        with patch("src.desktop_update.urlopen", return_value=SlowResponse(b"installer")) as download:
+            self.updater.start_installer("v1.2.1")
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.updater.installer_progress(), {
+                    "phase": "downloading", "version": "v1.2.1", "downloaded_bytes": 3,
+                    "total_bytes": 9, "auto_install_supported": False})
+                for operation in (lambda: self.updater.start_installer("v1.2.1"),
+                                  self.updater.open_installer, self.updater.check):
+                    with self.assertRaises(InstallerError) as failure:
+                        operation()
+                    self.assertEqual(failure.exception.code, "installer_busy")
+                self.assertEqual(self.updater.installer_release, "v1.2.1")
+                self.assertIsNone(self.updater.installer_job.cache)
+            finally:
+                release.set()
+                self.finish_installer()
+            self.assertEqual(download.call_count, 1)
+        self.assertEqual(self.updater.installer_progress()["phase"], "ready")
+
+    def test_ready_download_is_reused_by_manual_save_and_automatic_install(self):
+        callback = Mock()
+        self.prepare_installer(callback)
+        with patch("src.desktop_update.urlopen", return_value=self.response()) as download:
+            self.updater.start_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["phase"], "ready")
+            with self.updater.open_installer() as saved:
+                self.assertEqual(saved.read(), b"installer")
+            self.updater.install_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["phase"], "installing")
+            self.assertEqual(download.call_count, 1)
+        callback.assert_called_once()
+        path = callback.call_args.args[0]
+        self.assertTrue(path.is_absolute())
+        self.assertEqual(path.read_bytes(), b"installer")
+
+    def test_auto_install_downloads_and_calls_native_only_after_verification(self):
+        callback = Mock(side_effect=lambda path: self.assertEqual(path.read_bytes(), b"installer"))
+        self.prepare_installer(callback)
+        with patch("src.desktop_update.urlopen", return_value=self.response()):
+            self.updater.install_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["phase"], "installing")
+        callback.assert_called_once()
+
+    def test_bad_digest_or_partial_download_never_exposes_or_executes_installer(self):
+        for body in (b"corrupted", b"partial"):
+            with self.subTest(body=body):
+                callback = Mock()
+                self.prepare_installer(callback)
+                with patch("src.desktop_update.urlopen", return_value=self.response(body)):
+                    self.updater.install_installer("v1.2.1")
+                    state = self.finish_installer()
+                self.assertEqual(state["phase"], "error")
+                self.assertEqual(state["code"], "installer_verification_failed")
+                self.assertIsNone(self.updater.installer_job.cache)
+                self.assertEqual(list(self.updater.installer_job.directory.glob("*.part")), [])
+                callback.assert_not_called()
+
+    def test_error_allows_retry_and_clears_error_state(self):
+        self.prepare_installer()
+        with patch("src.desktop_update.urlopen", side_effect=OSError("connection failed")):
+            self.updater.start_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["phase"], "error")
+        with patch("src.desktop_update.urlopen", return_value=self.response()):
+            self.updater.start_installer("v1.2.1")
+            state = self.finish_installer()
+        self.assertEqual(state["phase"], "ready")
+        self.assertNotIn("error", state)
+
+    def test_auto_install_requires_native_callback_and_github_digest(self):
+        for callback, checksum, code in ((None, True, "auto_install_unsupported"),
+                                         (Mock(), False, "installer_digest_required")):
+            self.prepare_installer(callback, checksum)
+            with patch("src.desktop_update.urlopen") as download:
+                with self.assertRaises(InstallerError) as failure:
+                    self.updater.install_installer("v1.2.1")
+                self.assertEqual(failure.exception.code, code)
+                download.assert_not_called()
+            self.assertEqual(self.updater.installer_progress()["phase"], "idle")
+
+    def test_stale_and_invalid_versions_do_not_start_downloads(self):
+        self.prepare_installer()
+        for tag in (None, [], "v01.2.1", "v1.2.1/evil", "1.2.1", "v1.2.2"):
+            with self.subTest(tag=tag), patch("src.desktop_update.urlopen") as download:
+                with self.assertRaises(InstallerError):
+                    self.updater.start_installer(tag)
+                download.assert_not_called()
+
+    def test_corrupted_cached_installer_is_redownloaded_before_execution(self):
+        callback = Mock()
+        self.prepare_installer(callback)
+        with patch("src.desktop_update.urlopen", return_value=self.response()):
+            self.updater.start_installer("v1.2.1")
+            self.finish_installer()
+        self.updater.installer_job.cache[2].write_bytes(b"corrupted")
+        with patch("src.desktop_update.urlopen", return_value=self.response()) as download:
+            self.updater.install_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["phase"], "installing")
+            download.assert_called_once()
+        self.assertEqual(callback.call_args.args[0].read_bytes(), b"installer")
+
+    def test_launch_failure_keeps_cached_download_and_allows_retry(self):
+        callback = Mock()
+        self.prepare_installer(callback)
+        with patch("src.desktop_update.urlopen", return_value=self.response()) as download:
+            self.updater.install_installer("v1.2.1")
+            self.finish_installer()
+            self.updater.installer_job.launch_failed()
+            self.assertEqual(self.updater.installer_progress()["code"], "installer_launch_failed")
+            self.updater.install_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["phase"], "installing")
+            download.assert_called_once()
+        self.assertEqual(callback.call_count, 2)
+
+    def test_install_callback_failure_is_reported_and_retry_reuses_cache(self):
+        callback = Mock(side_effect=OSError("pipe closed"))
+        self.prepare_installer(callback)
+        with patch("src.desktop_update.urlopen", return_value=self.response()) as download:
+            self.updater.install_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["phase"], "error")
+            callback.side_effect = None
+            self.updater.install_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["phase"], "installing")
+            download.assert_called_once()
+
+    def test_check_advertises_auto_install_only_with_native_callback_and_digest(self):
+        for checksum in (False, True):
+            self.prepare_installer(Mock(), checksum)
+            release = {"tag_name": "v1.2.1", "assets": [
+                {"name": self.installer, **self.updater.release_assets[self.installer]}]}
+            with patch("src.desktop_update.read_url", return_value=json.dumps(release).encode()):
+                self.assertEqual(self.updater.check()["auto_install"], checksum)
+
+    def test_release_size_mismatch_and_overall_timeout_are_rejected(self):
+        self.prepare_installer()
+        with patch("src.desktop_update.urlopen", return_value=self.response(b"data", "4")):
+            self.updater.start_installer("v1.2.1")
+            self.assertIn("size mismatch", self.finish_installer()["error"])
+        with patch("src.desktop_update.urlopen", return_value=self.response()), \
+                patch("src.desktop_installer.time.monotonic", side_effect=[0, 1000]):
+            self.updater.start_installer("v1.2.1")
+            self.assertEqual(self.finish_installer()["code"], "installer_timeout")
+
+    def test_check_keeps_ready_same_release_cache(self):
+        self.prepare_installer()
+        release = {"tag_name": "v1.2.1", "assets": [
+            {"name": self.installer, **self.updater.release_assets[self.installer]}]}
+        with patch("src.desktop_update.urlopen", return_value=self.response()) as download:
+            self.updater.start_installer("v1.2.1")
+            self.finish_installer()
+            with patch("src.desktop_update.read_url", return_value=json.dumps(release).encode()):
+                self.updater.check()
+            with self.updater.open_installer() as saved:
+                self.assertEqual(saved.read(), b"installer")
+            download.assert_called_once()

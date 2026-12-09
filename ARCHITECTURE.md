@@ -23,7 +23,7 @@ Exitflow is a Python desktop application and React browser dashboard. Python own
 | `features/server-agents/` | Server registry, connection and provisioning |
 | `features/diagnostics/` | React ping/diagnostic dialogs, repairs, probe results and history |
 | `features/chr-backup/`, `features/browser-backup/` | Native encrypted router backups and browser backup/restore |
-| `features/desktop-update/` | Desktop version, update checks and apply/installer controls |
+| `features/desktop-update/` | Automatic version checks, top update banner, download progress and apply/installer controls |
 | `features/navigation/` | Navigation, panel loading/error state and retry |
 | `shared/feedback/` | React confirmation promises and toast lifecycle |
 | `shared/router/`, `shared/api/` | Router value utilities and common API mechanics |
@@ -49,6 +49,7 @@ Captured connections include base URL, authorization and generation. Feature req
 - CI runs Python and production-module JavaScript regressions, TypeScript and ESLint checks, and Chromium tests that import the actual React components. Compiled HTML and packaged dashboard hashes are validated before release publication.
 - `packaging/build_desktop.py` embeds the compiled HTML. Release update manifests hash that same HTML; the updater fetches it with the matching assets.
 - `src/desktop_update.py` stages compatible changed files, verifies their sizes and SHA-256 values, reuses unchanged assets, and atomically switches snapshots. A healthy mounted dashboard confirms its version; an unconfirmed update rolls back on the next process start. The previous valid snapshot remains available for explicit rollback.
+- `src/desktop_installer.py` downloads installers in background jobs and exposes byte progress without serving partial files. Windows installation requires an explicit action and a verified GitHub SHA-256 digest. The Windows backend requests installation through its native parent's stdout channel; the parent starts Inno Setup, closes the dashboard, and the installer relaunches it. Other platforms retain manual package saving.
 - `packaging/update_manifest.py` separates the runtime compatibility contract from dashboard assets and CI configuration. Backend changes require an explicit installer upgrade; compatible dashboard changes download the changed HTML and assets. The single-file Vite boundary means a React edit transfers the compiled HTML bundle, not an individual component. GitHub HTTPS and available release-asset digests establish the distribution trust boundary; manifests do not have independent publisher signatures.
 - `packaging/validate_update.py` validates all staged payload hashes and exercises compatible-package updates, reuse, restart confirmation, and rollback using the actual compiled HTML. These checks simulate installation and transport; live RouterOS packet routing requires a router test environment.
 - Untagged CI builds validate installers and update artifacts without publication. Production publication remains gated by a release tag.

@@ -5,7 +5,7 @@ import { InterfacesPanel } from '../frontend/src/features/interfaces/InterfacesP
 import { SstpEditor } from '../frontend/src/features/sstp/SstpEditor';
 import { DesktopVersion } from '../frontend/src/features/desktop-update/DesktopVersion';
 import { DesktopUpdate } from '../frontend/src/features/desktop-update/DesktopUpdate';
-import { rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
+import { getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const container = document.getElementById('test-root')!;
@@ -91,25 +91,62 @@ async function desktopUpdate() {
   const calls: { url: string; body: string; method: string }[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   Object.assign(window, { exitflowDesktop: true, exitflowDesktopVersion: '1.0.0' });
+  let progress = { phase: 'idle', downloaded_bytes: 0, total_bytes: 0, auto_install_supported: true, version: '3.0.0' };
   window.fetch = async (url, options) => {
     calls.push({ url: String(url), body: String(options?.body || ''), method: options?.method || 'GET' });
-    const data = String(url).endsWith('/status')
+    if (String(url).endsWith('/installer/install') || String(url).endsWith('/installer/start')) {
+      progress = { ...progress, phase: 'downloading', downloaded_bytes: 1024, total_bytes: 4096 };
+    }
+    const data = String(url).includes('/installer/') ? progress : String(url).endsWith('/status')
       ? { installed_version: '0.9.0', dashboard_version: '2.0.0', can_rollback: true }
       : String(url).endsWith('/check')
-        ? { mode: 'installer', version: '3.0.0', reason: 'runtime_changed' } : {};
+        ? { mode: 'installer', version: '3.0.0', reason: 'runtime_changed', auto_install: true } : {};
     return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><DesktopVersion /><DesktopUpdate /></QueryClientProvider>));
     check(calls.some(call => call.url.endsWith('/confirm') && JSON.parse(call.body).version === '1.0.0'), 'Mount confirms the served page identity');
     check(!calls.some(call => call.url.endsWith('/confirm') && JSON.parse(call.body).version === '2.0.0'), 'Stale page never confirms a later status version');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    check(calls.some(call => call.url.endsWith('/check')), 'Updates are checked automatically on mount');
+    check(container.textContent?.includes('نسخه جدید در دسترسه!'), 'New release is announced above the app before opening the dialog');
+    check(!calls.some(call => call.url.endsWith('/installer/install')), 'Detection alone never starts installation');
     await act(async () => document.getElementById('desktopUpdateBtn')!.click());
     const dialog = document.getElementById('desktopUpdateDialog')!;
     check(dialog.textContent?.includes('اجزای اجرایی برنامه تغییر کرده‌اند.'), 'Installer fallback explains the concrete reason');
     check([...dialog.querySelectorAll('button')].some(button => button.textContent === 'بازگشت به داشبورد قبلی'), 'Previous dashboard rollback is exposed');
+    const install = [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('دانلود و نصب خودکار'))!;
+    check(install, 'Supported Windows builds expose automatic installation');
+    await act(async () => install.click());
+    check(calls.some(call => call.url.endsWith('/installer/install') && call.method === 'POST' && JSON.parse(call.body).version === '3.0.0'), 'Installation requires explicit POST for the checked version');
+    check(dialog.querySelector('progress')?.value === 25, 'Progress shows actual downloaded bytes');
+    check(install.disabled, 'Repeated installer actions are disabled while downloading');
+    await act(async () => { dialog.querySelector<HTMLButtonElement>('.desktop-update-actions > button:last-child')!.click(); });
+    check(!dialog.hasAttribute('open') && container.querySelector('progress')?.value === 25, 'Download progress remains visible after closing the dialog');
+    await act(async () => {
+      client.setQueryData(['desktop-update', 'installer-progress'], { ...progress, phase: 'verifying', downloaded_bytes: 4096 });
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    check(container.textContent?.includes('در حال بررسی صحت نصب‌کننده'), 'Verification is distinct from download completion');
+    await act(async () => {
+      client.setQueryData(['desktop-update', 'installer-progress'], { ...progress, phase: 'error', error: 'Download interrupted' });
+      await new Promise(resolve => setTimeout(resolve, 10));
+      document.getElementById('desktopUpdateBtn')!.click();
+    });
+    check(dialog.textContent?.includes('Download interrupted'), 'Download errors are visible and allow retry');
+    check(!install.disabled, 'Failed downloads can be retried');
+    await act(async () => {
+      client.setQueryData(['desktop-update', 'installer-progress'], { ...progress, phase: 'ready', downloaded_bytes: 4096 });
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    check([...dialog.querySelectorAll('button')].some(button => button.textContent === 'ذخیرهٔ نصب‌کننده'), 'Verified download can be saved for manual installation');
     await rollbackDesktopUpdate();
     check(calls.some(call => call.url.endsWith('/rollback') && call.method === 'POST'), 'Rollback uses the POST transport');
-    results.push('Desktop mount identity, installer reason and rollback transport');
+    progress = { ...progress, downloaded_bytes: 5000 };
+    let invalidRejected = false;
+    try { await getInstallerProgress(); } catch { invalidRejected = true; }
+    check(invalidRejected, 'Malformed progress cannot display a false completion');
+    results.push('Desktop automatic check/banner, verified progress, explicit installation, retry and rollback');
   } finally {
     await act(async () => root.render(null));
     client.clear(); window.fetch = originalFetch;

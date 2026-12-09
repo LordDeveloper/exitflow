@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -27,6 +28,7 @@ internal static class Program
                 if (ready != "READY")
                     throw new InvalidOperationException("سرویس داخلی راه‌اندازی نشد. اگر Exitflow باز است، ابتدا آن را ببندید.");
                 using var window = new Dashboard(data, token, smoke);
+                window.Shown += (_, _) => _ = ReadBackendMessages(backend, window, data, smoke);
                 Application.Run(window);
                 return window.Result;
             }
@@ -65,6 +67,57 @@ internal static class Program
         };
         config.ArgumentList.Add(data);
         return Process.Start(config) ?? throw new InvalidOperationException("سرویس داخلی راه‌اندازی نشد.");
+    }
+
+    private static async Task ReadBackendMessages(Process backend, Dashboard window, string data, bool smoke)
+    {
+        try
+        {
+            while (await backend.StandardOutput.ReadLineAsync() is { } line)
+            {
+                using var message = JsonDocument.Parse(line);
+                if (!message.RootElement.TryGetProperty("event", out var kind) || kind.GetString() != "install_update")
+                    continue;
+                string path = message.RootElement.GetProperty("path").GetString() ?? "";
+                if (window.IsDisposed || window.Disposing)
+                    return;
+                window.BeginInvoke((Action)(() =>
+                {
+                    try
+                    {
+                        string cache = Path.GetFullPath(Path.Combine(data, "installer-updates")) + Path.DirectorySeparatorChar;
+                        if (smoke || !Path.IsPathFullyQualified(path) ||
+                            !Path.GetFullPath(path).StartsWith(cache, StringComparison.OrdinalIgnoreCase) ||
+                            !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                            throw new InvalidOperationException("The update installer path is invalid.");
+                        var config = new ProcessStartInfo(path) { UseShellExecute = false };
+                        foreach (string argument in new[] { "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                                     "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS", "/EXITFLOWUPDATE=1" })
+                            config.ArgumentList.Add(argument);
+                        config.ArgumentList.Add("/DIR=" + Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
+                        using var installer = Process.Start(config) ?? throw new InvalidOperationException("Windows could not start the update installer.");
+                        window.Close();
+                    }
+                    catch (Exception error)
+                    {
+                        try
+                        {
+                            backend.StandardInput.WriteLine("{\"event\":\"installer_launch_failed\"}");
+                            backend.StandardInput.Flush();
+                        }
+                        catch (IOException) { }
+                        if (!smoke)
+                            MessageBox.Show(window, "The update installer could not start. " + error.Message,
+                                "Exitflow", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }));
+            }
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException or JsonException)
+        {
+            // Closing the window disposes the backend pipe and ends this reader.
+            Debug.WriteLine(error.Message);
+        }
     }
 }
 

@@ -12,6 +12,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from src.desktop_installer import DesktopInstaller, InstallerError, MAX_INSTALLER
+
 
 REPOSITORY = "LordDeveloper/exitflow"
 RELEASES = f"https://github.com/{REPOSITORY}/releases/download"
@@ -19,7 +21,6 @@ LATEST = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 MANIFEST = "exitflow-update.json"
 MAX_FILE = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
-MAX_INSTALLER = 512 * 1024 * 1024
 COMPATIBILITY_ALGORITHM = "runtime-v2"
 ASSET = re.compile(r"(?:index\.html|fonts/[\w-]+\.woff2|assets/flags/[a-z]{2}\.png)", re.ASCII)
 
@@ -127,10 +128,11 @@ def write_durable(path, data):
 
 
 class DesktopUpdate:
-    def __init__(self, base, data, installer):
+    def __init__(self, base, data, installer, install_callback=None):
         self.base = Path(base)
         self.directory = Path(data) / "dashboard-updates"
         self.installer = installer
+        self.installer_job = DesktopInstaller(data, installer, install_callback)
         self.lock = Lock()
         self.pending = None
         self.installer_release = None
@@ -271,41 +273,36 @@ class DesktopUpdate:
 
     def open_installer(self):
         with self.lock:
-            tag = self.installer_release
-            metadata = self.release_assets.get(self.installer, {}).copy()
-        if tag is None:
-            raise ValueError("ابتدا نسخهٔ جدید را بررسی کنید.")
-        request = Request(f"{RELEASES}/{tag}/{self.installer}", headers={"User-Agent": "Exitflow"})
-        result = tempfile.TemporaryFile()
+            tag, metadata = self._installer_selection(self.installer_release)
+            # Reserve the job while release checks are excluded, then do I/O outside this lock.
+            self.installer_job._reserve(tag, metadata, False)
+        return self.installer_job.open_reserved(tag, metadata, f"{RELEASES}/{tag}/{self.installer}", urlopen)
+
+    def _installer_selection(self, tag):
         try:
-            with urlopen(request, timeout=30) as response:
-                length = response.headers.get("Content-Length", "")
-                if not length.isascii() or not length.isdecimal() or not 0 < int(length) <= MAX_INSTALLER:
-                    raise ValueError("Invalid installer size")
-                expected = int(length)
-                if "size" in metadata and metadata["size"] != expected:
-                    raise ValueError("Installer release size mismatch")
-                checksum = hashlib.sha256()
-                size = 0
-                while True:
-                    chunk = response.read(min(128 * 1024, expected - size + 1))
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    if size > expected:
-                        raise ValueError("Oversized installer")
-                    checksum.update(chunk)
-                    result.write(chunk)
-                if size != expected:
-                    raise ValueError("Incomplete installer")
-                if metadata.get("digest") and metadata["digest"] != "sha256:" + checksum.hexdigest():
-                    raise ValueError("Installer GitHub digest mismatch")
-            result.seek(0)
-            result.headers = {"Content-Length": str(size)}
-            return result
-        except Exception:
-            result.close()
-            raise
+            parts = version(tag)
+        except ValueError:
+            raise InstallerError("Invalid installer version.", "invalid_version") from None
+        if tag != "v" + ".".join(map(str, parts)):
+            raise InstallerError("Invalid installer version.", "invalid_version")
+        if tag != self.installer_release:
+            raise InstallerError("Check for this installer version before downloading.", "installer_version_unavailable", 409)
+        asset = self.release_assets.get(self.installer, {})
+        return tag, {key: asset[key] for key in ("size", "digest") if key in asset}
+
+    def start_installer(self, tag):
+        return self._start_installer(tag, False)
+
+    def install_installer(self, tag):
+        return self._start_installer(tag, True)
+
+    def _start_installer(self, tag, install):
+        with self.lock:
+            tag, metadata = self._installer_selection(tag)
+            return self.installer_job.start(tag, metadata, f"{RELEASES}/{tag}/{self.installer}", urlopen, install)
+
+    def installer_progress(self):
+        return self.installer_job.progress()
 
     def _release_file(self, tag, name, limit):
         data = read_url(f"{RELEASES}/{tag}/{quote(name)}", limit)
@@ -318,6 +315,7 @@ class DesktopUpdate:
 
     def check(self):
         with self.lock:
+            self.installer_job.ensure_idle()
             self.pending = None
             self.installer_release = None
             self.release_assets = {}
@@ -347,6 +345,8 @@ class DesktopUpdate:
             if self.installer not in names:
                 return {"mode": "unavailable", "version": tag, "reason": "installer_missing"}
             fallback = {"mode": "installer", "version": tag}
+            if self.installer_job.install_callback is not None:
+                fallback["auto_install"] = bool(self.release_assets[self.installer].get("digest"))
             if "index.html" not in names:
                 self.installer_release = tag
                 return {**fallback, "reason": "dashboard_asset_missing"}
@@ -374,6 +374,7 @@ class DesktopUpdate:
 
     def apply(self, tag):
         with self.lock:
+            self.installer_job.ensure_idle()
             if self.active and self._read_pointer("pending") == self.active[0].name:
                 raise ValueError("Confirm or roll back the active dashboard before another update")
             manifest = self.pending
@@ -427,6 +428,7 @@ class DesktopUpdate:
 
     def rollback(self):
         with self.lock:
+            self.installer_job.ensure_idle()
             previous = self._read_pointer("previous")
             snapshot = self._load_snapshot(previous)
             if previous != "packaged" and snapshot is None:

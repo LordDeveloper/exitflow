@@ -135,6 +135,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
 
     def serve_desktop_installer(self):
+        host = self.headers.get("Host")
+        origin = self.headers.get("Origin")
+        if host not in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"} or (origin and origin != f"http://{host}"):
+            self.send_error(403)
+            return
         updater = getattr(self.server, "desktop_updater", None)
         if updater is None:
             self.send_error(404)
@@ -220,6 +225,12 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     data = updater.status()
                 elif method == "GET" and self.path == "/dashboard/desktop-update/check":
                     data = updater.check()
+                elif method == "GET" and self.path == "/dashboard/desktop-update/installer/progress":
+                    data = updater.installer_progress()
+                elif method == "POST" and self.path == "/dashboard/desktop-update/installer/start":
+                    data = updater.start_installer(payload.get("version"))
+                elif method == "POST" and self.path == "/dashboard/desktop-update/installer/install":
+                    data = updater.install_installer(payload.get("version"))
                 elif method == "POST" and self.path == "/dashboard/desktop-update/apply":
                     data = updater.apply(payload.get("version"))
                 elif method == "POST" and self.path == "/dashboard/desktop-update/confirm":
@@ -238,6 +249,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
         except (ValueError, AttributeError) as error:
             data, status = {"error": str(error)}, 400
+            if self.path.startswith("/dashboard/desktop-update/") and isinstance(getattr(error, "code", None), str):
+                data["code"] = error.code
+                status = error.status
         except (storage.CatalogFetchError, agent_transport.AgentTransportError) as error:
             data, status = {"error": str(error)}, 502
         except (OSError, sqlite3.Error):

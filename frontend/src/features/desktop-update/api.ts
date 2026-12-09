@@ -3,11 +3,22 @@ export interface UpdateCheck {
   version: string;
   bytes: number;
   reason: string;
+  auto_install: boolean;
 }
 
-async function updateRequest(path: string, version?: string): Promise<unknown> {
+export interface InstallerProgress {
+  phase: 'idle' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
+  downloaded_bytes: number;
+  total_bytes: number;
+  auto_install_supported: boolean;
+  version?: string;
+  error?: string;
+}
+
+async function updateRequest(path: string, version?: string, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch('/dashboard/desktop-update/' + path, {
     cache: 'no-store',
+    signal,
     ...(version === undefined ? {} : {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -22,8 +33,8 @@ async function updateRequest(path: string, version?: string): Promise<unknown> {
   return result;
 }
 
-export async function checkDesktopUpdate(): Promise<UpdateCheck> {
-  const result = await updateRequest('check');
+export async function checkDesktopUpdate(signal?: AbortSignal): Promise<UpdateCheck> {
+  const result = await updateRequest('check', undefined, signal);
   if (!result || typeof result !== 'object' || !('mode' in result) || typeof result.mode !== 'string') {
     throw new Error('Invalid desktop update response');
   }
@@ -33,7 +44,33 @@ export async function checkDesktopUpdate(): Promise<UpdateCheck> {
     throw new Error('Missing desktop update version');
   }
   const reason = 'reason' in result && typeof result.reason === 'string' ? result.reason : '';
-  return { mode: result.mode, version, bytes, reason };
+  return { mode: result.mode, version, bytes, reason, auto_install: 'auto_install' in result && result.auto_install === true };
+}
+
+function installerProgress(result: unknown): InstallerProgress {
+  if (!result || typeof result !== 'object' || !('phase' in result)
+      || !['idle', 'downloading', 'verifying', 'ready', 'installing', 'error'].includes(String(result.phase))
+      || !('downloaded_bytes' in result) || typeof result.downloaded_bytes !== 'number' || !Number.isFinite(result.downloaded_bytes)
+      || !('total_bytes' in result) || typeof result.total_bytes !== 'number' || !Number.isFinite(result.total_bytes)
+      || result.downloaded_bytes < 0 || result.total_bytes < 0 || result.downloaded_bytes > result.total_bytes) {
+    throw new Error('Invalid installer progress response');
+  }
+  return {
+    phase: result.phase as InstallerProgress['phase'],
+    downloaded_bytes: result.downloaded_bytes,
+    total_bytes: result.total_bytes,
+    auto_install_supported: 'auto_install_supported' in result && result.auto_install_supported === true,
+    version: 'version' in result && typeof result.version === 'string' ? result.version : undefined,
+    error: 'error' in result && typeof result.error === 'string' ? result.error : undefined,
+  };
+}
+
+export async function getInstallerProgress(signal?: AbortSignal): Promise<InstallerProgress> {
+  return installerProgress(await updateRequest('installer/progress', undefined, signal));
+}
+
+export async function startDesktopInstaller(version: string, install: boolean): Promise<InstallerProgress> {
+  return installerProgress(await updateRequest(install ? 'installer/install' : 'installer/start', version));
 }
 
 export async function applyDesktopUpdate(version: string): Promise<void> {

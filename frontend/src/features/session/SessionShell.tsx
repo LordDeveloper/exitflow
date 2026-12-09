@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { DesktopUpdate } from '../desktop-update/DesktopUpdate';
 import { DesktopVersion } from '../desktop-update/DesktopVersion';
 import type { SessionSnapshot } from './types';
 
@@ -50,7 +49,6 @@ export function SessionHeader() {
             if (event.target instanceof Element && event.target.closest('button')) setOpen(false);
           }}>
             <DesktopVersion />
-            <DesktopUpdate />
             <button type="button" id="logoutBtn" className="compact" onClick={() => {
               setOpen(false);
               window.exitflowSession.logout();

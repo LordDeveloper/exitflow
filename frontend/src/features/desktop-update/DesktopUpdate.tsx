@@ -1,17 +1,98 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { applyDesktopUpdate, checkDesktopUpdate, downloadDesktopInstaller, rollbackDesktopUpdate, type UpdateCheck } from './api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { applyDesktopUpdate, checkDesktopUpdate, downloadDesktopInstaller, getInstallerProgress,
+  rollbackDesktopUpdate, startDesktopInstaller, type InstallerProgress, type UpdateCheck } from './api';
 import { getDesktopUpdateStatus } from '../../shared/api/client';
 
+const progressKey = ['desktop-update', 'installer-progress'];
+
+function transferring(progress?: InstallerProgress) {
+  return progress && ['downloading', 'verifying', 'installing'].includes(progress.phase);
+}
+
+function updateMessage(update?: UpdateCheck) {
+  if (!update) return 'در حال بررسی نسخهٔ جدید…';
+  if (update.mode === 'current') return `Exitflow به‌روز است (${update.version}).`;
+  if (update.mode === 'incremental') {
+    const size = new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 1 }).format(update.bytes / 1024);
+    return `نسخهٔ ${update.version} آماده است. حجم فایل‌های تغییرکرده ${size} کیلوبایت است.`;
+  }
+  if (update.mode === 'installer') {
+    const reasons: Record<string, string> = {
+      compatibility_algorithm_changed: 'نسخهٔ نصب‌شده از قرارداد قدیمی به‌روزرسانی استفاده می‌کند.',
+      runtime_changed: 'اجزای اجرایی برنامه تغییر کرده‌اند.',
+      installed_manifest_missing: 'اطلاعات نسخهٔ نصب‌شده در دسترس نیست.',
+      release_manifest_missing: 'اطلاعات به‌روزرسانی داشبورد در دسترس نیست.',
+      dashboard_asset_missing: 'فایل داشبورد این انتشار در دسترس نیست.',
+    };
+    const installation = update.auto_install
+      ? 'با انتخاب نصب خودکار، برنامه پس از دانلود و بررسی فایل بسته می‌شود و بعد از نصب دوباره باز می‌شود.'
+      : 'پس از دانلود و ذخیرهٔ نصب‌کننده، Exitflow را ببندید و بسته را نصب کنید.';
+    return `نسخهٔ ${update.version} به نصب‌کنندهٔ جدید نیاز دارد. ${reasons[update.reason] || ''} ${installation}`;
+  }
+  return 'نسخهٔ جدید منتشر شده است؛ بستهٔ نصب هنوز در دسترس نیست.';
+}
+
+function DownloadProgress({ progress }: { progress?: InstallerProgress }) {
+  if (!progress || progress.phase === 'idle') return null;
+  if (progress.phase === 'error') return <div className="desktop-update-progress" role="alert">
+    <span>دانلود یا نصب انجام نشد. {progress.error}</span>
+  </div>;
+  const percent = progress.total_bytes ? Math.floor(progress.downloaded_bytes / progress.total_bytes * 100) : undefined;
+  const format = (bytes: number) => new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 1 }).format(bytes / 1024 / 1024);
+  const label = progress.phase === 'verifying' ? 'در حال بررسی صحت نصب‌کننده…'
+    : progress.phase === 'installing' ? 'در حال اجرای نصب‌کننده؛ برنامه برای به‌روزرسانی بسته می‌شود…'
+      : progress.phase === 'ready' ? 'دانلود و بررسی فایل کامل شد. نصب‌کننده آماده است.'
+        : 'در حال دانلود نصب‌کننده…';
+  return <div className="desktop-update-progress">
+    <span role="status">{label}</span>
+    <progress aria-label="پیشرفت دانلود نصب‌کننده" max={100} value={percent} dir="ltr" />
+    {progress.total_bytes > 0 && <span>{percent}٪ · {format(progress.downloaded_bytes)} از {format(progress.total_bytes)} مگابایت</span>}
+  </div>;
+}
+
 export function DesktopUpdate() {
+  const enabled = window.exitflowDesktop === true;
+  const client = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
   const mounted = useRef(true);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('');
-  const [update, setUpdate] = useState<UpdateCheck | null>(null);
-  const [canRollback, setCanRollback] = useState(false);
+  const [message, setMessage] = useState('');
+  const installer = useQuery({
+    queryKey: progressKey,
+    queryFn: ({ signal }) => getInstallerProgress(signal),
+    enabled,
+    retry: false,
+    refetchInterval: query => !query.state.error && transferring(query.state.data) ? 500 : false,
+    refetchIntervalInBackground: true,
+  });
+  const downloading = Boolean(transferring(installer.data));
+  const checking = useQuery({
+    queryKey: ['desktop-update', 'check'],
+    queryFn: ({ signal }) => checkDesktopUpdate(signal),
+    enabled: enabled && !downloading && !busy && !installer.isPending,
+    retry: false,
+    staleTime: 15 * 60 * 1000,
+    refetchInterval: 60 * 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+  const installed = useQuery({
+    queryKey: ['desktop-update', 'status'],
+    queryFn: ({ signal }) => getDesktopUpdateStatus(signal),
+    enabled,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const update = checking.data;
+  const blocked = busy || downloading || checking.isFetching;
+  const available = Boolean(update && update.mode !== 'current');
+  const ready = installer.data?.phase === 'ready' && installer.data.version === update?.version;
+  const status = message || (installer.data?.phase === 'error' ? `دانلود یا نصب انجام نشد. ${installer.data.error || ''}`
+    : checking.isError ? `بررسی به‌روزرسانی انجام نشد. ${checking.error.message}`
+      : updateMessage(update));
 
   useEffect(() => {
     mounted.current = true;
@@ -25,7 +106,7 @@ export function DesktopUpdate() {
     try {
       await action();
     } catch (error) {
-      if (mounted.current) setStatus(failure + (error instanceof Error ? error.message : String(error)));
+      if (mounted.current) setMessage(failure + (error instanceof Error ? error.message : String(error)));
     } finally {
       pending.current = false;
       if (mounted.current) setBusy(false);
@@ -33,64 +114,62 @@ export function DesktopUpdate() {
   }
 
   function open() {
-    if (pending.current) return;
-    setUpdate(null);
-    setStatus('در حال بررسی نسخهٔ جدید…');
-    dialog.current?.showModal();
-    void run(async () => {
-      const installed = await getDesktopUpdateStatus(new AbortController().signal);
-      if (mounted.current) setCanRollback(installed.can_rollback);
-      const result = await checkDesktopUpdate();
-      if (!mounted.current) return;
-      setUpdate(result);
-      if (result.mode === 'current') {
-        setStatus('Exitflow به‌روز است (' + result.version + ').');
-      } else if (result.mode === 'incremental') {
-        const size = new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 1 }).format(result.bytes / 1024);
-        setStatus(`نسخهٔ ${result.version} آماده است. حجم فایل‌های تغییرکرده ${size} کیلوبایت است.`);
-      } else if (result.mode === 'installer') {
-        const reasons: Record<string, string> = {
-          compatibility_algorithm_changed: 'نسخهٔ نصب‌شده از قرارداد قدیمی به‌روزرسانی استفاده می‌کند.',
-          runtime_changed: 'اجزای اجرایی برنامه تغییر کرده‌اند.',
-          installed_manifest_missing: 'اطلاعات نسخهٔ نصب‌شده در دسترس نیست.',
-          release_manifest_missing: 'اطلاعات به‌روزرسانی داشبورد در دسترس نیست.',
-          dashboard_asset_missing: 'فایل داشبورد این انتشار در دسترس نیست.',
-        };
-        setStatus(`نسخهٔ ${result.version} به نصب‌کنندهٔ جدید نیاز دارد. ${reasons[result.reason] || result.reason} آن را از همین پنجره دانلود کن، سپس Exitflow را ببند و بسته را نصب کن.`);
-      } else {
-        setStatus('بستهٔ نصب این نسخه هنوز منتشر نشده است.');
-      }
-    }, 'بررسی به‌روزرسانی انجام نشد. ');
+    if (!dialog.current?.open) dialog.current?.showModal();
+    if (installer.isError) void installer.refetch();
   }
 
-  if (!window.exitflowDesktop) return null;
+  function startInstaller(install: boolean) {
+    if (!update || blocked) return;
+    setMessage('');
+    void run(async () => {
+      const progress = await startDesktopInstaller(update.version, install);
+      client.setQueryData(progressKey, progress);
+    }, 'آماده‌سازی نصب‌کننده انجام نشد. ');
+  }
+
+  if (!enabled) return null;
 
   return <>
-    <button ref={button} type="button" id="desktopUpdateBtn" className="compact" disabled={busy} onClick={open}>به‌روزرسانی</button>
+    <div className={`desktop-update-strip${available || downloading ? ' has-update' : ''}`}>
+      {available && <strong className="desktop-update-notice" role="status">نسخه جدید در دسترسه! <bdi>{update?.version}</bdi></strong>}
+      <button ref={button} type="button" id="desktopUpdateBtn" className="compact" onClick={open}>
+        {downloading ? 'مشاهدهٔ پیشرفت به‌روزرسانی' : available ? 'مشاهدهٔ به‌روزرسانی' : 'به‌روزرسانی'}
+      </button>
+      <DownloadProgress progress={installer.data} />
+    </div>
     {createPortal(<dialog ref={dialog} id="desktopUpdateDialog" aria-labelledby="desktopUpdateTitle"
-      onCancel={event => { if (pending.current) event.preventDefault(); }} onClose={() => {
-        const menu = button.current?.closest('details');
-        if (menu && !menu.open) menu.querySelector('summary')?.focus();
-        else button.current?.focus();
-      }}>
+      onCancel={event => { if (pending.current) event.preventDefault(); }} onClose={() => button.current?.focus()}>
       <h3 id="desktopUpdateTitle">به‌روزرسانی Exitflow</h3>
       <p id="desktopUpdateStatus" role="status" aria-live="polite">{status}</p>
+      <DownloadProgress progress={installer.data} />
+      {installer.isError && <p role="alert">دریافت پیشرفت دانلود انجام نشد. <button type="button" className="compact"
+        onClick={() => { void installer.refetch(); }}>تلاش دوباره</button></p>}
       <div className="desktop-update-actions">
-        {canRollback && <button type="button" disabled={busy} onClick={() => {
-          setStatus('در حال بازگردانی داشبورد…');
+        <button type="button" className="compact" disabled={blocked} onClick={() => {
+          setMessage('');
+          void checking.refetch();
+        }}>بررسی دوباره</button>
+        {installed.data?.can_rollback && <button type="button" disabled={blocked} onClick={() => {
+          setMessage('در حال بازگردانی داشبورد…');
           void run(async () => { await rollbackDesktopUpdate(); window.location.reload(); }, 'بازگردانی انجام نشد. ');
         }}>بازگشت به داشبورد قبلی</button>}
-        {update?.mode === 'incremental' && <button type="button" disabled={busy} onClick={() => {
-          setStatus('در حال دانلود و بررسی فایل‌ها…');
+        {update?.mode === 'incremental' && <button type="button" disabled={blocked} onClick={() => {
+          setMessage('در حال دانلود و بررسی فایل‌ها…');
           void run(async () => { await applyDesktopUpdate(update.version); window.location.reload(); }, 'به‌روزرسانی اعمال نشد. ');
         }}>دانلود و اعمال</button>}
-        {update?.mode === 'installer' && <button type="button" disabled={busy} onClick={() => {
-          setStatus('در حال دانلود نصب‌کننده…');
-          void run(async () => {
-            await downloadDesktopInstaller();
-            if (mounted.current) setStatus('دانلود آماده شد. بعد از ذخیره، Exitflow را ببند و بسته را نصب کن.');
-          }, 'دانلود نصب‌کننده انجام نشد. ');
-        }}>دانلود نصب‌کننده</button>}
+        {update?.mode === 'installer' && <>
+          {update.auto_install && <button type="button" disabled={blocked} onClick={() => startInstaller(true)}>
+            {ready ? 'نصب و راه‌اندازی مجدد' : 'دانلود و نصب خودکار'}
+          </button>}
+          <button type="button" disabled={blocked} onClick={() => {
+            if (!ready) { startInstaller(false); return; }
+            setMessage('در حال آماده‌سازی فایل برای ذخیره…');
+            void run(async () => {
+              await downloadDesktopInstaller();
+              if (mounted.current) setMessage('نصب‌کننده برای ذخیره آماده شد. پس از ذخیره، Exitflow را ببندید و بسته را نصب کنید.');
+            }, 'ذخیرهٔ نصب‌کننده انجام نشد. ');
+          }}>{ready ? 'ذخیرهٔ نصب‌کننده' : 'دانلود نصب‌کننده'}</button>
+        </>}
         <button type="button" className="compact" disabled={busy} onClick={() => dialog.current?.close()}>بستن</button>
       </div>
     </dialog>, document.body)}

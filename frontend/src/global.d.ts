@@ -4,6 +4,7 @@ import type { ClientPanelBridge, ClientPanelBusyEvent, ClientPanelSelectionEvent
 declare global {
   interface Window {
     exitflowDesktop?: boolean;
+    exitflowDesktopVersion?: string;
     exitflowClients?: ClientPanelBridge;
   }
 

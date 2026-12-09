@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { applyDesktopUpdate, checkDesktopUpdate, downloadDesktopInstaller, type UpdateCheck } from './api';
+import { applyDesktopUpdate, checkDesktopUpdate, downloadDesktopInstaller, rollbackDesktopUpdate, type UpdateCheck } from './api';
+import { getDesktopUpdateStatus } from '../../shared/api/client';
 
 export function DesktopUpdate() {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -10,6 +11,7 @@ export function DesktopUpdate() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [update, setUpdate] = useState<UpdateCheck | null>(null);
+  const [canRollback, setCanRollback] = useState(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -36,6 +38,8 @@ export function DesktopUpdate() {
     setStatus('در حال بررسی نسخهٔ جدید…');
     dialog.current?.showModal();
     void run(async () => {
+      const installed = await getDesktopUpdateStatus(new AbortController().signal);
+      if (mounted.current) setCanRollback(installed.can_rollback);
       const result = await checkDesktopUpdate();
       if (!mounted.current) return;
       setUpdate(result);
@@ -45,7 +49,14 @@ export function DesktopUpdate() {
         const size = new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 1 }).format(result.bytes / 1024);
         setStatus(`نسخهٔ ${result.version} آماده است. حجم فایل‌های تغییرکرده ${size} کیلوبایت است.`);
       } else if (result.mode === 'installer') {
-        setStatus(`نسخهٔ ${result.version} به نصب‌کنندهٔ جدید نیاز دارد. آن را از همین پنجره دانلود کن، سپس Exitflow را ببند و بسته را نصب کن.`);
+        const reasons: Record<string, string> = {
+          compatibility_algorithm_changed: 'نسخهٔ نصب‌شده از قرارداد قدیمی به‌روزرسانی استفاده می‌کند.',
+          runtime_changed: 'اجزای اجرایی برنامه تغییر کرده‌اند.',
+          installed_manifest_missing: 'اطلاعات نسخهٔ نصب‌شده در دسترس نیست.',
+          release_manifest_missing: 'اطلاعات به‌روزرسانی داشبورد در دسترس نیست.',
+          dashboard_asset_missing: 'فایل داشبورد این انتشار در دسترس نیست.',
+        };
+        setStatus(`نسخهٔ ${result.version} به نصب‌کنندهٔ جدید نیاز دارد. ${reasons[result.reason] || result.reason} آن را از همین پنجره دانلود کن، سپس Exitflow را ببند و بسته را نصب کن.`);
       } else {
         setStatus('بستهٔ نصب این نسخه هنوز منتشر نشده است.');
       }
@@ -65,6 +76,10 @@ export function DesktopUpdate() {
       <h3 id="desktopUpdateTitle">به‌روزرسانی Exitflow</h3>
       <p id="desktopUpdateStatus" role="status" aria-live="polite">{status}</p>
       <div className="desktop-update-actions">
+        {canRollback && <button type="button" disabled={busy} onClick={() => {
+          setStatus('در حال بازگردانی داشبورد…');
+          void run(async () => { await rollbackDesktopUpdate(); window.location.reload(); }, 'بازگردانی انجام نشد. ');
+        }}>بازگشت به داشبورد قبلی</button>}
         {update?.mode === 'incremental' && <button type="button" disabled={busy} onClick={() => {
           setStatus('در حال دانلود و بررسی فایل‌ها…');
           void run(async () => { await applyDesktopUpdate(update.version); window.location.reload(); }, 'به‌روزرسانی اعمال نشد. ');

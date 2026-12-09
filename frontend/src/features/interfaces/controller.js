@@ -70,6 +70,12 @@ export function createInterfaceController(ctx) {
         return { token, name: draft.target.name, peers: await hooks.readInterfacePeers(draft.target, draft.session) };
       });
     },
+    async managedPeer(token) {
+      const draft = getDraft(token);
+      const current = await hooks.readToolInterface({ ...draft.session, iface: draft.target });
+      check(draft.session);
+      return hooks.openTunnelCreate('wireguard', current);
+    },
     async import(generation, files, name, keepalive, progress) {
       const session = capture(generation);
       return operation(session, () => hooks.importInterfaceFiles(files, name, keepalive, progress, session));
@@ -107,6 +113,7 @@ export function createInterfaceController(ctx) {
       const session = capture(generation);
       if (action === 'dns') return hooks.applyInterfaceDns(session);
       if (action === 'pingAll') return hooks.pingAllInterfaces(session);
+      if (action === 'createTunnel') return hooks.openTunnelCreate('wireguard');
       const row = target(name);
       if (action === 'modem') return hooks.changeInterfaceModem(name, value, session);
       const tests = { ping: hooks.testUplinkInternetPing, traffic: hooks.testPeerTraffic, publicIp: hooks.testUplinkPublicIp };

@@ -694,6 +694,7 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(profile["client_address"], "10.245.0.2/32")
 
     def test_edit_wireguard_endpoint_keeps_keys_and_rolls_back(self):
+        self.provisioning_host()
         node = {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8",
                 "endpoint": "203.0.113.8", "port": 51820, "label": "Old"}
         directory = agent.node_dir(node)
@@ -844,6 +845,156 @@ class ExternalWireGuardKeyTests(unittest.TestCase):
                     configure.assert_not_called()
                 with patch.object(agent, "down"):
                     agent.operate({"action": "remove", "id": node["id"]})
+
+
+class WireGuardRecoveryTests(unittest.TestCase):
+    setUp = ExternalWireGuardKeyTests.setUp
+    provisioning_host = AgentTests.provisioning_host
+    create_peer = AgentTests.create_peer
+
+    def test_wireguard_slots_retain_managed_owner_ids(self):
+        peers = [{"id": "ef00000001", "protocol": "wireguard", **self.addresses[0]},
+                 {"id": "ef00000002", "protocol": "wireguard", **self.addresses[1]}]
+        with patch.object(agent, "nodes", return_value=peers), \
+                patch.object(agent, "public", side_effect=lambda node: node):
+            slots = agent.operate({"action": "list"})["slots"]
+        self.assertEqual({slot["address"]: slot["peer_id"] for slot in slots
+                          if slot["protocol"] == "wireguard"},
+                         {peer["address"]: peer["id"] for peer in peers})
+
+    def test_update_occupied_udp_port_preserves_files_metadata_and_service(self):
+        command = self.provisioning_host()
+        node = self.create_peer(port=51820)
+        directory = agent.node_dir(node)
+        originals = {path: path.read_bytes() for path in directory.iterdir()}
+        command.side_effect = lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 0, "UNCONN 0 0 [::]:51900 [::]:*\n" if args[0] == "ss" else "")
+        with patch.object(agent, "service") as service, patch.object(agent, "save_node") as save:
+            with self.assertRaisesRegex(agent.ExitConflict, "already in use"):
+                agent.operate({"action": "update", "id": node["id"], "port": 51900})
+            service.assert_not_called()
+            save.assert_not_called()
+        self.assertEqual(agent.read_node(node["id"])["port"], 51820)
+        self.assertEqual({path: path.read_bytes() for path in directory.iterdir()}, originals)
+
+    def test_retry_checks_normalized_optional_parameters(self):
+        self.provisioning_host()
+        fields = {"request_id": "a" * 32, "port": "51820", "mtu": "1380",
+                  "dns": ["9.9.9.9", "1.1.1.1"], "client_address": "10.77.8.1/30",
+                  "listen_port": "52999"}
+        node = self.create_peer(**fields)
+        with patch.object(agent, "configure_wireguard") as configure, patch.object(agent, "service") as service:
+            retry = self.create_peer(**{**fields, "port": 51820, "mtu": 1380,
+                                        "dns": "9.9.9.9,1.1.1.1", "listen_port": 52999})
+            self.assertEqual(retry["id"], node["id"])
+            for change in ({"port": 51821}, {"port": None}, {"mtu": 1400}, {"dns": "1.0.0.1"},
+                           {"client_address": "10.77.8.1/32"}, {"client_address": None},
+                           {"listen_port": 53000}, {"listen_port": None}):
+                with self.subTest(change=change), self.assertRaises(agent.ExitConflict):
+                    self.create_peer(**{**fields, **change})
+            configure.assert_not_called()
+            self.assertTrue(all(call.args[1] in ("is-active", "is-enabled")
+                                for call in service.call_args_list))
+
+    def test_legacy_retry_matches_defaults_and_rejects_changed_optional_values(self):
+        self.provisioning_host()
+        request_id = "b" * 32
+        node = self.create_peer(request_id=request_id)
+        legacy = agent.read_node(node["id"])
+        for key in ("request_fingerprint", "activation_pending", "mtu", "dns", "client_address"):
+            legacy.pop(key)
+        agent.save_node(legacy)
+        with patch.object(agent, "service") as service:
+            self.assertEqual(self.create_peer(request_id=request_id)["id"], node["id"])
+            self.assertEqual(self.create_peer(request_id=request_id, port=str(node["port"]), mtu="1420",
+                                             dns=["1.1.1.1"], client_address=node["remote"] + "/32")["id"], node["id"])
+            for change in ({"port": node["port"] % 65535 + 1}, {"mtu": 1380}, {"dns": "9.9.9.9"},
+                           {"client_address": "10.77.8.1/32"}, {"listen_port": 52999}):
+                with self.subTest(change=change), self.assertRaises(agent.ExitConflict):
+                    self.create_peer(request_id=request_id, **change)
+            self.assertTrue(all(call.args[1] in ("is-active", "is-enabled")
+                                for call in service.call_args_list))
+
+    def test_activation_crash_retry_preserves_keys_and_completed_stop(self):
+        self.provisioning_host()
+        request_id = "c" * 32
+        with patch.object(agent, "service", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.create_peer(request_id=request_id)
+        pending = agent.nodes()[0]
+        self.assertTrue(pending["activation_pending"])
+        originals = {path: path.read_bytes() for path in agent.node_dir(pending).iterdir()}
+        with patch.object(agent, "service", side_effect=agent.AgentError("activation failed")):
+            with self.assertRaisesRegex(agent.AgentError, "activation failed"):
+                self.create_peer(request_id=request_id)
+        self.assertTrue(agent.read_node(pending["id"])["activation_pending"])
+        with patch.object(agent, "configure_wireguard") as configure, patch.object(agent, "service") as service:
+            recovered = self.create_peer(request_id=request_id)
+            self.assertEqual(recovered["id"], pending["id"])
+            activations = [call for call in service.call_args_list if call.args[1:] == ("enable", "--now")]
+            self.assertEqual(len(activations), 1)
+            self.assertEqual(activations[0].args[0]["id"], pending["id"])
+            configure.assert_not_called()
+        self.assertFalse(agent.read_node(pending["id"])["activation_pending"])
+        self.assertEqual({path: path.read_bytes() for path in agent.node_dir(pending).iterdir()}, originals)
+        with patch.object(agent, "service") as service:
+            agent.operate({"action": "stop", "id": pending["id"]})
+            service.reset_mock()
+            self.create_peer(request_id=request_id)
+            self.assertTrue(all(call.args[1] in ("is-active", "is-enabled")
+                                for call in service.call_args_list))
+
+    def test_crash_after_enable_before_completion_is_recoverable(self):
+        self.provisioning_host()
+        save = agent.save_node
+        calls = 0
+
+        def crash_on_completion(node):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise KeyboardInterrupt
+            save(node)
+
+        with patch.object(agent, "save_node", side_effect=crash_on_completion):
+            with self.assertRaises(KeyboardInterrupt):
+                self.create_peer(request_id="d" * 32)
+        pending = agent.nodes()[0]
+        self.assertTrue(pending["activation_pending"])
+        self.create_peer(request_id="d" * 32)
+        self.assertFalse(agent.read_node(pending["id"])["activation_pending"])
+
+    def test_explicit_stop_cancels_pending_activation(self):
+        self.provisioning_host()
+        for stop in ({"action": "stop"}, {"action": "update", "enabled": False}):
+            with self.subTest(stop=stop):
+                with patch.object(agent, "service", side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.create_peer(request_id="e" * 32)
+                node = agent.nodes()[0]
+                with patch.object(agent, "service") as service:
+                    agent.operate({**stop, "id": node["id"]})
+                    service.reset_mock()
+                    self.create_peer(request_id="e" * 32)
+                    self.assertTrue(all(call.args[1] in ("is-active", "is-enabled")
+                                        for call in service.call_args_list))
+                with patch.object(agent, "down"):
+                    agent.operate({"action": "remove", "id": node["id"]})
+
+    def test_managed_wireguard_peers_persist_independent_state(self):
+        self.provisioning_host()
+        first = self.create_peer(port=51820, request_id="f" * 32, client_public_key=self.public_key)
+        second = self.create_peer(**self.addresses[1], port=51821, request_id="0" * 32)
+        self.assertNotEqual(first["pool"], second["pool"])
+        self.assertNotEqual(first["table"], second["table"])
+        self.assertEqual(agent.read_node(first["id"])["client_public_key"], self.public_key)
+        self.assertFalse(agent.read_node(second["id"])["activation_pending"])
+        agent.operate({"action": "update", "id": first["id"], "label": "Renamed"})
+        self.assertEqual(agent.read_node(first["id"])["label"], "Renamed")
+        self.assertEqual(agent.read_node(second["id"])["request_id"], "0" * 32)
+        with patch.object(agent, "down"):
+            agent.operate({"action": "remove", "id": first["id"]})
+        self.assertEqual([node["id"] for node in agent.nodes()], [second["id"]])
 
 
 class HTTPLoggingTests(unittest.IsolatedAsyncioTestCase):

@@ -305,6 +305,16 @@ def check_exit_conflict(current, proto, address, endpoint, port, exclude=None):
         raise ExitConflict("An exit already uses that IP or port for this protocol.")
 
 
+def provisioning_fingerprint(values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def activate_node(node):
+    service(node, "enable", "--now")
+    node["activation_pending"] = False
+    save_node(node)
+
+
 def create_node(data):
     if not (ROOT / "installed").exists():
         raise AgentError("Run the installation wizard on the server first.")
@@ -320,15 +330,27 @@ def create_node(data):
     request_id = data.get("request_id")
     if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
         raise AgentError("Invalid provisioning request ID.")
-    if not blank(data.get("port")):
-        exit_port(data["port"])
+    requested_port = None if blank(data.get("port")) else exit_port(data["port"])
+    identity = {"label": label, "protocol": proto, "address": address, "interface": egress,
+                "endpoint": endpoint, **fields, "port": requested_port}
+    fingerprint = provisioning_fingerprint(identity)
     current = nodes()
     previous = next((item for item in current if request_id and item.get("request_id") == request_id), None)
     if previous:
-        if any(previous[key] != value for key, value in (("label", label), ("protocol", proto),
-                ("address", address), ("interface", egress), ("endpoint", endpoint))) or (
-                previous.get("client_public_key") != fields.get("client_public_key")):
+        if "request_fingerprint" in previous:
+            matches = previous["request_fingerprint"] == fingerprint
+        else:
+            # Legacy metadata cannot distinguish automatic allocation from explicit values.
+            legacy = {**previous, **provisioning_fields(previous, previous["protocol"])}
+            legacy.setdefault("client_address", previous.get("remote", "") + "/32")
+            matches = (all(legacy.get(key) == value for key, value in identity.items()
+                           if key not in {"username", "password"} and (key != "port" or requested_port is not None))
+                       and previous.get("client_public_key") == fields.get("client_public_key")
+                       and legacy.get("listen_port") == fields.get("listen_port"))
+        if not matches:
             raise ExitConflict("This provisioning request ID belongs to another exit.")
+        if previous.get("activation_pending"):
+            activate_node(previous)
         return public(previous)
     if {"interface": egress, "address": address} not in inventory():
         raise AgentError("Assign the selected IPv4 to the host interface before registering it.")
@@ -356,6 +378,8 @@ def create_node(data):
             "table": table, **{key: value for key, value in fields.items() if key not in {"username", "password"}}}
     if request_id:
         node["request_id"] = request_id
+        node["request_fingerprint"] = fingerprint
+    node["activation_pending"] = True
     directory = node_dir(node)
     directory.mkdir(mode=0o700, parents=True)
     saved = False
@@ -366,7 +390,7 @@ def create_node(data):
             configure_sstp(node, {**data, **fields})
         save_node(node)
         saved = True
-        service(node, "enable", "--now")
+        activate_node(node)
     except (AgentError, OSError, ValueError):
         if saved:
             result = service(node, "disable", "--now", check=False)
@@ -660,6 +684,9 @@ def update_node(node, settings):
             raise AgentError("Change enabled separately using a boolean value.")
         operation = "enable" if settings["enabled"] else "disable"
         service(node, operation, "--now")
+        if node.get("activation_pending"):
+            node["activation_pending"] = False
+            save_node(node)
         return public(node)
 
     updated = {**node}
@@ -675,7 +702,11 @@ def update_node(node, settings):
             save_node(updated)
         return public(updated)
 
-    check_exit_conflict(nodes(), node["protocol"], node["address"], updated["endpoint"], updated["port"], node["id"])
+    current = nodes()
+    check_exit_conflict(current, node["protocol"], node["address"], updated["endpoint"], updated["port"], node["id"])
+    if updated["port"] != node["port"]:
+        select_port([item for item in current if item["id"] != node["id"]], node["protocol"],
+                    node["address"], updated["endpoint"], updated["port"])
     if node["protocol"] == "wireguard":
         server_path, client_path = directory / (node["id"] + ".conf"), directory / "client.conf"
         server_config = re.sub(r"(?m)^ListenPort = [0-9]+$", f"ListenPort = {updated['port']}", server_path.read_text())
@@ -750,6 +781,9 @@ def operate(payload):
             shutil.rmtree(directory)
         delete_node(node["id"])
         return {"removed": node["id"]}
+    if node.get("activation_pending"):
+        node["activation_pending"] = False
+        save_node(node)
     return public(node)
 
 

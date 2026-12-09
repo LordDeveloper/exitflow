@@ -1,23 +1,24 @@
 import { isTrue, assertId, asId } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
-runtime.ensureDnsGameRoute = async function ensureDnsGameRoute(name) {
-    await runtime.ensureAddressPrefixes(runtime.GAME_LAN_LIST, runtime.GAME_LAN_PREFIXES, 'Exitflow game lan');
-    await runtime.ensureAddressPrefixes(runtime.GAME_SERVER_LIST, runtime.GAME_SERVER_PREFIXES, 'Exitflow game server');
+runtime.ensureDnsGameRoute = async function ensureDnsGameRoute(name, session = runtime.interfaceToolSession(null)) {
+    const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
+    await runtime.ensureAddressPrefixes(runtime.GAME_LAN_LIST, runtime.GAME_LAN_PREFIXES, 'Exitflow game lan', session);
+    await runtime.ensureAddressPrefixes(runtime.GAME_SERVER_LIST, runtime.GAME_SERVER_PREFIXES, 'Exitflow game server', session);
     const sourceList = runtime.dnsGameList(name);
     const specs = [
         { protocol: 'udp', 'dst-port': runtime.GAME_UDP_PORTS, 'dst-address-list': '!' + runtime.GAME_LAN_LIST, 'new-routing-mark': name, comment: 'Exitflow dns game udp ' + name },
         { 'dst-address-list': runtime.GAME_SERVER_LIST, 'new-routing-mark': name, comment: 'Exitflow dns game servers ' + name }
     ];
-    const mangles = await runtime.apiList('/ip/firewall/mangle?.proplist=.id,chain,src-address-list,comment,disabled');
+    const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,src-address-list,comment,disabled');
     for (const row of mangles) {
-        if (row.comment === 'Exitflow dns game tcp ' + name && row['.id']) await runtime.deleteById('/ip/firewall/mangle', row['.id']);
+        if (row.comment === 'Exitflow dns game tcp ' + name && row['.id']) await deleteById('/ip/firewall/mangle', row['.id']);
     }
     for (const spec of specs) {
         const existing = mangles.find(row => row.chain === 'prerouting' && row.comment === spec.comment && !isTrue(row.disabled));
         if (existing) {
             if (existing['src-address-list'] !== sourceList && existing['.id']) {
-                await runtime.apiFetch('/ip/firewall/mangle/' + assertId(existing['.id']), 'PATCH', { 'src-address-list': sourceList });
+                await apiFetch('/ip/firewall/mangle/' + assertId(existing['.id']), 'PATCH', { 'src-address-list': sourceList });
             }
             continue;
         }
@@ -27,15 +28,15 @@ runtime.ensureDnsGameRoute = async function ensureDnsGameRoute(name) {
             'src-address-list': sourceList,
             'dst-address-type': '!local',
             passthrough: 'no'
-        }, spec));
+        }, spec), session);
         const createdId = asId(created);
         if (createdId) {
-            try { await runtime.moveItem('/ip/firewall/mangle', createdId); } catch { /* the game rule still matches from its current place */ }
+            try { await runtime.moveItem('/ip/firewall/mangle', createdId, session); } catch { runtime.assertInterfaceSession(session); }
         }
     }
-    const filters = await runtime.apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,comment,disabled');
+    const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,comment,disabled');
     for (const row of filters) {
-        if (row.comment === 'Exitflow dns game bypass tcp ' + name && row['.id']) await runtime.deleteById('/ip/firewall/filter', row['.id']);
+        if (row.comment === 'Exitflow dns game bypass tcp ' + name && row['.id']) await deleteById('/ip/firewall/filter', row['.id']);
     }
     const fast = filters.findIndex(row => row.chain === 'forward' && row.action === 'fasttrack-connection' && !isTrue(row.disabled));
     for (const spec of specs) {
@@ -43,11 +44,11 @@ runtime.ensureDnsGameRoute = async function ensureDnsGameRoute(name) {
         const existing = filters.find(row => row.chain === 'forward' && row.action === 'accept' && row.comment === comment && !isTrue(row.disabled));
         if (existing) {
             if (existing['src-address-list'] !== sourceList && existing['.id']) {
-                await runtime.apiFetch('/ip/firewall/filter/' + assertId(existing['.id']), 'PATCH', { 'src-address-list': sourceList });
+                await apiFetch('/ip/firewall/filter/' + assertId(existing['.id']), 'PATCH', { 'src-address-list': sourceList });
             }
             const index = filters.findIndex(row => row['.id'] === existing['.id']);
             if (fast !== -1 && index > fast && existing['.id']) {
-                try { await runtime.moveItem('/ip/firewall/filter', existing['.id']); } catch { /* the bypass rule remains in the forward chain */ }
+                try { await runtime.moveItem('/ip/firewall/filter', existing['.id'], session); } catch { runtime.assertInterfaceSession(session); }
             }
             continue;
         }
@@ -60,10 +61,10 @@ runtime.ensureDnsGameRoute = async function ensureDnsGameRoute(name) {
             action: 'accept',
             'src-address-list': sourceList,
             comment
-        }, match));
+        }, match), session);
         const createdId = asId(created);
         if (createdId) {
-            try { await runtime.moveItem('/ip/firewall/filter', createdId); } catch { /* the bypass rule remains in the forward chain */ }
+            try { await runtime.moveItem('/ip/firewall/filter', createdId, session); } catch { runtime.assertInterfaceSession(session); }
         }
     }
 };
@@ -89,8 +90,8 @@ runtime.retargetConsoleDns = async function retargetConsoleDns(oldName, newName,
             }
         }
     }
-    await runtime.deleteConsoleDnsRules(oldName);
-    await runtime.deleteDnsGameRules(oldName);
+    await runtime.deleteConsoleDnsRules(oldName, undefined, undefined, session);
+    await runtime.deleteDnsGameRules(oldName, 'all', session);
     runtime.consoleDnsSignature = '';
 };
 }

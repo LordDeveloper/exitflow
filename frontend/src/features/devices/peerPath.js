@@ -4,7 +4,7 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
   async function ensurePeerDataPath(peerName, session = null) {
     const router = requests.bind(session);
     session = router.session;
-    const { apiFetch, apiList, moveItem } = router;
+    const { apiFetch, apiList } = router;
     const notes = [];
     const warnings = [];
     const [mangles, rules, routes, nats, filters, ifaces, peers] = await Promise.all([
@@ -14,7 +14,7 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
       apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,disabled'),
       apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,comment,disabled'),
       apiList('/interface?.proplist=name,running,disabled'),
-      apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address,last-handshake,rx'),
+      apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address,last-handshake,rx,disabled'),
     ]);
     const iface = ifaces.find(item => item.name === peerName);
     if (!iface || isTrue(iface.disabled) || iface.running === 'false') {

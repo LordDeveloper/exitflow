@@ -3,13 +3,13 @@ import { isTrue, isIpv4, assertId } from '../../shared/router/utilities.js';
 export function register(runtime) {
 runtime.applyExitConfig = async function applyExitConfig(config, name, target = null, importOnly = false, interfaceTag = runtime.upstreamInterfaceTag, session = runtime.interfaceToolSession(null)) {
     const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
-    const checkPrivateKey = importOnly && config.settings['private-key'];
-    const interfaces = await apiList(runtime.wireguardPath + '?.proplist=.id,name,listen-port,disabled' + (checkPrivateKey ? ',private-key' : ''));
+    const checkPrivateKey = config.settings['private-key'];
+    const interfaces = await apiList(runtime.wireguardPath + '?.proplist=.id,name,comment,listen-port,disabled' + (checkPrivateKey ? ',private-key' : ''));
     if (checkPrivateKey) {
         if (interfaces.some(row => !/^[A-Za-z0-9+/]{43}=$/.test(row['private-key'] || ''))) {
             throw new Error('CHR اجازهٔ خواندن PrivateKey اینترفیس‌های موجود را نداد. برای بررسی تکراری بودن، مجوز sensitive لازم است.');
         }
-        if (interfaces.some(row => btoa(atob(row['private-key'])) === btoa(atob(config.settings['private-key'])))) {
+        if (interfaces.some(row => row['.id'] !== target?.['.id'] && btoa(atob(row['private-key'])) === btoa(atob(config.settings['private-key'])))) {
             throw new Error('PrivateKey تکراری است.');
         }
     }
@@ -23,11 +23,16 @@ runtime.applyExitConfig = async function applyExitConfig(config, name, target = 
         throw new Error('این نام روی روتر وجود دارد. برای تغییر کانفیگ از ویرایش کارت استفاده کنید.');
     }
     const [peers, routes, currentAddresses] = await Promise.all([
-        apiList(runtime.wireguardPeersPath + '?.proplist=.id,interface,endpoint-address,disabled'),
+        apiList(runtime.wireguardPeersPath + '?.proplist=.id,interface,comment,public-key,endpoint-address,disabled'),
         apiList(runtime.uplinkRoutePath + runtime.uplinkRoutesQuery),
         iface ? runtime.readInterfaceAddresses(ifaceName, config.addresses.some(row => row.path === '/ipv6/address'), session) : []
     ]);
     const currentPeers = peers.filter(row => row.interface === ifaceName);
+    const managed = currentPeers.some(peer => String(peer.comment || '').startsWith('ExitFlow peer '))
+        || /"serverExit"\s*:/.test(iface?.comment || '');
+    if (iface && managed && checkPrivateKey && checkPrivateKey !== iface['private-key']) {
+        throw new Error('Private key این اینترفیس مدیریت‌شده را نمی‌توان تغییر داد.');
+    }
     if (ifaceName !== name) await runtime.ensureUplinkNameIsUnusedByClients(ifaceName, session);
     const newPort = config.settings['listen-port'];
     if (newPort && interfaces.some(row => row['.id'] !== iface?.['.id'] && Number(row['listen-port']) === Number(newPort))) {
@@ -46,6 +51,11 @@ runtime.applyExitConfig = async function applyExitConfig(config, name, target = 
         throw new Error('ابتدا مسیر پیش‌فرض مولواد را به اینترفیس دیگری منتقل کنید.');
     }
     for (const { fields, id } of updates) {
+        const current = currentPeers.find(peer => peer['.id'] === id);
+        if (current && String(current.comment || '').startsWith('ExitFlow peer ')
+            && fields['public-key'] !== current['public-key']) {
+            throw new Error('Public key این peer مدیریت‌شده را نمی‌توان تغییر داد؛ آن را حذف و دوباره بسازید.');
+        }
         let endpointIp = fields['endpoint-address'];
         const oldEndpoint = currentPeers.find(peer => peer['.id'] === id)?.['endpoint-address'];
         if (!endpointIp || (config.peers && endpointIp === oldEndpoint)) continue;
@@ -60,12 +70,20 @@ runtime.applyExitConfig = async function applyExitConfig(config, name, target = 
         }
     }
 
+    let comment = iface?.comment || interfaceTag;
+    if (config.dns?.length) {
+        const tag = comment.startsWith(runtime.newWireguardInterfaceTag) ? runtime.newWireguardInterfaceTag
+            : comment.startsWith(runtime.upstreamInterfaceTag) ? runtime.upstreamInterfaceTag : interfaceTag;
+        let metadata = {};
+        try { metadata = JSON.parse(comment.slice(tag.length + 1)); } catch { /* Preserve plain legacy tags. */ }
+        comment = tag + ' ' + JSON.stringify({ ...metadata, dns: config.dns });
+    }
     let stage = 'ساخت اینترفیس خروجی';
     try {
         if (!iface) {
             await apiFetch(runtime.wireguardPath, 'PUT', {
                 'listen-port': config.settings['listen-port'] ?? runtime.availableWireGuardPort(interfaces),
-                ...config.settings, name: ifaceName, comment: interfaceTag
+                ...config.settings, name: ifaceName, comment
             });
         }
         stage = 'آدرس‌های تونل';
@@ -82,7 +100,8 @@ runtime.applyExitConfig = async function applyExitConfig(config, name, target = 
         }
         if (iface) {
             stage = 'تنظیمات اینترفیس';
-            await apiFetch(runtime.wireguardPath + '/' + assertId(iface['.id']), 'PATCH', config.settings);
+            await apiFetch(runtime.wireguardPath + '/' + assertId(iface['.id']), 'PATCH', { ...config.settings,
+                ...(comment !== iface.comment ? { comment } : {}) });
         }
         stage = 'تنظیمات Peer';
         for (const { id, fields } of updates) {
@@ -98,6 +117,13 @@ runtime.applyExitConfig = async function applyExitConfig(config, name, target = 
             await apiFetch(runtime.wireguardPath + '/' + assertId(iface['.id']), 'PATCH', { name });
             stage = 'انتقال DNS کنسول';
             await runtime.retargetConsoleDns(ifaceName, name, session);
+            stage = 'انتقال مودم اینترفیس';
+            const policy = await runtime.readIfaceModemPolicy(session);
+            const modem = policy.byIface.get(ifaceName);
+            if (modem) {
+                await runtime.writeIfaceModemEntry('iface', name, modem, session);
+                await runtime.writeIfaceModemEntry('iface', ifaceName, '', session);
+            }
         }
     } catch {
         throw new Error('اعمال کانفیگ در مرحلهٔ «' + stage + '» متوقف شد. ممکن است مراحل قبلی اعمال شده باشند.');

@@ -1,20 +1,21 @@
 import { isTrue, isIpv4, ipOnly } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
-runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces) {
+runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session = runtime.interfaceToolSession(null)) {
+    const { apiList, deleteById } = runtime.interfaceRequests(session);
     const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name));
-    await runtime.syncConsoleDnsClients();
-    await runtime.ensureConsoleDnsBridge();
+    await runtime.syncConsoleDnsClients(undefined, session);
+    await runtime.ensureConsoleDnsBridge(session);
     const [addresses, lists, mangles, nats, filters, raws, routes, rules, peers] = await Promise.all([
-        runtime.apiList('/ip/address?.proplist=.id,address,interface,comment,disabled'),
-        runtime.apiList('/ip/firewall/address-list?.proplist=.id,list,address,comment,disabled'),
-        runtime.apiList('/ip/firewall/mangle?.proplist=.id,chain,action,protocol,dst-address,dst-port,src-address-list,new-routing-mark,new-connection-mark,comment,disabled'),
-        runtime.apiList('/ip/firewall/nat?.proplist=.id,chain,action,protocol,dst-address,dst-port,src-address,src-address-list,out-interface,to-addresses,connection-mark,comment,disabled'),
-        runtime.apiList('/ip/firewall/filter?.proplist=.id,chain,action,connection-mark,comment,disabled'),
-        runtime.apiList('/ip/firewall/raw?.proplist=.id,chain,action,protocol,dst-address,dst-port,comment,disabled'),
-        runtime.apiList('/ip/route?.proplist=.id,dst-address,gateway,routing-table,disabled'),
-        runtime.apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,disabled'),
-        runtime.apiList('/interface/wireguard/peers?.proplist=interface,allowed-address,disabled')
+        apiList('/ip/address?.proplist=.id,address,interface,comment,disabled'),
+        apiList('/ip/firewall/address-list?.proplist=.id,list,address,comment,disabled'),
+        apiList('/ip/firewall/mangle?.proplist=.id,chain,action,protocol,dst-address,dst-port,src-address-list,new-routing-mark,new-connection-mark,comment,disabled'),
+        apiList('/ip/firewall/nat?.proplist=.id,chain,action,protocol,dst-address,dst-port,src-address,src-address-list,out-interface,to-addresses,connection-mark,comment,disabled'),
+        apiList('/ip/firewall/filter?.proplist=.id,chain,action,connection-mark,comment,disabled'),
+        apiList('/ip/firewall/raw?.proplist=.id,chain,action,protocol,dst-address,dst-port,comment,disabled'),
+        apiList('/ip/route?.proplist=.id,dst-address,gateway,routing-table,disabled'),
+        apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,disabled'),
+        apiList('/interface/wireguard/peers?.proplist=interface,allowed-address,disabled')
     ]);
     const snapshot = { routes, rules, nats, mangles, filters };
     const result = new Map();
@@ -23,47 +24,48 @@ runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces) {
         try {
             const slots = [];
             for (const slot of runtime.wireguardDnsSlots(iface)) {
-                const ip = await runtime.ensureConsoleDnsAddress(iface.name, addresses, slot.secondary);
+                const ip = await runtime.ensureConsoleDnsAddress(iface.name, addresses, slot.secondary, session);
                 const comment = runtime.consoleDnsComment(iface.name, slot.secondary);
-                await runtime.ensureConsoleDnsVip(iface.name, ip, lists, comment);
+                await runtime.ensureConsoleDnsVip(iface.name, ip, lists, comment, session);
                 slots.push({ ...slot, ip, comment });
             }
             const ips = slots.map(slot => slot.ip);
             if (disabled) {
-                for (const slot of slots) await runtime.ensureDnsDown(slot.comment, slot.ip, raws);
-                await runtime.deleteConsoleDnsRules(iface.name, null, ['/ip/firewall/mangle', '/ip/firewall/nat', '/ip/firewall/filter']);
-                await runtime.deleteDnsGameRules(iface.name, 'route');
+                for (const slot of slots) await runtime.ensureDnsDown(slot.comment, slot.ip, raws, session);
+                await runtime.deleteConsoleDnsRules(iface.name, null, ['/ip/firewall/mangle', '/ip/firewall/nat', '/ip/firewall/filter'], session);
+                await runtime.deleteDnsGameRules(iface.name, 'route', session);
                 result.set(iface.name, { ips, ip: ips[0], state: 'off', detail: 'اینترفیس خاموش است و این DNS جواب نمی‌دهد' });
                 continue;
             }
             const comments = new Set(slots.map(slot => slot.comment));
             for (const row of raws) {
                 if (comments.has(row.comment) && row.action === 'drop' && row['.id']) {
-                    await runtime.deleteById('/ip/firewall/raw', row['.id']);
+                    await deleteById('/ip/firewall/raw', row['.id']);
                 }
             }
-            await runtime.ensureConsoleDnsExit(iface.name, snapshot);
-            await runtime.ensureMarkedDnsRules(iface.name, slots, snapshot);
-            await runtime.ensureDnsGameJoin(iface.name, slots);
-            await runtime.ensureDnsGameRoute(iface.name);
+            await runtime.ensureConsoleDnsExit(iface.name, snapshot, session);
+            await runtime.ensureMarkedDnsRules(iface.name, slots, snapshot, session);
+            await runtime.ensureDnsGameJoin(iface.name, slots, session);
+            await runtime.ensureDnsGameRoute(iface.name, session);
             const detail = runtime.tunnelDnsWarning(peers, iface.name, slots);
             result.set(iface.name, { ips, ip: ips[0], state: detail ? 'warn' : 'ready', detail });
         } catch (error) {
+            runtime.assertInterfaceSession(session);
             result.set(iface.name, { state: 'error', detail: error.message });
         }
     }
-    await runtime.ensureDirectOnlyDnsDrops(raws);
+    await runtime.ensureDirectOnlyDnsDrops(raws, session);
     const names = new Set(uplinks.map(iface => iface.name));
     const staleComment = comment => {
         const match = /^Exitflow dns ([A-Za-z0-9_.-]+)(?: secondary)?$/.exec(comment || '');
         return match && !names.has(match[1]);
     };
     for (const row of addresses) {
-        if (staleComment(row.comment) && row['.id']) await runtime.deleteById('/ip/address', row['.id']);
+        if (staleComment(row.comment) && row['.id']) await deleteById('/ip/address', row['.id']);
     }
     for (const row of lists) {
         if (row.list === runtime.CONSOLE_DNS_VIP_LIST && staleComment(row.comment) && row['.id']) {
-            await runtime.deleteById('/ip/firewall/address-list', row['.id']);
+            await deleteById('/ip/firewall/address-list', row['.id']);
         }
     }
     for (const [path, rows] of [
@@ -73,7 +75,7 @@ runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces) {
         ['/ip/firewall/raw', raws]
     ]) {
         for (const row of rows) {
-            if (staleComment(row.comment) && row['.id']) await runtime.deleteById(path, row['.id']);
+            if (staleComment(row.comment) && row['.id']) await deleteById(path, row['.id']);
         }
     }
     return result;
@@ -93,13 +95,14 @@ runtime.loadSavedConsoleDns = async function loadSavedConsoleDns(interfaces, rou
     runtime.publishInterfaces();
 };
 
-runtime.provisionConsoleDns = async function provisionConsoleDns(interfaces, router) {
+runtime.provisionConsoleDns = async function provisionConsoleDns(interfaces, router, session = runtime.interfaceToolSession(null)) {
+    runtime.assertInterfaceSession(session);
     const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name));
     const signature = 'dns5|' + uplinks.map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1')
         + ':' + runtime.wireguardDnsSlots(iface).map(slot => slot.upstream).join(',')).sort().join('|');
     if (signature === runtime.consoleDnsSignature) return true;
     const ticket = ++runtime.consoleDnsTicket;
-    const current = () => ticket === runtime.consoleDnsTicket && runtime.monitoring && runtime.getBaseUrl() === router;
+    const current = () => ticket === runtime.consoleDnsTicket && runtime.interfaceToolConnected(session) && runtime.getBaseUrl() === router;
     const paint = runtime.publishInterfaces;
     for (const iface of uplinks) {
         if (!runtime.interfaceDnsByName.get(iface.name)?.ips?.length) {
@@ -108,7 +111,7 @@ runtime.provisionConsoleDns = async function provisionConsoleDns(interfaces, rou
     }
     paint();
     try {
-        const map = await runtime.ensureConsoleDns(interfaces);
+        const map = await runtime.ensureConsoleDns(interfaces, session);
         if (!current()) return false;
         runtime.interfaceDnsByName = map;
         paint();

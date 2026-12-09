@@ -1,4 +1,5 @@
 import hmac
+from contextlib import nullcontext
 import json
 import re
 import shutil
@@ -91,8 +92,22 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/" or self.path == "/index.html":
-            candidates = (self.asset_path(name) for name in HTML_CANDIDATES)
-            html_file = next((path for path in candidates if os.path.isfile(path)), None)
+            updater = getattr(self.server, "desktop_updater", None)
+            # Capture the HTML and its version together so stale pages cannot confirm an update.
+            with updater.lock if updater else nullcontext():
+                candidates = (self.asset_path(name) for name in HTML_CANDIDATES)
+                html_file = next((path for path in candidates if os.path.isfile(path)), None)
+                if html_file:
+                    with open(html_file, "rb") as handle:
+                        content = handle.read().decode("utf-8")
+                    script = PROXY_INJECT_SCRIPT
+                    if updater:
+                        page_version = json.dumps(updater.status()["dashboard_version"])
+                        script += f"<script>window.exitflowDesktop = true;window.exitflowDesktopVersion = {page_version};</script>"
+                    if "<head>" in content:
+                        content = content.replace("<head>", "<head>" + script, 1)
+                    else:
+                        content = script + content
             if not html_file:
                 self.send_response(404)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -105,16 +120,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            with open(html_file, "rb") as f:
-                content = f.read().decode("utf-8")
-                script = PROXY_INJECT_SCRIPT
-                if getattr(self.server, "desktop_updater", None):
-                    script += "<script>window.exitflowDesktop = true;</script>"
-                if "<head>" in content:
-                    content = content.replace("<head>", "<head>" + script, 1)
-                else:
-                    content = script + content
-                self.wfile.write(content.encode("utf-8"))
+            self.wfile.write(content.encode("utf-8"))
         elif self.path == "/dashboard/desktop-update/installer":
             self.serve_desktop_installer()
         elif self.path.startswith("/dashboard/"):
@@ -216,6 +222,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     data = updater.check()
                 elif method == "POST" and self.path == "/dashboard/desktop-update/apply":
                     data = updater.apply(payload.get("version"))
+                elif method == "POST" and self.path == "/dashboard/desktop-update/confirm":
+                    data = updater.confirm(payload.get("version"))
+                elif method == "POST" and self.path == "/dashboard/desktop-update/rollback":
+                    data = updater.rollback()
                 else:
                     raise LookupError
             elif self.path == "/dashboard/server-agent":

@@ -99,11 +99,13 @@ runtime.testUplinkInternetPing = function testUplinkInternetPing(name, quiet = f
     return runtime.testPeerPath(name, null, runtime.interfacePingTarget, null, { quiet });
 };
 
-runtime.applyInterfaceDns = async function applyInterfaceDns() {
+runtime.applyInterfaceDns = async function applyInterfaceDns(session = runtime.interfaceToolSession(null)) {
+    runtime.assertInterfaceSession(session);
     await runtime.runInterfaceAction(async () => {
-        const [interfaces] = await runtime.readUplinks();
+        const [interfaces] = await runtime.readUplinks(session);
+        runtime.assertInterfaceSession(session);
         runtime.consoleDnsSignature = '';
-        const done = await runtime.provisionConsoleDns(interfaces, runtime.getBaseUrl());
+        const done = await runtime.provisionConsoleDns(interfaces, session.base, session);
         if (!done) throw new Error(runtime.uplinkStatus.textContent);
     });
 };

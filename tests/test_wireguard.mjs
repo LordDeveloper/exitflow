@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createInterfaceRequests } from '../frontend/src/features/interfaces/requests.js';
+import { register as restart } from '../frontend/src/features/interfaces/restart.js';
+import { register as peers } from '../frontend/src/features/interfaces/peers.js';
+import { register as apply } from '../frontend/src/features/interfaces/config-apply.js';
+import { register as parser } from '../frontend/src/features/interfaces/config-parser.js';
+import { register as dnsModel } from '../frontend/src/features/interfaces/dns-model.js';
+import { register as dnsRules } from '../frontend/src/features/interfaces/dns-rules.js';
+import { register as dnsMembership } from '../frontend/src/features/interfaces/dns-membership.js';
+import { register as dnsProvisioning } from '../frontend/src/features/interfaces/dns-provisioning.js';
+import { register as dnsCleanup } from '../frontend/src/features/interfaces/dns-cleanup.js';
+import { register as dnsGame } from '../frontend/src/features/interfaces/dns-game-routing.js';
+import { register as catalog } from '../frontend/src/features/interfaces/catalog-runtime.js';
+import { register as upstream } from '../frontend/src/features/interfaces/upstream.js';
+import { register as clientModel } from '../frontend/src/features/devices/client-model.js';
+import { createDevicePeerPath } from '../frontend/src/features/devices/peerPath.js';
+import { createInterfaceController } from '../frontend/src/features/interfaces/controller.js';
+import { createWireguardCollector } from '../frontend/src/features/devices/monitoring/wireguard.js';
+import { isTrue, asList, assertId, ipOnly } from '../frontend/src/shared/router/utilities.js';
+
+const wg = '/interface/wireguard';
+const nat = '/ip/firewall/nat';
+const key = 'A'.repeat(43) + '=';
+const otherKey = 'B'.repeat(43) + '=';
+const managedComment = 'ExitFlow peer ef12345678 SNAT 203.0.113.8';
+
+function fixture(seed = {}) {
+  const tables = new Map(Object.entries(structuredClone(seed)));
+  const calls = [];
+  let next = 100;
+  const session = { base: 'router-a', generation: 1, headers: { Authorization: 'first' } };
+  let active = session;
+  const runtime = {
+    monitoring: true, wireguardPath: wg, wireguardPeersPath: wg + '/peers',
+    uplinkRoutePath: '/ip/route', uplinkRoutesQuery: '?.proplist=.id,gateway',
+    newWireguardInterfaceTag: 'Exitflow WireGuard', upstreamInterfaceTag: 'Exitflow upstream',
+    interfaceToolSession: () => active,
+    getBaseUrl: () => active.base,
+    readInterfaceAddresses: async name => (tables.get('/ip/address') || []).filter(row => row.interface === name)
+      .map(row => ({ ...row, path: '/ip/address' })),
+    getMullvadUpstream: () => '', ensureUplinkNameIsUnusedByClients: async () => {},
+    isMullvadDefaultRoute: () => false, isDirectMullvadEndpointRoute: () => false,
+    readUplinks: async captured => { runtime.assertInterfaceSession(captured); return [tables.get(wg) || [], tables.get('/ip/route') || []]; },
+    readIfaceModemPolicy: async () => ({ byIface: new Map() }), writeIfaceModemEntry: async () => {},
+    ensureFibTable: async (_name, captured) => runtime.assertInterfaceSession(captured),
+    ensureAddressPrefixes: async (_list, _prefixes, _comment, captured) => runtime.assertInterfaceSession(captured),
+    moveItem: async (_path, _id, captured) => runtime.assertInterfaceSession(captured),
+    resetSpeedWindow() {}, confirmPanel: async () => true,
+    HANDSHAKE_FRESH_SEC: 180, endpointOf: row => row?.['endpoint-address'] || '',
+    loadWireguardSection: async () => {}, setPollStatus() {},
+    CONSOLE_DNS_SLOTS: [{ upstream: '1.1.1.1', secondary: false }, { upstream: '1.0.0.1', secondary: true }],
+    CONSOLE_DNS_NET: '172.31.253.', CONSOLE_DNS_BRIDGE: 'ef-dns', CONSOLE_DNS_VIP_LIST: 'ef-dns-vips',
+    CONSOLE_DNS_VPN_LIST: 'ef-vpn-clients', CONSOLE_DNS_ANCHOR: '192.0.2.255',
+    isClientAddressList: () => false, consoleDnsSignature: '', consoleDnsTicket: 0,
+    interfaceDnsByName: new Map(), publishInterfaces() {}, uplinkStatus: {},
+  };
+  const requests = createInterfaceRequests({ live: runtime, capture: () => active, asList, assertId,
+    request: async (path, method, body, _timeout, captured) => {
+      calls.push({ path, method, body, session: captured });
+      if (runtime.beforeRequest) await runtime.beforeRequest(path, method, body);
+      const base = path.split('?')[0];
+      if (method === 'GET') return structuredClone(tables.get(base) || []);
+      if (method === 'PUT') {
+        const row = { ...body, '.id': '*' + (++next).toString(16).toUpperCase() };
+        tables.set(base, [...(tables.get(base) || []), row]);
+        return row;
+      }
+      const resource = base.slice(0, base.lastIndexOf('/'));
+      const id = base.slice(base.lastIndexOf('/') + 1);
+      const rows = tables.get(resource) || [];
+      if (method === 'DELETE') tables.set(resource, rows.filter(row => row['.id'] !== id));
+      else Object.assign(rows.find(row => row['.id'] === id) || {}, body);
+      return {};
+    } });
+  runtime.interfaceRequestService = requests;
+  runtime.interfaceRequests = requests.bind;
+  runtime.assertInterfaceSession = requests.assertCurrent;
+  runtime.interfaceToolConnected = requests.current;
+  runtime.apiFetch = (path, method = 'GET', body = null, timeout, captured = active) => requests.bind(captured).apiFetch(path, method, body, timeout);
+  runtime.apiList = path => requests.bind().apiList(path);
+  runtime.deviceRequests = { bind: captured => ({ ...requests.bind(captured || active), assertCurrent: () => requests.assertCurrent(captured || active) }) };
+  for (const register of [parser, catalog, restart, peers, apply, dnsModel, dnsRules, dnsMembership, dnsCleanup, dnsGame, dnsProvisioning, upstream, clientModel]) register(runtime);
+  return { runtime, session, calls, tables, switchRouter: () => { active = { ...session, generation: 2, headers: { Authorization: 'second' } }; } };
+}
+
+const iface = { '.id': '*A', name: 'wg-test', 'listen-port': '51820', 'private-key': key };
+const peer = { '.id': '*B', interface: iface.name, comment: managedComment, 'public-key': key, 'allowed-address': '192.0.2.0/24' };
+const config = () => ({ settings: {}, addresses: [], peers: [{ id: '*B', fields: { 'public-key': key, 'allowed-address': '192.0.2.0/24' } }] });
+
+test('power action rejects stale sessions before any router request', async () => {
+  const f = fixture({ [wg]: [iface] });
+  f.switchRouter();
+  await assert.rejects(f.runtime.setPeerDisabledState(iface.name, true, undefined, f.session), /اتصال/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('restart never enables another router after connection changes during delay', async () => {
+  const f = fixture({ [wg]: [iface] });
+  f.runtime.beforeRequest = (_path, method) => { if (method === 'PATCH') setTimeout(f.switchRouter, 20); };
+  await assert.rejects(f.runtime.bounceWireGuardInterface(iface.name, f.session), /اتصال/);
+  assert.equal(f.calls.filter(call => call.method === 'PATCH').length, 1);
+  assert.ok(f.calls.every(call => call.session === f.session));
+});
+
+test('managed peer removal deletes client-tunnel SNAT and preserves unrelated rules', async () => {
+  const f = fixture({ [wg + '/peers']: [peer],
+    '/ip/address': [{ '.id': '*C', interface: iface.name, address: '10.9.0.2/32', comment: managedComment }],
+    [nat]: [{ '.id': '*D', comment: managedComment, 'out-interface': iface.name, chain: 'srcnat', action: 'src-nat', 'to-addresses': '10.9.0.2', 'dst-address': peer['allowed-address'] },
+      { '.id': '*E', comment: managedComment, 'out-interface': 'other', chain: 'srcnat', action: 'src-nat', 'to-addresses': '203.0.113.8', 'dst-address': peer['allowed-address'] }] });
+  f.runtime.serverExitsForRemoval = async () => [];
+  f.runtime.removeServerExits = async () => {};
+  await f.runtime.removeWireguardPeer({ ...iface, session: f.session }, peer);
+  assert.deepEqual(f.tables.get(nat).map(row => row['.id']), ['*E']);
+  assert.equal(f.tables.get(wg + '/peers').length, 0);
+  assert.equal(f.tables.get('/ip/address').length, 0);
+});
+
+for (const mode of ['manual', 'file']) {
+  test(`shared ${mode} apply rejects managed public-key edits before writes`, async () => {
+    const f = fixture({ [wg]: [iface], [wg + '/peers']: [peer] });
+    const value = config();
+    if (mode === 'file') { value.peer = { ...value.peers[0].fields, 'public-key': otherKey }; delete value.peers; }
+    else value.peers[0].fields['public-key'] = otherKey;
+    await assert.rejects(f.runtime.applyExitConfig(value, iface.name, iface, false, undefined, f.session), /Public key/);
+    assert.ok(f.calls.every(call => call.method === 'GET'));
+  });
+}
+
+test('shared apply blocks managed private-key replacement and duplicate keys on ordinary edits', async () => {
+  for (const managed of [true, false]) {
+    const f = fixture({ [wg]: [iface, ...(managed ? [] : [{ ...iface, '.id': '*F', name: 'other', 'private-key': otherKey }])],
+      [wg + '/peers']: [{ ...peer, comment: managed ? managedComment : '' }] });
+    const value = config(); value.settings['private-key'] = otherKey;
+    await assert.rejects(f.runtime.applyExitConfig(value, iface.name, iface, false, undefined, f.session), managed ? /Private key/ : /PrivateKey/);
+    assert.ok(f.calls.every(call => call.method === 'GET'));
+  }
+});
+
+test('imported DNS survives metadata and legacy interface classification', async () => {
+  const f = fixture();
+  const value = { settings: {}, addresses: [], peers: [], dns: ['9.9.9.9', '149.112.112.112'] };
+  await f.runtime.applyExitConfig(value, 'imported', null, true, f.runtime.upstreamInterfaceTag, f.session);
+  const row = f.tables.get(wg)[0];
+  assert.equal(f.runtime.isManagedWireguardInterface(row), true);
+  assert.deepEqual(f.runtime.wireguardDnsSlots(row).map(slot => slot.upstream), value.dns);
+});
+
+test('interface rename persists modem policy under new name then removes old entry', async () => {
+  const f = fixture({ [wg]: [iface], [wg + '/peers']: [{ ...peer, comment: '' }] });
+  const writes = [];
+  f.runtime.retargetConsoleDns = async (_old, _name, captured) => assert.equal(captured, f.session);
+  f.runtime.readIfaceModemPolicy = async () => ({ byIface: new Map([[iface.name, 'smart:default']]) });
+  f.runtime.writeIfaceModemEntry = async (...args) => writes.push(args);
+  await f.runtime.applyExitConfig(config(), 'renamed', iface, false, undefined, f.session);
+  assert.deepEqual(writes, [['iface', 'renamed', 'smart:default', f.session], ['iface', iface.name, '', f.session]]);
+});
+
+test('DNS reconciliation patches both existing UDP/TCP upstream targets without duplicates', async () => {
+  const f = fixture();
+  const comment = f.runtime.consoleDnsComment(iface.name);
+  const nats = ['udp', 'tcp'].map((protocol, index) => ({ '.id': '*' + (index + 1), comment, chain: 'dstnat', action: 'dst-nat', protocol, 'dst-address': '172.31.253.1', 'to-addresses': '1.1.1.1' }));
+  f.tables.set(nat, nats);
+  await f.runtime.ensureMarkedDnsRules(iface.name, [{ ip: '172.31.253.1', upstream: '9.9.9.9', comment }], { nats, mangles: [], filters: [] }, f.session);
+  assert.deepEqual(nats.map(row => row['to-addresses']), ['9.9.9.9', '9.9.9.9']);
+  assert.equal(f.calls.filter(call => call.path === nat && call.method === 'PUT').length, 0);
+});
+
+test('DNS provisioning aborts on session change and sends no requests to replacement router', async () => {
+  const f = fixture();
+  f.runtime.beforeRequest = () => f.switchRouter();
+  await assert.rejects(f.runtime.ensureConsoleDns([iface], f.session), /اتصال/);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].session, f.session);
+});
+
+test('complete DNS provisioning and cleanup use captured session for every request', async () => {
+  const f = fixture();
+  const result = await f.runtime.ensureConsoleDns([iface], f.session);
+  assert.notEqual(result.get(iface.name).state, 'error');
+  assert.ok(f.calls.length > 20);
+  assert.ok(f.calls.every(call => call.session === f.session));
+  await f.runtime.removeConsoleDns(iface.name, f.session);
+  assert.ok(f.calls.every(call => call.session === f.session));
+});
+
+test('DNS provisioning stops after a late session change during rule creation', async () => {
+  const f = fixture();
+  f.runtime.beforeRequest = (path, method) => {
+    if (path === '/ip/firewall/mangle' && method === 'PUT') f.switchRouter();
+  };
+  await assert.rejects(f.runtime.ensureConsoleDns([iface], f.session), /اتصال/);
+  assert.equal(f.calls.at(-1).path, '/ip/firewall/mangle');
+  assert.ok(f.calls.length > 10);
+  assert.ok(f.calls.every(call => call.session === f.session));
+});
+
+test('upstream failure rolls back newly created default route and NAT', async () => {
+  const f = fixture({ [wg]: [iface], [wg + '/peers']: [{ ...peer, 'endpoint-address': '203.0.113.8' }] });
+  f.runtime.disableLegacyRelayFailover = async () => { throw new Error('scheduler failed'); };
+  await assert.rejects(f.runtime.saveMullvadUpstream(iface.name, f.session), /scheduler failed/);
+  assert.deepEqual(f.tables.get(nat), []);
+  assert.deepEqual(f.tables.get('/ip/route'), []);
+});
+
+test('upstream rollback restores existing default routes without deleting them', async () => {
+  const original = { '.id': '*D', 'routing-table': 'mv2tr', 'dst-address': '0.0.0.0/0', gateway: 'old', comment: 'owned' };
+  const f = fixture({ [wg]: [iface, { ...iface, '.id': '*E', name: 'old' }],
+    [wg + '/peers']: [{ ...peer, 'endpoint-address': '203.0.113.8' }], '/ip/route': [original] });
+  f.runtime.isMullvadDefaultRoute = row => row['routing-table'] === 'mv2tr';
+  f.runtime.disableLegacyRelayFailover = async () => { throw new Error('scheduler failed'); };
+  await assert.rejects(f.runtime.saveMullvadUpstream(iface.name, f.session), /scheduler failed/);
+  assert.deepEqual(f.tables.get('/ip/route'), [original]);
+  assert.deepEqual(f.tables.get(nat), []);
+});
+
+test('generic masquerade repair never moves ahead of managed source NAT', async () => {
+  const f = fixture({ [wg + '/peers']: [peer], [nat]: [{ '.id': '*D', chain: 'srcnat', action: 'src-nat', 'out-interface': iface.name }] });
+  const router = { ...f.runtime.interfaceRequests(f.session), session: f.session, assertCurrent: () => {}, moveItem: () => assert.fail('must not reorder NAT') };
+  const path = createDevicePeerPath({ isTrue, isExitIfaceName: () => true, handshakeInfo: () => ({ ok: true }), ipOnly,
+    endpointOf: () => '', isIpv4: () => false, normPrefix: value => value, markOf: () => '', sameIp: () => false, assertId,
+    upstream: () => 'exit' }, { bind: () => router }, { ensureFibTable: async () => {} }, { placePolicyMangle: async () => {} });
+  await path.ensurePeerDataPath(iface.name, f.session);
+  assert.equal(f.tables.get(nat)[0].action, 'src-nat');
+  assert.equal(f.tables.get(nat)[1].action, 'masquerade');
+});
+
+test('health ignores disabled peers and never combines another peer RX with fresh handshake', () => {
+  const { runtime } = fixture();
+  const fresh = { 'last-handshake': '1s', rx: '0', 'endpoint-address': '203.0.113.1' };
+  const stale = { 'last-handshake': '1h', rx: '99', 'endpoint-address': '203.0.113.2' };
+  assert.equal(runtime.handshakeInfo([fresh, stale]).ok, false);
+  assert.equal(runtime.handshakeInfo([{ ...fresh, rx: '99', disabled: 'yes' }]).ok, false);
+  const healthy = { ...stale, 'last-handshake': '2s' };
+  assert.equal(runtime.handshakeInfo([fresh, healthy]).ok, true);
+  assert.equal(runtime.handshakeInfo([fresh, healthy]).endpoint, healthy['endpoint-address']);
+});
+
+test('client collector marks disabled or down interfaces unhealthy despite fresh peer handshake', async () => {
+  for (const status of [{ disabled: 'yes' }, { running: 'false' }]) {
+    const row = { ...iface, name: 'exit', ...status };
+    const f = fixture({ [wg]: [row], '/interface': [row], [wg + '/peers']: [{ interface: 'exit', 'last-handshake': '1s', rx: '100' }] });
+    const state = { gameTestHostReady: true, sstpInterfaces: new Map() };
+    const noop = () => {};
+    const collector = createWireguardCollector({ state, isTrue, ipOnly, isIpv4: () => true,
+      isManagedWireguardInterface: () => true, isExitIfaceName: () => true, readMvExitPolicy: () => new Map(),
+      handshakeInfo: f.runtime.handshakeInfo, comparePeersByPing: () => 0, markOf: () => '',
+      isClientRouteTarget: () => false, isClientAddressList: () => false, isSstp: () => false,
+      peerFromGameList: () => '', describePeer: () => '', clientsForPeer: () => [], gameSplitClients: () => [],
+      isListedWireGuardPeer: () => true, paintSstp: noop, flushFreshDnsClients: noop,
+      noteConsoleDnsUse: noop, publishNavigation: noop, syncInstalledRelays: () => false,
+      updateRelayCardStats: noop, updateSummaryStatus: noop },
+    { bind: () => ({ ...f.runtime.interfaceRequests(f.session), assertCurrent: noop }) },
+    { interfaces: () => ({ stats: new Map(), portRates: new Map(), advanced: false }) });
+    await collector.loadWireguardSection(1000, f.session);
+    assert.equal(state.wgInterfaces[0].handshakeOk, false);
+    assert.equal(state.wgCatalog[0].health.ok, false);
+  }
+});
+
+test('controller exposes server tunnel creation and managed peer creation with draft session', async () => {
+  const f = fixture();
+  const opened = [];
+  const state = { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [iface] };
+  f.runtime.readInterfacePeers = async () => [];
+  f.runtime.readToolInterface = async captured => { assert.equal(captured.generation, 1); return iface; };
+  f.runtime.openTunnelCreate = async (...args) => opened.push(args);
+  const { bridge } = createInterfaceController({ state, hooks: f.runtime });
+  await bridge.action('createTunnel', 1);
+  const draft = await bridge.peers(1, iface.name);
+  await bridge.managedPeer(draft.token);
+  assert.deepEqual(opened, [['wireguard'], ['wireguard', iface]]);
+  f.switchRouter();
+  await assert.rejects(bridge.managedPeer(draft.token), /اتصال/);
+  assert.equal(opened.length, 2);
+});

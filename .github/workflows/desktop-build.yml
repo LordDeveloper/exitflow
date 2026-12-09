@@ -2,9 +2,32 @@ name: Build Exitflow Desktop
 
 on:
   workflow_call:
+    inputs:
+      cold_cache:
+        type: boolean
+        default: false
+      python_version:
+        type: string
+        default: '3.12.9'
+      node_version:
+        type: string
+        default: '22.13.0'
+      dashboard_artifact:
+        type: string
+        default: exitflow-dashboard
+    outputs:
+      linux_artifact:
+        description: Linux installer artifact name
+        value: exitflow-linux-amd64.deb
+      windows_artifact:
+        description: Windows installer artifact name
+        value: Exitflow-Windows-x64-Setup.exe
 
 permissions:
   contents: read
+
+env:
+  PIP_NO_CACHE_DIR: ${{ inputs.cold_cache && '1' || '0' }}
 
 jobs:
   desktop:
@@ -20,11 +43,11 @@ jobs:
             asset: Exitflow-Windows-x64-Setup.exe
     steps:
       - uses: actions/checkout@v4
+      - id: start
+        run: python packaging/build_inputs.py start
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements-desktop.txt
+          python-version: ${{ inputs.python_version }}
       - name: Set version
         shell: bash
         run: |
@@ -33,32 +56,64 @@ jobs:
             version="${GITHUB_REF_NAME#v}"
           fi
           echo "EXITFLOW_VERSION=$version" >> "$GITHUB_ENV"
-      - name: Install build dependencies
-        run: python -m pip install -r requirements-desktop.txt
-      - uses: actions/setup-node@v4
+      - name: Download compiled dashboard before installer lookup
+        uses: actions/download-artifact@v4
         with:
-          node-version: "22"
+          name: ${{ inputs.dashboard_artifact }}
+          path: web-dist
+      - name: Fingerprint exact Linux installer inputs
+        id: key
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          test -s web-dist/index.html
+          packager=$(dpkg-deb --version | head -n 1)
+          python packaging/build_inputs.py key --component desktop --version "$EXITFLOW_VERSION" --toolchain "$packager"
+      - name: Restore exact Linux installer
+        id: installer
+        if: ${{ runner.os == 'Linux' && !inputs.cold_cache }}
+        uses: actions/cache@v4
+        with:
+          path: release-assets/exitflow-linux-amd64.deb
+          key: installer-linux-${{ runner.arch }}-${{ steps.key.outputs.hash }}
+      - id: pip
+        if: ${{ !inputs.cold_cache && steps.installer.outputs.cache-hit != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/AppData/Local/pip/Cache
+          key: pip-desktop-${{ runner.os }}-${{ inputs.python_version }}-${{ hashFiles('requirements*.txt', 'packaging/*lock*') }}
+      - name: Install build dependencies
+        if: steps.installer.outputs.cache-hit != 'true'
+        run: python -m pip install -c packaging/requirements-build.lock -r requirements-desktop.txt
+      - uses: actions/setup-node@v4
+        if: steps.installer.outputs.cache-hit != 'true'
+        with:
+          node-version: ${{ inputs.node_version }}
       - name: Test dashboard services and Python on the target OS
+        if: steps.installer.outputs.cache-hit != 'true'
         shell: bash
         run: |
           python -m unittest discover -s tests
           node --test tests/test_sstp.mjs tests/test_sstp_ids.mjs
-      - name: Download compiled dashboard
-        uses: actions/download-artifact@v4
-        with:
-          name: exitflow-dashboard
-          path: web-dist
       - name: Bundle Exitflow
+        if: steps.installer.outputs.cache-hit != 'true'
         shell: bash
         run: |
           test -s web-dist/index.html
           python packaging/build_desktop.py "$EXITFLOW_VERSION"
           python packaging/validate_desktop.py
-      - name: Package and test on Linux
+      - name: Package Linux installer on cache miss
+        if: runner.os == 'Linux' && steps.installer.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash packaging/build_deb.sh "$EXITFLOW_VERSION"
+      - name: Freshly install and smoke-test Linux installer
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          bash packaging/build_deb.sh "$EXITFLOW_VERSION"
+          test -s release-assets/exitflow-linux-amd64.deb
+          test "$(dpkg-deb -f release-assets/exitflow-linux-amd64.deb Version)" = "$EXITFLOW_VERSION"
           sudo apt-get update
           sudo apt-get install -y xvfb ./release-assets/exitflow-linux-amd64.deb
           xvfb-run -a /usr/bin/exitflow --smoke-test
@@ -70,6 +125,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet publish packaging/windows/Exitflow.csproj -c Release -r win-x64 --self-contained true "-p:Version=$env:EXITFLOW_VERSION" -o dist/Exitflow
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item dist/exitflow-backend dist/Exitflow/backend
@@ -79,6 +136,9 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          $bootstrapper = (Get-FileHash packaging/MicrosoftEdgeWebview2Setup.exe -Algorithm SHA256).Hash
+          $inno = (Get-Item $iscc).VersionInfo.FileVersion
+          "Windows installer cache disabled: .NET 8.0.x/NuGet, evergreen WebView2 and Inno Setup are not locked. Actual SDK: $sdk; Inno Setup: $inno; WebView2 SHA256: $bootstrapper. Rebuilding and testing this installer." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           & $iscc "/DAppVersion=$env:EXITFLOW_VERSION" "packaging\exitflow.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = Join-Path $env:RUNNER_TEMP Exitflow
@@ -91,3 +151,6 @@ jobs:
           name: ${{ matrix.asset }}
           path: release-assets/${{ matrix.asset }}
           if-no-files-found: error
+      - name: Measure desktop job
+        if: always()
+        run: python packaging/build_inputs.py summary --started "${{ steps.start.outputs.time }}" --cache "installer=${{ steps.installer.outputs.cache-hit }} pip=${{ steps.pip.outputs.cache-hit }}" --path release-assets

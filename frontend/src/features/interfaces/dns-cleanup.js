@@ -19,8 +19,8 @@ runtime.removeConsoleDns = async function removeConsoleDns(name, session = runti
     }
     runtime.interfaceDnsByName.delete(name);
     runtime.consoleDnsSignature = '';
-    try { await runtime.deleteDnsGameRules(name); } catch { /* removal of the game path is retried with the next provisioning pass */ }
-    try { await runtime.syncConsoleDnsClients(); } catch { /* the next provisioning pass rebuilds the client list */ }
+    try { await runtime.deleteDnsGameRules(name, 'all', session); } catch { runtime.assertInterfaceSession(session); }
+    try { await runtime.syncConsoleDnsClients(undefined, session); } catch { runtime.assertInterfaceSession(session); }
 };
 
 runtime.dnsGameList = function dnsGameList(name) {
@@ -36,27 +36,29 @@ runtime.isDnsGameComment = function isDnsGameComment(comment, name, kind = 'all'
     return true;
 };
 
-runtime.deleteDnsGameRules = async function deleteDnsGameRules(name, kind = 'all') {
+runtime.deleteDnsGameRules = async function deleteDnsGameRules(name, kind = 'all', session = runtime.interfaceToolSession(null)) {
+    const { apiList, deleteById } = runtime.interfaceRequests(session);
     const [mangles, filters, lists] = await Promise.all([
-        runtime.apiList('/ip/firewall/mangle?.proplist=.id,comment'),
-        runtime.apiList('/ip/firewall/filter?.proplist=.id,comment'),
-        kind === 'route' ? Promise.resolve([]) : runtime.apiList('/ip/firewall/address-list?.proplist=.id,list')
+        apiList('/ip/firewall/mangle?.proplist=.id,comment'),
+        apiList('/ip/firewall/filter?.proplist=.id,comment'),
+        kind === 'route' ? Promise.resolve([]) : apiList('/ip/firewall/address-list?.proplist=.id,list')
     ]);
     for (const row of mangles) {
-        if (row['.id'] && runtime.isDnsGameComment(row.comment, name, kind)) await runtime.deleteById('/ip/firewall/mangle', row['.id']);
+        if (row['.id'] && runtime.isDnsGameComment(row.comment, name, kind)) await deleteById('/ip/firewall/mangle', row['.id']);
     }
     for (const row of filters) {
-        if (row['.id'] && runtime.isDnsGameComment(row.comment, name, kind)) await runtime.deleteById('/ip/firewall/filter', row['.id']);
+        if (row['.id'] && runtime.isDnsGameComment(row.comment, name, kind)) await deleteById('/ip/firewall/filter', row['.id']);
     }
     if (kind === 'route') return;
     for (const row of lists) {
-        if (row.list === runtime.dnsGameList(name) && row['.id']) await runtime.deleteById('/ip/firewall/address-list', row['.id']);
+        if (row.list === runtime.dnsGameList(name) && row['.id']) await deleteById('/ip/firewall/address-list', row['.id']);
     }
 };
 
-runtime.ensureDnsGameJoin = async function ensureDnsGameJoin(name, slots) {
+runtime.ensureDnsGameJoin = async function ensureDnsGameJoin(name, slots, session = runtime.interfaceToolSession(null)) {
+    const { apiList } = runtime.interfaceRequests(session);
     const comment = 'Exitflow dns game join ' + name;
-    const mangles = await runtime.apiList('/ip/firewall/mangle?.proplist=.id,action,protocol,dst-address,comment,disabled');
+    const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,action,protocol,dst-address,comment,disabled');
     for (const slot of slots) {
         for (const protocol of ['udp', 'tcp']) {
             const existing = mangles.find(row => row.comment === comment && row.action === 'add-src-to-address-list'
@@ -73,7 +75,7 @@ runtime.ensureDnsGameJoin = async function ensureDnsGameJoin(name, slots) {
                 'src-address-list': '!' + runtime.CONSOLE_DNS_VPN_LIST,
                 passthrough: 'yes',
                 comment
-            });
+            }, session);
         }
     }
 };

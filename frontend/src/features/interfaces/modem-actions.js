@@ -32,7 +32,8 @@ runtime.setDefaultModemFromCard = async function setDefaultModemFromCard(modem, 
     return failed;
 };
 
-runtime.changeInterfaceModem = async function changeInterfaceModem(name, choice) {
+runtime.changeInterfaceModem = async function changeInterfaceModem(name, choice, session = runtime.interfaceToolSession(null)) {
+    runtime.assertInterfaceSession(session);
     const previous = runtime.ifaceModemPolicy.byIface.get(name) || '';
     if (!runtime.monitoring || runtime.interfaceBusy || runtime.relayBusy || runtime.interfacePingAllBusy || runtime.chrDhcpBusy) return;
     const router = runtime.getBaseUrl();
@@ -47,9 +48,9 @@ runtime.changeInterfaceModem = async function changeInterfaceModem(name, choice)
                 throw new Error('این مودم الان در دسترس نیست.');
             }
             if (!runtime.monitoring || runtime.getBaseUrl() !== router) return false;
-            await runtime.saveIfaceModemChoice(name, key, previous, router, choice !== runtime.SMART_MODEM_OPTION);
+            await runtime.saveIfaceModemChoice(name, key, previous, router, choice !== runtime.SMART_MODEM_OPTION, session);
             runtime.smartModemChecks.delete(name);
-            await runtime.loadInterfacePanel();
+            await runtime.loadInterfacePanel({}, session);
             runtime.showRelayToast(heading, runtime.ifaceModemNote(name));
         } catch (error) {
             runtime.showRelayToast(heading, error.message, true);

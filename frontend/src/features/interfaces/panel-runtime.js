@@ -36,7 +36,7 @@ runtime.loadInterfacePanel = async function loadInterfacePanel({ provisionDns = 
         await runtime.loadSavedConsoleDns(interfaces, router, session);
         runtime.assertInterfaceSession(session);
         if (!runtime.monitoring || runtime.getBaseUrl() !== router) return false;
-        return provisionDns ? await runtime.provisionConsoleDns(interfaces, router) : true;
+        return provisionDns ? await runtime.provisionConsoleDns(interfaces, router, session) : true;
     } catch (error) {
         try { runtime.assertInterfaceSession(session); } catch { return false; }
         runtime.uplinkStatus.textContent = error.message;

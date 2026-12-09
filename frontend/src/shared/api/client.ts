@@ -1,6 +1,7 @@
 export interface DesktopUpdateStatus {
   installed_version: string;
   dashboard_version: string;
+  can_rollback: boolean;
 }
 
 export async function getDesktopUpdateStatus(signal: AbortSignal): Promise<DesktopUpdateStatus> {
@@ -22,5 +23,6 @@ export async function getDesktopUpdateStatus(signal: AbortSignal): Promise<Deskt
   return {
     installed_version: String(result.installed_version),
     dashboard_version: String(result.dashboard_version),
+    can_rollback: 'can_rollback' in result && result.can_rollback === true,
   };
 }

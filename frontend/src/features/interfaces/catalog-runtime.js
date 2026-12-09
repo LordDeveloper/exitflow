@@ -13,7 +13,8 @@ runtime.isNewWireguardInterface = function isNewWireguardInterface(iface) {
 };
 
 runtime.isManagedWireguardInterface = function isManagedWireguardInterface(iface) {
-    return runtime.isNewWireguardInterface(iface) || iface.comment === runtime.upstreamInterfaceTag;
+    return runtime.isNewWireguardInterface(iface) || iface.comment === runtime.upstreamInterfaceTag
+        || String(iface.comment || '').startsWith(runtime.upstreamInterfaceTag + ' ');
 };
 
 runtime.isExitIfaceName = function isExitIfaceName(name) {

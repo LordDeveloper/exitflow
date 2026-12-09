@@ -27,7 +27,10 @@ def main() -> int:
         return 1
 
     shutil.copy2(RELAYS_SRC, RELAYS_COPY)
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade", "pyinstaller"])
+    subprocess.check_call([
+        sys.executable, "-m", "pip", "install", "PyInstaller==6.22.3",
+        "-c", str(ROOT / "packaging" / "requirements-build.lock"),
+    ])
 
     # Windows uses ; as the add-data separator, Unix uses :
     sep = ";" if os.name == "nt" else ":"

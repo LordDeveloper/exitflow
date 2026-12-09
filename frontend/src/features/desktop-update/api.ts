@@ -2,6 +2,7 @@ export interface UpdateCheck {
   mode: string;
   version: string;
   bytes: number;
+  reason: string;
 }
 
 async function updateRequest(path: string, version?: string): Promise<unknown> {
@@ -31,11 +32,20 @@ export async function checkDesktopUpdate(): Promise<UpdateCheck> {
   if (['current', 'incremental', 'installer'].includes(result.mode) && !version) {
     throw new Error('Missing desktop update version');
   }
-  return { mode: result.mode, version, bytes };
+  const reason = 'reason' in result && typeof result.reason === 'string' ? result.reason : '';
+  return { mode: result.mode, version, bytes, reason };
 }
 
 export async function applyDesktopUpdate(version: string): Promise<void> {
   await updateRequest('apply', version);
+}
+
+export async function confirmDesktopUpdate(version: string): Promise<void> {
+  await updateRequest('confirm', version);
+}
+
+export async function rollbackDesktopUpdate(): Promise<void> {
+  await updateRequest('rollback', '');
 }
 
 export async function downloadDesktopInstaller(): Promise<void> {

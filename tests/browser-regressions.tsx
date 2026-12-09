@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { InterfacesPanel } from '../frontend/src/features/interfaces/InterfacesPanel';
 import { SstpEditor } from '../frontend/src/features/sstp/SstpEditor';
+import { DesktopVersion } from '../frontend/src/features/desktop-update/DesktopVersion';
+import { DesktopUpdate } from '../frontend/src/features/desktop-update/DesktopUpdate';
+import { rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const container = document.getElementById('test-root')!;
@@ -33,9 +36,10 @@ async function interfaces() {
   check(document.querySelectorAll('article.client-card').length === cards.length, 'Every interface must render');
   for (const card of cards) {
     const article = [...document.querySelectorAll('article.client-card')].find(node => node.querySelector('strong')?.textContent === card.name)!;
-    const peers = [...article.querySelectorAll('button')].find(button => button.textContent === 'peerها');
+    const peers = article.querySelector<HTMLButtonElement>('button[data-icon="peers"]');
     check(Boolean(peers) === card.isNew, `Peer management classification: ${card.name}`);
     if (peers) {
+      check(peers.querySelector('svg') && peers.title && peers.getAttribute('aria-label'), 'Peer icon has an accessible label and title');
       await act(async () => peers.click());
       check(opened.at(-1) === card.name, 'Peer manager must receive the selected interface');
       check(document.getElementById('wireguardPeerManager')?.hasAttribute('open'), 'Peer manager must open');
@@ -82,9 +86,41 @@ async function sstp() {
   results.push('SSTP editor defaults, saved values, password requirements and path selection');
 }
 
+async function desktopUpdate() {
+  const originalFetch = window.fetch;
+  const calls: { url: string; body: string; method: string }[] = [];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  Object.assign(window, { exitflowDesktop: true, exitflowDesktopVersion: '1.0.0' });
+  window.fetch = async (url, options) => {
+    calls.push({ url: String(url), body: String(options?.body || ''), method: options?.method || 'GET' });
+    const data = String(url).endsWith('/status')
+      ? { installed_version: '0.9.0', dashboard_version: '2.0.0', can_rollback: true }
+      : String(url).endsWith('/check')
+        ? { mode: 'installer', version: '3.0.0', reason: 'runtime_changed' } : {};
+    return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><DesktopVersion /><DesktopUpdate /></QueryClientProvider>));
+    check(calls.some(call => call.url.endsWith('/confirm') && JSON.parse(call.body).version === '1.0.0'), 'Mount confirms the served page identity');
+    check(!calls.some(call => call.url.endsWith('/confirm') && JSON.parse(call.body).version === '2.0.0'), 'Stale page never confirms a later status version');
+    await act(async () => document.getElementById('desktopUpdateBtn')!.click());
+    const dialog = document.getElementById('desktopUpdateDialog')!;
+    check(dialog.textContent?.includes('اجزای اجرایی برنامه تغییر کرده‌اند.'), 'Installer fallback explains the concrete reason');
+    check([...dialog.querySelectorAll('button')].some(button => button.textContent === 'بازگشت به داشبورد قبلی'), 'Previous dashboard rollback is exposed');
+    await rollbackDesktopUpdate();
+    check(calls.some(call => call.url.endsWith('/rollback') && call.method === 'POST'), 'Rollback uses the POST transport');
+    results.push('Desktop mount identity, installer reason and rollback transport');
+  } finally {
+    await act(async () => root.render(null));
+    client.clear(); window.fetch = originalFetch;
+    delete window.exitflowDesktop; delete window.exitflowDesktopVersion;
+  }
+}
+
 try {
   await interfaces();
   await sstp();
+  await desktopUpdate();
   Object.assign(window, { regressionResult: { passed: results } });
 } catch (error) {
   Object.assign(window, { regressionResult: { error: error instanceof Error ? error.stack : String(error) } });

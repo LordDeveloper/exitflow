@@ -5,7 +5,7 @@ export function register(runtime) {
 runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session = runtime.interfaceToolSession(null)) {
     const { apiFetch, apiList } = runtime.interfaceRequests(session);
     const [[interfaces, routes], peers, nats, mvips] = await Promise.all([
-        runtime.readUplinks(),
+        runtime.readUplinks(session),
         apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address,disabled'),
         apiList('/ip/firewall/nat?.proplist=chain,action,out-interface,disabled,src-address,dst-address,src-address-list,dst-address-list'),
         apiList('/ip/firewall/address-list?list=MVIPs&.proplist=address,disabled')
@@ -55,11 +55,13 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
         if (!nats.some(row => row.chain === 'srcnat' && row.action === 'masquerade'
             && row['out-interface'] === name && !isTrue(row.disabled)
             && !['src-address', 'dst-address', 'src-address-list', 'dst-address-list'].some(key => row[key]))) {
-            await apiFetch('/ip/firewall/nat', 'PUT', {
+            const created = await apiFetch('/ip/firewall/nat', 'PUT', {
                 chain: 'srcnat', action: 'masquerade', 'out-interface': name, comment: 'Exitflow Mullvad uplink'
             });
+            const id = asId(created);
+            if (id) createdPaths.push('/ip/firewall/nat/' + assertId(id));
         }
-        await runtime.ensureFibTable('mv2tr');
+        await runtime.ensureFibTable('mv2tr', session);
         const primary = defaults.find(route => route.comment === runtime.upstreamRouteTag)
             || defaults.find(route => route.gateway === name) || defaults[0];
         async function changeRoute(route, patch) {
@@ -95,11 +97,13 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
                 await changeRoute(route, { disabled: 'yes' });
             }
         } else {
-            await apiFetch(runtime.uplinkRoutePath, 'PUT', {
+            const created = await apiFetch(runtime.uplinkRoutePath, 'PUT', {
                 'dst-address': '0.0.0.0/0', 'routing-table': 'mv2tr', gateway: name, comment: runtime.upstreamRouteTag
             });
+            const id = asId(created);
+            if (id) createdPaths.push(runtime.uplinkRoutePath + '/' + assertId(id));
         }
-        await runtime.disableLegacyRelayFailover();
+        await runtime.disableLegacyRelayFailover(session);
     } catch (error) {
         let restoreFailed = false;
         for (const path of createdPaths.reverse()) {

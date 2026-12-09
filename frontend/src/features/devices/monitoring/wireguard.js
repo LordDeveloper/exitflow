@@ -58,7 +58,10 @@ export function createWireguardCollector(hooks, requests, samples) {
     }
     state.wgInterfaces = wgList.filter((item) => item.name && (String(item.name).startsWith('mv-wg-') || isExitIfaceName(item.name))).map((item) => {
       const iface = ifaceByName.get(item.name) || {};
-      const health = handshakeInfo(peersByIface.get(item.name) || []);
+      let health = handshakeInfo(peersByIface.get(item.name) || []);
+      if (isTrue(item.disabled) || isTrue(iface.disabled) || iface.running === 'false' || item.running === 'false') {
+        health = { ...health, ok: false, text: 'غیرفعال' };
+      }
       return { name: item.name, comment: String(iface.comment || item.comment || '').trim(), disabled: isTrue(item.disabled) || isTrue(iface.disabled), endpoint: health.endpoint, handshake: health.text, handshakeOk: health.ok };
     }).sort(comparePeersByPing);
 

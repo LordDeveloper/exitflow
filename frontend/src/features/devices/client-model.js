@@ -46,21 +46,24 @@ runtime.gameSplitClients = function gameSplitClients(peerName, existing) {
 runtime.handshakeInfo = function handshakeInfo(peers) {
     let rx = 0;
     let best = null;
-    (peers || []).forEach((peer) => {
+    const enabled = (peers || []).filter(peer => !isTrue(peer.disabled));
+    enabled.forEach((peer) => {
         rx += Number(peer.rx != null ? peer.rx : peer['rx-byte']) || 0;
         const rawValue = peer['last-handshake'] != null ? peer['last-handshake'] : peer['last-handshake-time'];
         if (rawValue == null || String(rawValue).trim() === '' || /^(never|none)$/i.test(String(rawValue).trim())) return;
         const raw = String(rawValue).trim();
         const age = parseRosDuration(raw);
-        if (!best || (age != null && (best.age == null || age < best.age))) {
-            best = { raw, age, endpoint: runtime.endpointOf(peer) };
+        const received = Number(peer.rx ?? peer['rx-byte']) || 0;
+        const ok = age != null && age <= runtime.HANDSHAKE_FRESH_SEC && received > 0;
+        if (!best || (ok && !best.ok) || (ok === best.ok && age != null && (best.age == null || age < best.age))) {
+            best = { raw, age, endpoint: runtime.endpointOf(peer), rx: received, ok };
         }
     });
-    const endpoint = (best && best.endpoint) || runtime.endpointOf((peers || []).find((peer) => runtime.endpointOf(peer)) || null);
+    const endpoint = (best && best.endpoint) || runtime.endpointOf(enabled.find((peer) => runtime.endpointOf(peer)) || null);
     if (!best || best.age == null) {
         return { ok: false, text: 'بدون هندشیک', endpoint, rx };
     }
-    if (rx <= 0) {
+    if (best.rx <= 0) {
         return { ok: false, text: 'Rx = 0', ageText: formatAge(best.age), endpoint, rx };
     }
     if (best.age > runtime.HANDSHAKE_FRESH_SEC) {

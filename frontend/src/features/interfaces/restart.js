@@ -9,8 +9,9 @@ runtime.availableWireGuardPort = function availableWireGuardPort(interfaces) {
     throw new Error('پورت محلی آزاد برای WireGuard پیدا نشد');
 };
 
-runtime.setPeerDisabledState = async function setPeerDisabledState(ifaceName, disable, ifaces) {
-    ifaces ??= await runtime.apiList('/interface/wireguard?.proplist=.id,name,listen-port');
+runtime.setPeerDisabledState = async function setPeerDisabledState(ifaceName, disable, ifaces, session = runtime.interfaceToolSession(null)) {
+    const { apiFetch, apiList } = runtime.interfaceRequests(session);
+    ifaces ??= await apiList('/interface/wireguard?.proplist=.id,name,listen-port');
     const target = ifaces.find((item) => item.name === ifaceName);
     if (!target || !target['.id']) {
         throw new Error(`اینترفیس ${ifaceName} در روتر پیدا نشد`);
@@ -22,32 +23,33 @@ runtime.setPeerDisabledState = async function setPeerDisabledState(ifaceName, di
             changes['listen-port'] = runtime.availableWireGuardPort(ifaces);
         }
     }
-    await runtime.apiFetch(`/interface/wireguard/${assertId(target['.id'])}`, 'PATCH', changes);
+    await apiFetch(`/interface/wireguard/${assertId(target['.id'])}`, 'PATCH', changes);
     Object.assign(target, changes);
 };
 
-runtime.bounceWireGuardInterface = async function bounceWireGuardInterface(ifaceName) {
-    await runtime.setPeerDisabledState(ifaceName, true);
+runtime.bounceWireGuardInterface = async function bounceWireGuardInterface(ifaceName, session = runtime.interfaceToolSession(null)) {
+    const { apiList, deleteById } = runtime.interfaceRequests(session);
+    await runtime.setPeerDisabledState(ifaceName, true, undefined, session);
     await new Promise((r) => setTimeout(r, 900));
-    await runtime.setPeerDisabledState(ifaceName, false);
+    await runtime.setPeerDisabledState(ifaceName, false, undefined, session);
     if (ifaceName.startsWith('mv-wg-')) {
-        await runtime.ensurePeerDataPath(ifaceName).catch(() => {});
+        await runtime.ensurePeerDataPath(ifaceName, session).catch(() => { runtime.assertInterfaceSession(session); });
     }
     // Drop stale handshake connections so the peer negotiates again immediately.
     try {
-        const peers = await runtime.apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address');
+        const peers = await apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address');
         const epIps = peers
             .filter((p) => p.interface === ifaceName)
             .map((p) => ipOnly(p['current-endpoint-address'] || p['endpoint-address'] || ''))
             .filter(isIpv4);
         if (epIps.length) {
-            const conns = await runtime.apiList('/ip/firewall/connection?.proplist=.id,dst-address');
+            const conns = await apiList('/ip/firewall/connection?.proplist=.id,dst-address');
             const stale = conns.filter((c) => c['.id'] && epIps.includes(ipOnly(c['dst-address'])));
             for (const c of stale) {
-                await runtime.deleteById('/ip/firewall/connection', c['.id']).catch(() => {});
+                await deleteById('/ip/firewall/connection', c['.id']).catch(() => { runtime.assertInterfaceSession(session); });
             }
         }
-    } catch { /* optional handshake flush */ }
+    } catch { runtime.assertInterfaceSession(session); /* optional handshake flush */ }
     runtime.resetSpeedWindow();
 };
 

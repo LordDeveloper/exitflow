@@ -44,15 +44,16 @@ runtime.removeWireguardPeer = async function removeWireguardPeer(target, peer) {
         const comment = current.comment || '';
         const natRows = await runtime.wireguardPeerManagerApiList(target.session,
             '/ip/firewall/nat?.proplist=.id,comment,out-interface,chain,action,dst-address,to-addresses,disabled');
-        const snat = comment.match(/^ExitFlow peer ef[0-9a-f]{8} SNAT ([0-9.]+)(?: |$)/i)?.[1];
-        if (managed && !snat) throw new Error('قانون خروجی این peer قابل شناسایی نیست؛ peer حفظ شد.');
-        const destinations = String(current['allowed-address'] || '').split(',').filter(Boolean);
-        const nats = natRows.filter(row => row.comment === comment && comment.startsWith('ExitFlow peer ')
-            && row['out-interface'] === target.name && row.chain === 'srcnat' && row.action === 'src-nat'
-            && row['to-addresses'] === snat && destinations.includes(row['dst-address']));
         const addresses = managed
             ? await runtime.wireguardPeerManagerApiList(target.session, '/ip/address?.proplist=.id,interface,address,comment,dynamic,disabled')
             : [];
+        const sources = new Set(addresses.filter(row => row.interface === target.name && row.comment === comment
+            && !isTrue(row.dynamic)).map(row => ipOnly(row.address)));
+        if (managed && !sources.size) throw new Error('قانون خروجی این peer قابل شناسایی نیست؛ peer حفظ شد.');
+        const destinations = String(current['allowed-address'] || '').split(',').filter(Boolean);
+        const nats = natRows.filter(row => row.comment === comment && comment.startsWith('ExitFlow peer ')
+            && row['out-interface'] === target.name && row.chain === 'srcnat' && row.action === 'src-nat'
+            && sources.has(row['to-addresses']) && destinations.includes(row['dst-address']));
         let serverExits = [];
         if (managed) {
             serverExits = await runtime.serverExitsForRemoval({ protocol: 'wireguard', name: target.name, peers: [current] });

@@ -64,20 +64,22 @@ runtime.deleteConsoleDnsRules = async function deleteConsoleDnsRules(name, kept,
     }
 };
 
-runtime.ensureConsoleDnsBridge = async function ensureConsoleDnsBridge() {
-    const bridges = await runtime.apiList('/interface/bridge?.proplist=.id,name');
+runtime.ensureConsoleDnsBridge = async function ensureConsoleDnsBridge(session = runtime.interfaceToolSession(null)) {
+    const { apiList } = runtime.interfaceRequests(session);
+    const bridges = await apiList('/interface/bridge?.proplist=.id,name');
     if (bridges.some(row => row.name === runtime.CONSOLE_DNS_BRIDGE)) return;
     const body = { name: runtime.CONSOLE_DNS_BRIDGE, comment: 'Exitflow console-dns' };
     try {
-        await runtime.addRouterRow('/interface/bridge', { ...body, 'protocol-mode': 'none' });
+        await runtime.addRouterRow('/interface/bridge', { ...body, 'protocol-mode': 'none' }, session);
     } catch (error) {
+        runtime.assertInterfaceSession(session);
         if (!/unknown|argument|protocol/i.test(error.message)) throw error;
-        await runtime.addRouterRow('/interface/bridge', body);
+        await runtime.addRouterRow('/interface/bridge', body, session);
     }
 };
 
-runtime.ensureConsoleDnsExit = async function ensureConsoleDnsExit(name, snapshot) {
-    await runtime.ensureFibTable(name);
+runtime.ensureConsoleDnsExit = async function ensureConsoleDnsExit(name, snapshot, session = runtime.interfaceToolSession(null)) {
+    await runtime.ensureFibTable(name, session);
     const hasRule = snapshot.rules.some(rule => (rule['routing-mark'] || '') === name
         && (rule.table || rule['routing-table'] || '') === name && !isTrue(rule.disabled));
     if (!hasRule) {
@@ -86,7 +88,7 @@ runtime.ensureConsoleDnsExit = async function ensureConsoleDnsExit(name, snapsho
             table: name,
             'routing-mark': name,
             comment: 'lookup ' + name
-        });
+        }, session);
         snapshot.rules.push({ 'routing-mark': name, table: name, disabled: 'false' });
     }
     const defaults = snapshot.routes.filter(route => (route['routing-table'] || '') === name
@@ -97,7 +99,7 @@ runtime.ensureConsoleDnsExit = async function ensureConsoleDnsExit(name, snapsho
             gateway: name,
             'routing-table': name,
             comment: 'default via ' + name
-        });
+        }, session);
         snapshot.routes.push({ 'routing-table': name, 'dst-address': '0.0.0.0/0', disabled: 'false' });
     }
     const hasNat = snapshot.nats.some(rule => rule.chain === 'srcnat' && rule.action === 'masquerade'
@@ -109,7 +111,7 @@ runtime.ensureConsoleDnsExit = async function ensureConsoleDnsExit(name, snapsho
             action: 'masquerade',
             'out-interface': name,
             comment: 'nat ' + name
-        });
+        }, session);
         snapshot.nats.push({ chain: 'srcnat', action: 'masquerade', 'out-interface': name, disabled: 'false' });
     }
 };

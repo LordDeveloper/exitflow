@@ -15,7 +15,8 @@ permissions:
 jobs:
   frontend:
     name: Validate and build dashboard
-    runs-on: ubuntu-latest
+    # Playwright 1.57 supports Ubuntu 24.04, not the rolling ubuntu-latest image.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4

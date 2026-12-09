@@ -1,4 +1,4 @@
-name: Build Exitflow Desktop
+name: Build independent Exitflow desktop components
 
 on:
   workflow_call:
@@ -6,151 +6,165 @@ on:
       cold_cache:
         type: boolean
         default: false
-      python_version:
-        type: string
-        default: '3.12.9'
-      node_version:
-        type: string
-        default: '22.13.0'
-      dashboard_artifact:
-        type: string
-        default: exitflow-dashboard
-    outputs:
-      linux_artifact:
-        description: Linux installer artifact name
-        value: exitflow-linux-amd64.deb
-      windows_artifact:
-        description: Windows installer artifact name
-        value: Exitflow-Windows-x64-Setup.exe
+      backend_linux:
+        type: boolean
+        required: true
+      backend_windows:
+        type: boolean
+        required: true
+      desktop_windows:
+        type: boolean
+        required: true
+      installer_linux:
+        type: boolean
+        required: true
+      installer_windows:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
+  actions: read
 
 env:
   PIP_NO_CACHE_DIR: ${{ inputs.cold_cache && '1' || '0' }}
 
 jobs:
-  desktop:
-    name: Desktop (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  runtime:
+    name: Compile Python runtime (${{ matrix.target }})
+    if: inputs.backend_linux || inputs.backend_windows
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-22.04
-            asset: exitflow-linux-amd64.deb
-          - os: windows-latest
-            asset: Exitflow-Windows-x64-Setup.exe
+        include: ${{ fromJSON(format('[{0}{1}{2}]', inputs.backend_linux && '{"target":"linux","runner":"ubuntu-22.04","directory":"Exitflow"}' || '', inputs.backend_linux && inputs.backend_windows && ',' || '', inputs.backend_windows && '{"target":"windows","runner":"windows-2022","directory":"exitflow-backend"}' || '')) }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - id: start
-        run: python packaging/build_inputs.py start
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ inputs.python_version }}
-      - name: Set version
+          python-version: '3.12.9'
+          cache: ${{ !inputs.cold_cache && 'pip' || '' }}
+          cache-dependency-path: |
+            requirements-desktop.txt
+            requirements-agent.txt
+            packaging/requirements-build.lock
+      - run: python -m pip install -c packaging/requirements-build.lock -r requirements-desktop.txt
+      - name: Compile runtime without release-specific dashboard data
         shell: bash
         run: |
-          version=0.0.0
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          fi
+          python packaging/build_desktop.py 0.0.0 --runtime-only
+          mkdir -p payload
+          cp -a "dist/${{ matrix.directory }}" payload/
+          python packaging/component_artifacts.py seal --component backend-${{ matrix.target }} --path payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: component-backend-${{ matrix.target }}
+          path: components/
+          if-no-files-found: error
+          compression-level: 0
+
+  native-windows:
+    name: Compile Windows desktop shell
+    if: inputs.desktop_windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.408'
+      - name: Compile independently versioned desktop shell
+        shell: pwsh
+        run: |
+          dotnet publish packaging/windows/Exitflow.csproj -c Release -r win-x64 --self-contained true -p:Version=1.0.0 -p:RuntimeFrameworkVersion=8.0.15 -o payload/Exitflow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/component_artifacts.py seal --component desktop-windows --path payload
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: component-desktop-windows
+          path: components/
+          if-no-files-found: error
+          compression-level: 0
+
+  installers:
+    name: Package and freshly install (${{ matrix.target }})
+    needs: [runtime, native-windows]
+    if: ${{ !cancelled() && (inputs.installer_linux || inputs.installer_windows) && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(format('[{0}{1}{2}]', inputs.installer_linux && '{"target":"linux","runner":"ubuntu-22.04","directory":"Exitflow","asset":"exitflow-linux-amd64.deb"}' || '', inputs.installer_linux && inputs.installer_windows && ',' || '', inputs.installer_windows && '{"target":"windows","runner":"windows-2022","directory":"exitflow-backend","asset":"Exitflow-Windows-x64-Setup.exe"}' || '')) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: component-*
+          path: components
+          merge-multiple: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.9'
+      - name: Restore verified runtime and overlay the current complete dashboard
+        shell: bash
+        run: |
+          python packaging/component_artifacts.py unpack --component backend-${{ matrix.target }} --path dist
+          python packaging/component_artifacts.py unpack --component dashboard --path web-dist
+          version=$(python -c 'import json; print(json.load(open(".ci/plan.json"))["version"])')
           echo "EXITFLOW_VERSION=$version" >> "$GITHUB_ENV"
-      - name: Download compiled dashboard before installer lookup
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ inputs.dashboard_artifact }}
-          path: web-dist
-      - name: Fingerprint exact Linux installer inputs
-        id: key
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          test -s web-dist/index.html
-          packager=$(dpkg-deb --version | head -n 1)
-          python packaging/build_inputs.py key --component desktop --version "$EXITFLOW_VERSION" --toolchain "$packager"
-      - name: Restore exact Linux installer
-        id: installer
-        if: ${{ runner.os == 'Linux' && !inputs.cold_cache }}
-        uses: actions/cache@v4
-        with:
-          path: release-assets/exitflow-linux-amd64.deb
-          key: installer-linux-${{ runner.arch }}-${{ steps.key.outputs.hash }}
-      - id: pip
-        if: ${{ !inputs.cold_cache && steps.installer.outputs.cache-hit != 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/AppData/Local/pip/Cache
-          key: pip-desktop-${{ runner.os }}-${{ inputs.python_version }}-${{ hashFiles('requirements*.txt', 'packaging/*lock*') }}
-      - name: Install build dependencies
-        if: steps.installer.outputs.cache-hit != 'true'
-        run: python -m pip install -c packaging/requirements-build.lock -r requirements-desktop.txt
-      - uses: actions/setup-node@v4
-        if: steps.installer.outputs.cache-hit != 'true'
-        with:
-          node-version: ${{ inputs.node_version }}
-      - name: Test dashboard services and Python on the target OS
-        if: steps.installer.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          python -m unittest discover -s tests
-          node --test tests/test_sstp.mjs tests/test_sstp_ids.mjs
-      - name: Bundle Exitflow
-        if: steps.installer.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          test -s web-dist/index.html
-          python packaging/build_desktop.py "$EXITFLOW_VERSION"
+          python packaging/build_desktop.py "$version" --overlay-only
           python packaging/validate_desktop.py
-      - name: Package Linux installer on cache miss
-        if: runner.os == 'Linux' && steps.installer.outputs.cache-hit != 'true'
-        shell: bash
-        run: bash packaging/build_deb.sh "$EXITFLOW_VERSION"
-      - name: Freshly install and smoke-test Linux installer
+      - name: Package and freshly install Linux
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          test -s release-assets/exitflow-linux-amd64.deb
+          bash packaging/build_deb.sh "$EXITFLOW_VERSION"
           test "$(dpkg-deb -f release-assets/exitflow-linux-amd64.deb Version)" = "$EXITFLOW_VERSION"
           sudo apt-get update
           sudo apt-get install -y xvfb ./release-assets/exitflow-linux-amd64.deb
           xvfb-run -a /usr/bin/exitflow --smoke-test
-      - uses: actions/setup-dotnet@v4
-        if: runner.os == 'Windows'
-        with:
-          dotnet-version: '8.0.x'
-      - name: Package and test on Windows
+      - name: Package and freshly install Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $sdk = dotnet --version
+          python packaging/component_artifacts.py unpack --component desktop-windows --path native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet publish packaging/windows/Exitflow.csproj -c Release -r win-x64 --self-contained true "-p:Version=$env:EXITFLOW_VERSION" -o dist/Exitflow
+          Move-Item dist/exitflow-backend native/Exitflow/backend
+          Move-Item native/Exitflow dist/Exitflow
+          Copy-Item .ci/webview2.exe packaging/MicrosoftEdgeWebview2Setup.exe
+          choco install innosetup --version=6.4.3 --force -y --no-progress --allow-downgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Move-Item dist/exitflow-backend dist/Exitflow/backend
-          Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile packaging/MicrosoftEdgeWebview2Setup.exe
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $bootstrapper = (Get-FileHash packaging/MicrosoftEdgeWebview2Setup.exe -Algorithm SHA256).Hash
-          $inno = (Get-Item $iscc).VersionInfo.FileVersion
-          "Windows installer cache disabled: .NET 8.0.x/NuGet, evergreen WebView2 and Inno Setup are not locked. Actual SDK: $sdk; Inno Setup: $inno; WebView2 SHA256: $bootstrapper. Rebuilding and testing this installer." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          & $iscc "/DAppVersion=$env:EXITFLOW_VERSION" "packaging\exitflow.iss"
+          if ((Get-Item $iscc).VersionInfo.FileVersion -notlike '6.4.3*') { throw 'Unexpected Inno Setup toolchain' }
+          & $iscc "/DAppVersion=$env:EXITFLOW_VERSION" packaging/exitflow.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = Join-Path $env:RUNNER_TEMP Exitflow
-          $setup = Start-Process "release-assets\Exitflow-Windows-x64-Setup.exe" -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $dir)) -Wait -PassThru
+          $setup = Start-Process release-assets/Exitflow-Windows-x64-Setup.exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $dir)) -Wait -PassThru
           if ($setup.ExitCode -ne 0) { exit $setup.ExitCode }
-          $app = Start-Process "$dir\Exitflow.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          $app = Start-Process "$dir/Exitflow.exe" -ArgumentList '--smoke-test' -Wait -PassThru
           exit $app.ExitCode
+      - name: Seal freshly validated installer
+        shell: bash
+        run: |
+          mkdir -p payload
+          cp "release-assets/${{ matrix.asset }}" payload/
+          find components -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          python packaging/component_artifacts.py seal --component installer-${{ matrix.target }} --path payload
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: release-assets/${{ matrix.asset }}
+          name: component-installer-${{ matrix.target }}
+          path: components/
           if-no-files-found: error
-      - name: Measure desktop job
-        if: always()
-        run: python packaging/build_inputs.py summary --started "${{ steps.start.outputs.time }}" --cache "installer=${{ steps.installer.outputs.cache-hit }} pip=${{ steps.pip.outputs.cache-hit }}" --path release-assets
+          compression-level: 0

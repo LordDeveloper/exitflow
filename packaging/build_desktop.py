@@ -9,8 +9,6 @@ import subprocess
 import sys
 import tempfile
 
-import PyInstaller.__main__
-
 from update_manifest import build_manifest
 
 
@@ -27,16 +25,34 @@ def main():
     output = "exitflow-backend" if windows else "Exitflow"
     mode = "--console" if windows else "--windowed"
     built_html = ROOT / "web-dist" / "index.html"
-    if not built_html.is_file():
+    runtime_only = "--runtime-only" in sys.argv
+    overlay_only = "--overlay-only" in sys.argv
+    if not runtime_only and not built_html.is_file():
         raise SystemExit("The compiled dashboard artifact is required before packaging")
+    if overlay_only:
+        bundle = ROOT / "dist" / output / "_internal"
+        if not bundle.is_dir():
+            raise SystemExit("A verified runtime is required before dashboard overlay")
+        for name in ("fonts", "assets", "storage"):
+            shutil.rmtree(bundle / name, ignore_errors=True)
+        shutil.copytree(ROOT / "fonts", bundle / "fonts")
+        shutil.copytree(ROOT / "assets", bundle / "assets")
+        (bundle / "storage").mkdir()
+        shutil.copyfile(ROOT / "storage/relays.json", bundle / "storage/relays.json")
+        shutil.copyfile(built_html, bundle / "index.html")
+        (bundle / "desktop-version.txt").write_text(version, encoding="utf-8")
+        (bundle / "exitflow-update.json").write_text(json.dumps(build_manifest(version)), encoding="utf-8")
+        return
+    import PyInstaller.__main__
+
     with tempfile.TemporaryDirectory() as directory:
         version_file = Path(directory) / "desktop-version.txt"
         version_file.write_text(version, encoding="utf-8")
         manifest = Path(directory) / "exitflow-update.json"
-        metadata = build_manifest(version)
+        metadata = {} if runtime_only else build_manifest(version)
         manifest.write_text(json.dumps(metadata), encoding="utf-8")
         canonical_html = Path(directory) / "index.html"
-        canonical_html.write_bytes(built_html.read_bytes())
+        canonical_html.write_bytes(b"" if runtime_only else built_html.read_bytes())
         data = {
             str(manifest): ".",
             str(canonical_html): ".",
@@ -45,7 +61,7 @@ def main():
             "storage/relays.json": "storage",
             str(version_file): ".",
         }
-        flags = ["--add-data=" + str(ROOT / source) + ":" + target for source, target in data.items()]
+        flags = [] if runtime_only else ["--add-data=" + str(ROOT / source) + ":" + target for source, target in data.items()]
         PyInstaller.__main__.run([
             "--noconfirm", "--clean", "--onedir", mode, f"--name={output}",
             "--specpath=build", *flags, str(ROOT / entry),

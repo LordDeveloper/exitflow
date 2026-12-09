@@ -2,41 +2,59 @@ name: Build and release Exitflow
 
 on:
   push:
-    branches: ["**"]
-    tags: ["v*"]
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
       full_build:
-        description: Build all applications and installers
+        description: Force compilation of all components and installers
         type: boolean
         default: false
       cold_cache:
-        description: Bypass all dependency and build caches
+        description: Bypass dependency caches and component artifact reuse
         type: boolean
         default: false
+      release_version:
+        description: Optional candidate version (without v); build and validate without publishing
+        type: string
+        default: ''
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: ${{ startsWith(github.ref, 'refs/tags/v') && 'exitflow-production' || format('exitflow-ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 env:
   PIP_NO_CACHE_DIR: ${{ inputs.cold_cache && '1' || '0' }}
+  GH_REPO: LordDeveloper/exitflow
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
   changes:
+    name: Resolve exact component inputs and verified reuse
     runs-on: ubuntu-24.04
     outputs:
-      frontend: ${{ steps.plan.outputs.frontend }}
+      dashboard: ${{ steps.plan.outputs.dashboard }}
+      dashboard_build: ${{ steps.plan.outputs.dashboard_build }}
       frontend_tests: ${{ steps.plan.outputs.frontend_tests }}
       python: ${{ steps.plan.outputs.python }}
+      pipeline: ${{ steps.plan.outputs.pipeline }}
       ping: ${{ steps.plan.outputs.ping }}
+      ping_matrix: ${{ steps.plan.outputs.ping_matrix }}
       agent: ${{ steps.plan.outputs.agent }}
+      agent_matrix: ${{ steps.plan.outputs.agent_matrix }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      backend_linux: ${{ steps.plan.outputs.backend_linux }}
+      backend_windows: ${{ steps.plan.outputs.backend_windows }}
+      desktop_windows: ${{ steps.plan.outputs.desktop_windows }}
+      installer_linux: ${{ steps.plan.outputs.installer_linux }}
+      installer_windows: ${{ steps.plan.outputs.installer_windows }}
       update: ${{ steps.plan.outputs.update }}
-      frontend_hash: ${{ steps.plan.outputs.frontend_hash }}
-      node: ${{ steps.plan.outputs.node }}
-      python_version: ${{ steps.plan.outputs.python_version }}
-      pyinstaller: ${{ steps.plan.outputs.pyinstaller }}
+      any_components: ${{ steps.plan.outputs.any_components }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,51 +64,76 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          FULL: ${{ inputs.full_build || startsWith(github.ref, 'refs/tags/v') }}
+          FULL: ${{ inputs.full_build || false }}
+          COLD: ${{ inputs.cold_cache || false }}
+          CANDIDATE: ${{ inputs.release_version }}
         run: |
           base="$BEFORE"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            base=$(git merge-base "$PR_BASE" HEAD)
-          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            base=$(git rev-parse HEAD^ 2>/dev/null || true)
-          fi
+          version="${CANDIDATE:-0.0.0}"
           args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then base=$(git merge-base "$PR_BASE" HEAD); fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then base=$(git rev-parse HEAD^ 2>/dev/null || true); fi
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="${GITHUB_REF_NAME#v}"; fi
+          if [[ "$GITHUB_REF_TYPE" == tag || -n "$CANDIDATE" ]]; then args+=(--release); fi
           if [[ "$FULL" == true ]]; then args+=(--full); fi
-          python packaging/build_inputs.py plan --base "$base" "${args[@]}"
-      - name: Explain selected jobs
-        env:
-          PLAN: ${{ toJSON(steps.plan.outputs) }}
-        run: |
-          printf '### Dependency plan\n```json\n%s\n```\n' "$PLAN" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$COLD" == true ]]; then args+=(--cold); fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          python packaging/component_artifacts.py plan --base "$base" --version "$version" "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: component-plan
+          path: .ci/
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Preserve verified reused components for downstream jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-reused
+          path: components/
+          if-no-files-found: ignore
+          compression-level: 0
 
-  frontend:
-    name: Validate and build dashboard
+  pipeline-tests:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.pipeline == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - id: start
-        run: python packaging/build_inputs.py start
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.9'
+      - name: Test build classification, trust, release gates and update contracts
+        run: |
+          python -m unittest discover -s tests -p test_build_inputs.py
+          python -m unittest discover -s tests -p test_component_artifacts.py
+          python -m unittest discover -s tests -p test_agent_release_metadata.py
+          python -m unittest discover -s tests -p test_update_manifest.py
+          python -m unittest discover -s tests -p test_desktop_update.py
+      - name: Validate GitHub Actions expressions and workflow structure
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -shellcheck= -pyflakes=
+
+  frontend:
+    name: Validate and build dashboard when required
+    needs: changes
+    if: needs.changes.outputs.dashboard == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ needs.changes.outputs.node }}
-      - name: Restore exact compiled dashboard
-        id: web
+          node-version: '22.13.0'
+      - name: Restore exact Node dependencies
+        id: npm
         if: ${{ !inputs.cold_cache }}
         uses: actions/cache@v4
         with:
-          path: web-dist
-          key: web-${{ runner.os }}-${{ needs.changes.outputs.node }}-${{ needs.changes.outputs.frontend_hash }}
-      - name: Restore exact Node dependencies
-        id: npm
-        if: ${{ !inputs.cold_cache && (steps.web.outputs.cache-hit != 'true' || needs.changes.outputs.frontend_tests == 'true') }}
-        uses: actions/cache@v4
-        with:
           path: node_modules
-          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.node }}-${{ hashFiles('package-lock.json', 'package.json') }}
-      - name: Install frontend dependencies
-        if: steps.npm.outputs.cache-hit != 'true' && (steps.web.outputs.cache-hit != 'true' || needs.changes.outputs.frontend_tests == 'true')
+          key: npm-${{ runner.os }}-${{ runner.arch }}-22.13.0-${{ hashFiles('package-lock.json', 'package.json') }}
+      - if: steps.npm.outputs.cache-hit != 'true'
         run: npm ci
       - name: Validate frontend source
         if: needs.changes.outputs.frontend_tests == 'true'
@@ -98,264 +141,229 @@ jobs:
           npm run typecheck
           npm run lint
           npm test
-      - name: Compile dashboard on cache miss
-        if: steps.web.outputs.cache-hit != 'true'
+      - name: Compile only when the dashboard identity is unavailable
+        if: needs.changes.outputs.dashboard_build == 'true'
         run: npm run build
-      - name: Validate compiled dashboard
-        run: node tests/validate-dashboard.mjs
+      - name: Restore compiled HTML for changed validation inputs
+        if: needs.changes.outputs.dashboard_build != 'true'
+        run: |
+          mkdir -p components
+          mv .ci/revalidate-dashboard components/dashboard
+          python packaging/component_artifacts.py unpack --component dashboard --path web-dist
+      - run: node tests/validate-dashboard.mjs
       - uses: actions/setup-python@v5
         if: needs.changes.outputs.frontend_tests == 'true'
         with:
-          python-version: ${{ needs.changes.outputs.python_version }}
-      - name: Restore browser tool download cache
+          python-version: '3.12.9'
+      - name: Cache browser tool downloads
         if: ${{ !inputs.cold_cache && needs.changes.outputs.frontend_tests == 'true' }}
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pip
-          key: pip-browser-${{ runner.os }}-${{ needs.changes.outputs.python_version }}-playwright-1.57.0-${{ hashFiles('packaging/requirements-build.lock') }}
-      - name: Install browser regression tools
+          path: |
+            ~/.cache/pip
+            ~/.cache/ms-playwright
+          key: browser-ubuntu24-python3.12.9-playwright1.57.0
+      - name: Exercise production React components
         if: needs.changes.outputs.frontend_tests == 'true'
         run: |
-          python -m pip install -c packaging/requirements-build.lock playwright==1.57.0
+          python -m pip install playwright==1.57.0
           python -m playwright install --with-deps chromium
-      - name: Exercise production React components in Chromium
-        if: needs.changes.outputs.frontend_tests == 'true'
-        run: python tests/run_browser_tests.py
+          python tests/run_browser_tests.py
+      - name: Seal validated dashboard
+        run: python packaging/component_artifacts.py seal --component dashboard --path web-dist
       - uses: actions/upload-artifact@v4
         with:
-          name: exitflow-dashboard
-          path: web-dist/index.html
+          name: component-dashboard
+          path: components/
           if-no-files-found: error
-      - name: Measure dashboard job
-        if: always()
-        run: python packaging/build_inputs.py summary --started "${{ steps.start.outputs.time }}" --cache "web=${{ steps.web.outputs.cache-hit }} npm=${{ steps.npm.outputs.cache-hit }}" --path web-dist
 
   python-tests:
-    name: Python tests
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - id: start
-        run: python packaging/build_inputs.py start
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ needs.changes.outputs.python_version }}
-      - id: pip
-        if: ${{ !inputs.cold_cache }}
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: pip-tests-${{ runner.os }}-${{ needs.changes.outputs.python_version }}-${{ hashFiles('requirements*.txt', 'packaging/*lock*') }}
-      - name: Install test dependencies
-        run: python -m pip install -c packaging/requirements-build.lock -r requirements-agent.txt
-      - name: Run Python tests
-        run: python -m unittest discover -s tests
-      - if: always()
-        run: python packaging/build_inputs.py summary --started "${{ steps.start.outputs.time }}" --cache "pip=${{ steps.pip.outputs.cache-hit }}"
+          python-version: '3.12.9'
+          cache: ${{ !inputs.cold_cache && 'pip' || '' }}
+          cache-dependency-path: |
+            requirements-agent.txt
+            packaging/requirements-build.lock
+      - run: python -m pip install -c packaging/requirements-build.lock -r requirements-agent.txt
+      - name: Validate backend and installed update contracts
+        run: |
+          python -m unittest discover -s tests -p test_sstp_proxy.py
+          python -m unittest discover -s tests -p 'test_desktop_update*.py'
+          python -m unittest discover -s tests -p test_update_manifest.py
 
-  build:
-    needs: [changes, python-tests]
-    if: ${{ always() && needs.changes.outputs.ping == 'true' && needs.python-tests.result == 'success' }}
-    name: Ping (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  ping:
+    needs: [changes, python-tests, pipeline-tests]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.ping == 'true' && (needs.python-tests.result == 'success' || needs.python-tests.result == 'skipped') && (needs.pipeline-tests.result == 'success' || needs.pipeline-tests.result == 'skipped') }}
+    name: Build Ping (${{ matrix.component }})
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            binary: dist/mullvad-ping
-            asset: mullvad-ping-linux-amd64
-          - os: windows-latest
-            binary: dist/mullvad-ping.exe
-            asset: mullvad-ping-windows-amd64.exe
-    steps:
-      - uses: actions/checkout@v4
-      - id: start
-        run: python packaging/build_inputs.py start
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ needs.changes.outputs.python_version }}
-      - id: key
-        shell: bash
-        run: |
-          version=0.0.0
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="${GITHUB_REF_NAME#v}"; fi
-          python packaging/build_inputs.py key --component ping --version "$version"
-      - name: Restore exact ping binary
-        id: binary
-        if: ${{ !inputs.cold_cache }}
-        uses: actions/cache@v4
-        with:
-          path: release-assets
-          key: binary-ping-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.hash }}
-      - id: pip
-        if: ${{ !inputs.cold_cache && steps.binary.outputs.cache-hit != 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/AppData/Local/pip/Cache
-          key: pip-ping-${{ runner.os }}-${{ needs.changes.outputs.python_version }}-${{ needs.changes.outputs.pyinstaller }}-${{ hashFiles('requirements*', 'packaging/*lock*') }}
-      - name: Build one-file binary on cache miss
-        if: steps.binary.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          python build_mullvad_ping.py
-          mkdir -p release-assets
-          cp "${{ matrix.binary }}" "release-assets/${{ matrix.asset }}"
-      - name: Validate restored or built ping
-        shell: bash
-        run: |
-          test -s "release-assets/${{ matrix.asset }}"
-          chmod +x "release-assets/${{ matrix.asset }}"
-          "release-assets/${{ matrix.asset }}" --help
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.asset }}
-          path: release-assets/${{ matrix.asset }}
-          if-no-files-found: error
-      - if: always()
-        run: python packaging/build_inputs.py summary --started "${{ steps.start.outputs.time }}" --cache "binary=${{ steps.binary.outputs.cache-hit }} pip=${{ steps.pip.outputs.cache-hit }}" --path release-assets
-
-  desktop:
-    needs: [changes, frontend, python-tests]
-    if: ${{ always() && needs.changes.outputs.desktop == 'true' && needs.frontend.result == 'success' && needs.python-tests.result == 'success' }}
-    uses: ./.github/workflows/desktop-build.yml
-    with:
-      cold_cache: ${{ inputs.cold_cache || false }}
-      python_version: ${{ needs.changes.outputs.python_version }}
-      node_version: ${{ needs.changes.outputs.node }}
-      dashboard_artifact: exitflow-dashboard
-
-  agent:
-    needs: [changes, python-tests]
-    if: ${{ always() && needs.changes.outputs.agent == 'true' && needs.python-tests.result == 'success' }}
-    name: Agent (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-22.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
+      matrix: ${{ fromJSON(needs.changes.outputs.ping_matrix) }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - id: start
-        run: python packaging/build_inputs.py start
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ needs.changes.outputs.python_version }}
-      - id: key
+          python-version: '3.12.9'
+          cache: ${{ !inputs.cold_cache && 'pip' || '' }}
+          cache-dependency-path: packaging/requirements-build.lock
+      - name: Compile and validate Ping
         shell: bash
         run: |
-          version=0.0.0
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="${GITHUB_REF_NAME#v}"; fi
-          echo "EXITFLOW_VERSION=$version" >> "$GITHUB_ENV"
-          python packaging/build_inputs.py key --component agent --version "$version"
-      - name: Restore exact agent binary
-        id: binary
-        if: ${{ !inputs.cold_cache }}
-        uses: actions/cache@v4
-        with:
-          path: release-assets
-          key: binary-agent-${{ runner.os }}-${{ matrix.arch }}-${{ steps.key.outputs.hash }}
-      - id: pip
-        if: ${{ !inputs.cold_cache && steps.binary.outputs.cache-hit != 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: pip-agent-${{ runner.os }}-${{ matrix.arch }}-${{ needs.changes.outputs.python_version }}-${{ needs.changes.outputs.pyinstaller }}-${{ hashFiles('requirements*.txt', 'packaging/*lock*') }}
-      - name: Install agent build dependencies
-        if: steps.binary.outputs.cache-hit != 'true'
-        run: python -m pip install -c packaging/requirements-build.lock -r requirements-agent.txt PyInstaller==${{ needs.changes.outputs.pyinstaller }}
-      - name: Test server agent on target architecture
-        if: steps.binary.outputs.cache-hit != 'true'
-        run: python -m unittest discover -s tests
-      - name: Build standalone agent on cache miss
-        if: steps.binary.outputs.cache-hit != 'true'
-        run: |
-          python packaging/build_agent.py "$EXITFLOW_VERSION"
-          mkdir -p release-assets
-          install -m 755 dist/exitflow-agent release-assets/exitflow-agent-linux-${{ matrix.arch }}
-      - name: Verify restored or built agent
-        run: |
-          binary=release-assets/exitflow-agent-linux-${{ matrix.arch }}
-          test -s "$binary"
-          chmod +x "$binary"
-          test "$("$binary" --version)" = "$EXITFLOW_VERSION"
-          "$binary" --help
+          python build_mullvad_ping.py
+          mkdir -p payload
+          cp "${{ matrix.binary }}" "payload/${{ matrix.asset }}"
+          chmod +x "payload/${{ matrix.asset }}"
+          "payload/${{ matrix.asset }}" --help
+          python packaging/component_artifacts.py seal --component "${{ matrix.component }}" --path payload
       - uses: actions/upload-artifact@v4
         with:
-          name: exitflow-agent-linux-${{ matrix.arch }}
-          path: release-assets/exitflow-agent-linux-${{ matrix.arch }}
+          name: component-${{ matrix.component }}
+          path: components/
           if-no-files-found: error
-      - if: always()
-        run: python packaging/build_inputs.py summary --started "${{ steps.start.outputs.time }}" --cache "binary=${{ steps.binary.outputs.cache-hit }} pip=${{ steps.pip.outputs.cache-hit }}" --path release-assets
+          compression-level: 0
+
+  agent:
+    needs: [changes, python-tests, pipeline-tests]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.agent == 'true' && (needs.python-tests.result == 'success' || needs.python-tests.result == 'skipped') && (needs.pipeline-tests.result == 'success' || needs.pipeline-tests.result == 'skipped') }}
+    name: Build Agent (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.agent_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.9'
+          cache: ${{ !inputs.cold_cache && 'pip' || '' }}
+          cache-dependency-path: |
+            requirements-agent.txt
+            packaging/requirements-build.lock
+      - run: python -m pip install -c packaging/requirements-build.lock -r requirements-agent.txt PyInstaller==6.22.3
+      - name: Validate on the target architecture and compile the component version
+        shell: bash
+        run: |
+          python -m unittest discover -s tests -p test_server_agent.py
+          python -m unittest discover -s tests -p test_agent_release_metadata.py
+          python -m unittest discover -s tests -p test_agent_modules.py
+          python -m unittest discover -s tests -p test_terminal.py
+          version=$(python -c 'import json; print(json.load(open(".ci/plan.json"))["components"]["${{ matrix.component }}"]["version"])')
+          python packaging/build_agent.py "$version"
+          mkdir -p payload
+          install -m 755 dist/exitflow-agent payload/exitflow-agent-linux-${{ matrix.arch }}
+          test "$(payload/exitflow-agent-linux-${{ matrix.arch }} --version)" = "$version"
+          payload/exitflow-agent-linux-${{ matrix.arch }} --help
+          python packaging/component_artifacts.py seal --component "${{ matrix.component }}" --path payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: component-${{ matrix.component }}
+          path: components/
+          if-no-files-found: error
+          compression-level: 0
+
+  desktop:
+    needs: [changes, frontend, python-tests, pipeline-tests]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && (needs.frontend.result == 'success' || needs.frontend.result == 'skipped') && (needs.python-tests.result == 'success' || needs.python-tests.result == 'skipped') && (needs.pipeline-tests.result == 'success' || needs.pipeline-tests.result == 'skipped') }}
+    uses: ./.github/workflows/desktop-build.yml
+    with:
+      cold_cache: ${{ inputs.cold_cache || false }}
+      backend_linux: ${{ needs.changes.outputs.backend_linux == 'true' }}
+      backend_windows: ${{ needs.changes.outputs.backend_windows == 'true' }}
+      desktop_windows: ${{ needs.changes.outputs.desktop_windows == 'true' }}
+      installer_linux: ${{ needs.changes.outputs.installer_linux == 'true' }}
+      installer_windows: ${{ needs.changes.outputs.installer_windows == 'true' }}
 
   dashboard-update:
     needs: [changes, frontend]
-    if: needs.changes.outputs.update == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.update == 'true' && (needs.frontend.result == 'success' || needs.frontend.result == 'skipped') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - id: start
-        run: python packaging/build_inputs.py start
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: component-*
+          path: components
+          merge-multiple: true
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ needs.changes.outputs.python_version }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: exitflow-dashboard
-          path: web-dist
-      - name: Build and validate lightweight update payload
+          python-version: '3.12.9'
+      - name: Validate changed-file transfer, integrity, confirmation and recovery
         shell: bash
         run: |
-          version=0.0.0
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="${GITHUB_REF_NAME#v}"; fi
-          python packaging/validate_update.py update-assets
-          python packaging/update_manifest.py "$version" update-assets/exitflow-update.json
+          python packaging/component_artifacts.py unpack --component dashboard --path web-dist
+          python packaging/validate_update.py payload
+          version=$(python -c 'import json; print(json.load(open(".ci/plan.json"))["version"])')
+          python packaging/update_manifest.py "$version" payload/exitflow-update.json
+          python packaging/component_artifacts.py seal --component update --path payload
+          find components -mindepth 1 -maxdepth 1 ! -name update -exec rm -rf {} +
       - uses: actions/upload-artifact@v4
         with:
-          name: exitflow-dashboard-update
-          path: update-assets/
+          name: component-update
+          path: components/
           if-no-files-found: error
-      - if: always()
-        run: python packaging/build_inputs.py summary --started "${{ steps.start.outputs.time }}" --path update-assets
 
-  release:
-    name: Attach to GitHub Release
-    permissions:
-      contents: write
-    needs: [changes, frontend, python-tests, build, desktop, agent, dashboard-update]
-    if: startsWith(github.ref, 'refs/tags/v')
+  inventory:
+    name: Verify complete selected component inventory
+    needs: [changes, pipeline-tests, frontend, python-tests, ping, agent, desktop, dashboard-update]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-      - name: Collect and verify complete release inventory
-        shell: bash
-        run: |
-          mkdir -p release-files
-          for artifact in mullvad-ping-linux-amd64 mullvad-ping-windows-amd64.exe exitflow-linux-amd64.deb Exitflow-Windows-x64-Setup.exe exitflow-agent-linux-amd64 exitflow-agent-linux-arm64; do
-            test -s "artifacts/$artifact/$artifact"
-            cp "artifacts/$artifact/$artifact" release-files/
-          done
-          test -s artifacts/exitflow-dashboard-update/exitflow-update.json
-          cp artifacts/exitflow-dashboard-update/index.html artifacts/exitflow-dashboard-update/exitflow-update.json release-files/
-          cmp artifacts/exitflow-dashboard/index.html release-files/index.html
-          cp packaging/install-exitflow-agent.sh release-files/
-          python3 -m json.tool release-files/exitflow-update.json >/dev/null
-          (cd release-files && sha256sum exitflow-agent-linux-amd64 exitflow-agent-linux-arm64 > exitflow-agent-SHA256SUMS)
-          (cd release-files && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+          name: component-plan
+          path: .ci
+      - uses: actions/download-artifact@v4
+        if: needs.changes.outputs.any_components == 'true'
         with:
-          files: release-files/*
-          generate_release_notes: true
-          fail_on_unmatched_files: true
+          pattern: component-*
+          path: components
+          merge-multiple: true
+      - run: python packaging/component_artifacts.py inventory
+      - uses: actions/upload-artifact@v4
+        with:
+          name: component-inventory
+          path: inventory/exitflow-components.json
+          if-no-files-found: error
+
+  release:
+    name: Assemble and atomically publish verified release
+    permissions:
+      contents: write
+      actions: read
+    needs: [changes, pipeline-tests, frontend, python-tests, ping, agent, desktop, dashboard-update, inventory]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.inventory.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: component-*
+          path: components
+          merge-multiple: true
+      - name: Verify release inventory, component hashes and current dashboard
+        run: python packaging/component_artifacts.py assemble
+      - name: Publish only after verifying every uploaded asset
+        run: python packaging/component_artifacts.py publish

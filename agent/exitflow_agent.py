@@ -23,7 +23,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from agent import http_service, state, terminal
+from agent import http_service, release_metadata, state, terminal
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import signal
@@ -1120,6 +1120,8 @@ def update_binary():
         candidate_version = version(tag)
         if tag != "v" + ".".join(map(str, candidate_version)):
             raise ValueError
+        component_version = release_metadata.agent_release_version(release, platform.machine(), read_url)
+        candidate_version = version(component_version)
         if candidate_version <= version(agent_version()):
             print(f"ExitFlow {agent_version()} is up to date.")
             return False
@@ -1139,6 +1141,10 @@ def update_binary():
         if len(matches) != 1:
             raise ValueError
         binary = read_url(f"{base}/{asset}", 64 * 1024 * 1024)
+        release_asset = next((entry for entry in release.get("assets", []) if entry.get("name") == asset), None)
+        if release_asset and (release_asset.get("size") != len(binary)
+                              or release_asset.get("digest") not in {None, "sha256:" + matches[0]}):
+            raise ValueError
         if digest(binary) != matches[0]:
             raise ValueError
     except (ValueError, OSError):
@@ -1150,8 +1156,8 @@ def update_binary():
         staged.chmod(0o755)
         with staged.open("rb") as handle:
             os.fsync(handle.fileno())
-        if command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(staged), "--version", timeout=30).stdout.strip() != tag[1:]:
-            raise AgentError("The downloaded binary does not match the release version.")
+        if command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(staged), "--version", timeout=30).stdout.strip() != component_version:
+            raise AgentError("The downloaded binary does not match the agent component version.")
         # Another session may have completed an update while this one downloaded the asset.
         installed = command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(BINARY), "--version",
                             timeout=30).stdout.strip()

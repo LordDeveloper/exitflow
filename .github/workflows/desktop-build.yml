@@ -144,10 +144,10 @@ jobs:
           Move-Item dist/exitflow-backend native/Exitflow/backend
           Move-Item native/Exitflow dist/Exitflow
           Copy-Item .ci/webview2.exe packaging/MicrosoftEdgeWebview2Setup.exe
-          choco install innosetup --version=6.4.3 --force -y --no-progress --allow-downgrade
+          choco install innosetup --version=6.7.1 --force -y --no-progress --allow-downgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if ((Get-Item $iscc).VersionInfo.FileVersion -notlike '6.4.3*') { throw 'Unexpected Inno Setup toolchain' }
+          if ((Get-Item $iscc).VersionInfo.FileVersion -notlike '6.7.1*') { throw 'Unexpected Inno Setup toolchain' }
           & $iscc "/DAppVersion=$env:EXITFLOW_VERSION" packaging/exitflow.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = Join-Path $env:RUNNER_TEMP Exitflow

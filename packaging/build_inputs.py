@@ -18,7 +18,7 @@ NODE_VERSION = "22.13.0"
 PYTHON_VERSION = "3.12.9"
 PYINSTALLER_VERSION = "6.22.3"
 DOTNET_VERSION = "8.0.408"
-INNO_VERSION = "6.4.3"
+INNO_VERSION = "6.7.1"
 COMPONENTS = (
     "dashboard", "backend-linux", "backend-windows", "agent-amd64", "agent-arm64",
     "ping-linux", "ping-windows", "desktop-windows", "installer-linux",

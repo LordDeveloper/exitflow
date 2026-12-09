@@ -27,7 +27,7 @@ permissions:
   actions: read
 
 env:
-  PIP_NO_CACHE_DIR: ${{ inputs.cold_cache && '1' || '0' }}
+  PIP_NO_CACHE_DIR: ${{ inputs.cold_cache && '1' || '' }}
 
 jobs:
   runtime:

@@ -206,8 +206,7 @@ def plan(args):
     except subprocess.CalledProcessError:
         unknown, changed = True, []
     classification = classify(changed, tracked_files(ROOT), full=args.full or unknown)
-    application_changed = any(classification[name] for name in ("frontend", "agent", "ping", "desktop"))
-    complete |= os.environ.get("GITHUB_REF") == "refs/heads/main" and (classification.get("pipeline", False) or application_changed)
+    complete |= os.environ.get("GITHUB_REF") == "refs/heads/main" and classification.get("pipeline", False)
     selected = selected_components(classification, complete)
     keys = identities(ROOT, version)
     if "installer-windows" in selected:

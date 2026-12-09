@@ -90,7 +90,7 @@ export async function trace(session: DiagnosticSession, signal: AbortSignal, opt
   catch (error) {
     assertCurrent(session, signal);
     if (/400|unknown/i.test(message(error))) {
-      const minimal = { ...payload, count: '1' };
+      const minimal: Record<string, string> = { ...payload, count: '1' };
       delete minimal['use-dns'];
       try { result = await request(session, signal, '/tool/traceroute', minimal, 18000); }
       catch { assertCurrent(session, signal); }

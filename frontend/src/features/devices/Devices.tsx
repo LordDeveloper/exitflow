@@ -333,7 +333,8 @@ export function Devices() {
       const next: Record<string, string> = {};
       snapshot.rows.forEach((row) => {
         const previous = previousAssignments.current.get(row.ip);
-        next[row.ip] = current[row.ip] == null || current[row.ip] === previous ? row.assigned : current[row.ip];
+        const selection = current[row.ip];
+        next[row.ip] = selection == null || selection === previous ? row.assigned : selection;
       });
       previousAssignments.current = new Map(snapshot.rows.map((row) => [row.ip, row.assigned]));
       return next;

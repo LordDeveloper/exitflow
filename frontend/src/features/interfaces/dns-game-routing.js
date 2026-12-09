@@ -30,7 +30,7 @@ runtime.ensureDnsGameRoute = async function ensureDnsGameRoute(name) {
         }, spec));
         const createdId = asId(created);
         if (createdId) {
-            try { await runtime.moveItem('/ip/firewall/mangle', createdId); } catch (error) { /* the game rule still matches from its current place */ }
+            try { await runtime.moveItem('/ip/firewall/mangle', createdId); } catch { /* the game rule still matches from its current place */ }
         }
     }
     const filters = await runtime.apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,comment,disabled');
@@ -47,7 +47,7 @@ runtime.ensureDnsGameRoute = async function ensureDnsGameRoute(name) {
             }
             const index = filters.findIndex(row => row['.id'] === existing['.id']);
             if (fast !== -1 && index > fast && existing['.id']) {
-                try { await runtime.moveItem('/ip/firewall/filter', existing['.id']); } catch (error) { /* the bypass rule remains in the forward chain */ }
+                try { await runtime.moveItem('/ip/firewall/filter', existing['.id']); } catch { /* the bypass rule remains in the forward chain */ }
             }
             continue;
         }
@@ -63,7 +63,7 @@ runtime.ensureDnsGameRoute = async function ensureDnsGameRoute(name) {
         }, match));
         const createdId = asId(created);
         if (createdId) {
-            try { await runtime.moveItem('/ip/firewall/filter', createdId); } catch (error) { /* the bypass rule remains in the forward chain */ }
+            try { await runtime.moveItem('/ip/firewall/filter', createdId); } catch { /* the bypass rule remains in the forward chain */ }
         }
     }
 };

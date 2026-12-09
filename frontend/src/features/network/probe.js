@@ -1,7 +1,6 @@
 import { CLIENT_BRIDGE } from './constants.js';
 
 export function createProbe(ctx) {
-  const store = ctx.store;
   const { readChrDhcp, chrFormatIp, chrCidr, parseRouteGateway, discoverModems, lanServer, lanCidrOf, egressModemFor, modemRecord, isDashboardAddress, dashboardHost, ensureModemPath, ensureModemInternet, setChrDhcpStatus, isTrue, ipOnly, apiList, apiFetch, normPrefix, assertId, deleteById, getBaseUrl, asList, asId } = ctx;
 
   function hostInterfaces(state) {

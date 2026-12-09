@@ -29,8 +29,7 @@ runtime.summarizePing = function summarizePing(payload) {
     return { sent: sent || received, received, avg };
 };
 
-runtime.paintPeerTest = function paintPeerTest(name) {
-    const info = runtime.peerTests.get(name);
+runtime.paintPeerTest = function paintPeerTest() {
     if (!runtime.relayPingPaintPending) {
         runtime.relayPingPaintPending = true;
         requestAnimationFrame(() => {

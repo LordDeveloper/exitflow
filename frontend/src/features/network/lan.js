@@ -1,7 +1,6 @@
 import { LAN_DHCP_NAME, LAN_DHCP_COMMENT, CLIENT_BRIDGE } from './constants.js';
 
 export function createLan(ctx) {
-  const store = ctx.store;
   const { readChrDhcp, chrIpNumber, chrCidr, chrPoolRanges, discoverModems, modemServerName, modemTableName, serverPool, serverForModem, allocateChrPool, reservedModemIps, lanServer, sharedClientPort, visibleClientPort, preserveEnabledDhcpServers, retireServer, stickyLeaseSource, pinLanLeasesByMac, placeChrAddress, ensureStaticModemAddress, setChrDhcpStatus, isTrue, isIpv4, ipOnly, apiList, apiFetch, assertId, deleteById, getBaseUrl, confirmPanel } = ctx;
 
   async function removeLegacyModemDhcp(state) {

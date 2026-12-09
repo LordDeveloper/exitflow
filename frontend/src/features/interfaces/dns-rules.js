@@ -58,13 +58,13 @@ runtime.ensureMarkedDnsRules = async function ensureMarkedDnsRules(name, slots, 
         });
         const createdId = asId(created);
         if (createdId) {
-            try { await runtime.moveItem('/ip/firewall/filter', createdId); } catch (error) { /* retried while the rule stays in the chain */ }
+            try { await runtime.moveItem('/ip/firewall/filter', createdId); } catch { /* retried while the rule stays in the chain */ }
         }
     } else {
         const index = snapshot.filters.findIndex(row => row['.id'] === filter['.id']);
         const fast = snapshot.filters.findIndex(row => row.chain === 'forward' && row.action === 'fasttrack-connection' && !isTrue(row.disabled));
         if (fast !== -1 && index > fast && filter['.id']) {
-            try { await runtime.moveItem('/ip/firewall/filter', filter['.id']); } catch (error) { /* the bypass rule remains in the forward chain */ }
+            try { await runtime.moveItem('/ip/firewall/filter', filter['.id']); } catch { /* the bypass rule remains in the forward chain */ }
         }
     }
 };
@@ -135,7 +135,7 @@ runtime.ensureDirectOnlyDnsDrops = async function ensureDirectOnlyDnsDrops(raws)
         });
         const createdId = asId(created);
         if (createdId) {
-            try { await runtime.moveItem('/ip/firewall/raw', createdId); } catch (error) { /* the drop still matches from its current place */ }
+            try { await runtime.moveItem('/ip/firewall/raw', createdId); } catch { /* the drop still matches from its current place */ }
         }
     }
 };

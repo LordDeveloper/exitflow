@@ -35,7 +35,7 @@ export function createWireguardCollector(hooks, requests, samples) {
         await hooks.flushClientConnections(new Set(gameRoutes.keys()), session);
         request.assertCurrent();
         state.gameTestHostReady = true;
-      } catch (error) { request.assertCurrent(); /* Retry optional game-path repair on the next refresh. */ }
+      } catch { request.assertCurrent(); /* Retry optional game-path repair on the next refresh. */ }
     }
     request.assertCurrent();
     state.addressLists = addrLists.filter((row) => row.list && isClientAddressList(row.list) && !isTrue(row.disabled) && (!isSstp(row.list) || sstpMembership(row)));

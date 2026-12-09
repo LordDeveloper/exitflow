@@ -19,8 +19,8 @@ runtime.removeConsoleDns = async function removeConsoleDns(name, session = runti
     }
     runtime.interfaceDnsByName.delete(name);
     runtime.consoleDnsSignature = '';
-    try { await runtime.deleteDnsGameRules(name); } catch (error) { /* removal of the game path is retried with the next provisioning pass */ }
-    try { await runtime.syncConsoleDnsClients(); } catch (error) { /* the next provisioning pass rebuilds the client list */ }
+    try { await runtime.deleteDnsGameRules(name); } catch { /* removal of the game path is retried with the next provisioning pass */ }
+    try { await runtime.syncConsoleDnsClients(); } catch { /* the next provisioning pass rebuilds the client list */ }
 };
 
 runtime.dnsGameList = function dnsGameList(name) {

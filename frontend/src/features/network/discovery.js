@@ -2,7 +2,7 @@ import { MODEM_NAME_LIST, MODEM_NAME_PREFIX, LAN_DHCP_NAME, LAN_DHCP_COMMENT, CL
 
 export function createDiscovery(ctx) {
   const store = ctx.store;
-  const { isTrue, isIpv4, ipOnly, apiList, apiFetch, normPrefix, assertId, deleteById, ifacePolicyAddress, captureNetworkSession } = ctx;
+  const { isTrue, isIpv4, ipOnly, apiList, apiFetch, normPrefix, assertId, ifacePolicyAddress, captureNetworkSession } = ctx;
 
   async function readChrDhcp() {
       if (!ctx.live.monitoring) throw new Error('ابتدا به CHR متصل شوید.');

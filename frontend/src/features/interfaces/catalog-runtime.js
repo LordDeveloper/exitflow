@@ -5,7 +5,7 @@ runtime.dashboardPorts = function dashboardPorts() {
     try {
         const cleaned = runtime.sanitizeRouterInput(window.exitflowSession.getLogin().router);
         return routerDashboardPorts(cleaned.origin);
-    } catch (err) { return routerDashboardPorts(); }
+    } catch { return routerDashboardPorts(); }
 };
 
 runtime.isNewWireguardInterface = function isNewWireguardInterface(iface) {

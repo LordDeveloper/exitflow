@@ -47,7 +47,7 @@ runtime.bounceWireGuardInterface = async function bounceWireGuardInterface(iface
                 await runtime.deleteById('/ip/firewall/connection', c['.id']).catch(() => {});
             }
         }
-    } catch (e) { /* optional handshake flush */ }
+    } catch { /* optional handshake flush */ }
     runtime.resetSpeedWindow();
 };
 

@@ -62,7 +62,7 @@ export function createSstpCore(context) {
         const name = row?.name;
         if (['/file', '/certificate', '/routing/table'].includes(path)
             && typeof name === 'string' && name.trim() && !['.', '..'].includes(name)
-            && !/[\x00-\x1f\x7f]/.test(name)) {
+            && ![...name].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
             try { return path + '/' + encodeURIComponent(name); } catch { /* Invalid Unicode name. */ }
         }
         throw new Error('Invalid RouterOS row selector: ' + path);
@@ -118,7 +118,7 @@ export function createSstpCore(context) {
         const auth = get('auth');
         const ca = get('ca');
         const lan = [...new Set(get('lan').split(/[\s,]+/).filter(Boolean).map(value => sstpPrefix(value).subnet))];
-        if (!/^[\w.\-]{1,30}$/.test(name) || isClientRouteTarget(name) || !user || (!previous && !password)) {
+        if (!/^[\w.-]{1,30}$/.test(name) || isClientRouteTarget(name) || !user || (!previous && !password)) {
             throw new Error('نام اینترفیس، نام کاربری یا رمز عبور نامعتبر است.');
         }
         if (!sstpPublicIp(endpoint) || !sstpPublicIp(dns) || !isIpv4(gateway)

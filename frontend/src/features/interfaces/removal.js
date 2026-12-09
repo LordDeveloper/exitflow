@@ -6,7 +6,7 @@ runtime.confirmPanel = function confirmPanel(message, options = {}) {
 };
 
 runtime.removeUplink = async function removeUplink(target, session = runtime.interfaceToolSession(target)) {
-    const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
+    const { apiList, deleteById } = runtime.interfaceRequests(session);
     const assignmentsPath = '/ip/firewall/address-list';
     const readAssignments = () => apiList(assignmentsPath + '?.proplist=.id,list,address,disabled');
     const [[interfaces, routes], peers, addresses, nats, assignments] = await Promise.all([

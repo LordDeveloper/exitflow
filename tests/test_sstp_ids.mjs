@@ -32,7 +32,7 @@ test('only named resources accept encoded name selectors; internal IDs retain pr
             assert.equal(ctx.sstpRowPath(resource, { '.id': id, name }), resource + '/' + encodeURIComponent(name));
         }
         assert.equal(ctx.sstpRowPath(resource, { '.id': '*aF', name }), resource + '/*aF');
-        for (const name of [undefined, '', ' ', '.', '..', '\nsecret', '\u0000', '\ud800']) {
+        for (const name of [undefined, '', ' ', '.', '..', '\nsecret', '\u0000', '\u001f', '\u007f', '\ud800']) {
             assert.throws(() => ctx.sstpRowPath(resource, { name }), error =>
                 error.message === 'Invalid RouterOS row selector: ' + resource);
         }

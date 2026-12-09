@@ -23,7 +23,7 @@ Exitflow is a Python desktop application and React browser dashboard. Python own
 | `features/server-agents/` | Server registry, connection and provisioning |
 | `features/diagnostics/` | React ping/diagnostic dialogs, repairs, probe results and history |
 | `features/chr-backup/`, `features/browser-backup/` | Native encrypted router backups and browser backup/restore |
-| `features/desktop-update/` | Automatic version checks, top update banner, download progress and apply/installer controls |
+| `features/desktop-update/` | Automatic version checks, profile-menu update controls, version/notice beside the account button and download progress |
 | `features/navigation/` | Navigation, panel loading/error state and retry |
 | `shared/feedback/` | React confirmation promises and toast lifecycle |
 | `shared/router/`, `shared/api/` | Router value utilities and common API mechanics |

@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { applyDesktopUpdate, checkDesktopUpdate, downloadDesktopInstaller, getInstallerProgress,
   rollbackDesktopUpdate, startDesktopInstaller, type InstallerProgress, type UpdateCheck } from './api';
 import { getDesktopUpdateStatus } from '../../shared/api/client';
+import { DesktopVersion } from './DesktopVersion';
 
 const progressKey = ['desktop-update', 'installer-progress'];
 
@@ -52,11 +53,14 @@ function DownloadProgress({ progress }: { progress?: InstallerProgress }) {
   </div>;
 }
 
-export function DesktopUpdate() {
+export function DesktopUpdate({ children }: {
+  children: (controls: { updateButton: ReactNode; version: ReactNode }) => ReactNode;
+}) {
   const enabled = window.exitflowDesktop === true;
   const client = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
   const pending = useRef(false);
   const mounted = useRef(true);
   const [busy, setBusy] = useState(false);
@@ -113,7 +117,8 @@ export function DesktopUpdate() {
     }
   }
 
-  function open() {
+  function open(source: HTMLButtonElement) {
+    trigger.current = source;
     if (!dialog.current?.open) dialog.current?.showModal();
     if (installer.isError) void installer.refetch();
   }
@@ -127,18 +132,40 @@ export function DesktopUpdate() {
     }, 'آماده‌سازی نصب‌کننده انجام نشد. ');
   }
 
-  if (!enabled) return null;
+  function applyUpdate() {
+    if (!update || blocked) return;
+    setMessage('در حال دانلود و بررسی فایل‌ها…');
+    void run(async () => { await applyDesktopUpdate(update.version); window.location.reload(); }, 'به‌روزرسانی اعمال نشد. ');
+  }
+
+  if (!enabled) return children({ updateButton: null, version: null });
+
+  const updateButton = <button ref={button} type="button" id="desktopUpdateBtn" className="compact"
+    onClick={event => open(event.currentTarget)}>
+    {downloading ? 'مشاهدهٔ پیشرفت به‌روزرسانی' : 'به‌روزرسانی'}
+  </button>;
+  const version = <div className="desktop-version-info">
+    <div className="desktop-version-label">
+      <DesktopVersion />
+      {available && <button type="button" id="desktopUpdateNotice" className="desktop-update-notice" disabled={blocked}
+        onClick={event => {
+          open(event.currentTarget);
+          if (update?.mode === 'incremental') applyUpdate();
+          else if (update?.mode === 'installer') startInstaller(update.auto_install);
+        }}>بروزرسانی جدید در دسترس است!</button>}
+    </div>
+    <DownloadProgress progress={installer.data} />
+  </div>;
 
   return <>
-    <div className={`desktop-update-strip${available || downloading ? ' has-update' : ''}`}>
-      {available && <strong className="desktop-update-notice" role="status">نسخه جدید در دسترسه! <bdi>{update?.version}</bdi></strong>}
-      <button ref={button} type="button" id="desktopUpdateBtn" className="compact" onClick={open}>
-        {downloading ? 'مشاهدهٔ پیشرفت به‌روزرسانی' : available ? 'مشاهدهٔ به‌روزرسانی' : 'به‌روزرسانی'}
-      </button>
-      <DownloadProgress progress={installer.data} />
-    </div>
+    {children({ updateButton, version })}
     {createPortal(<dialog ref={dialog} id="desktopUpdateDialog" aria-labelledby="desktopUpdateTitle"
-      onCancel={event => { if (pending.current) event.preventDefault(); }} onClose={() => button.current?.focus()}>
+      onCancel={event => { if (pending.current) event.preventDefault(); }} onClose={() => {
+        const source = trigger.current || button.current;
+        const menu = source?.closest('details');
+        if (menu && !menu.open) menu.querySelector('summary')?.focus();
+        else source?.focus();
+      }}>
       <h3 id="desktopUpdateTitle">به‌روزرسانی Exitflow</h3>
       <p id="desktopUpdateStatus" role="status" aria-live="polite">{status}</p>
       <DownloadProgress progress={installer.data} />
@@ -153,10 +180,7 @@ export function DesktopUpdate() {
           setMessage('در حال بازگردانی داشبورد…');
           void run(async () => { await rollbackDesktopUpdate(); window.location.reload(); }, 'بازگردانی انجام نشد. ');
         }}>بازگشت به داشبورد قبلی</button>}
-        {update?.mode === 'incremental' && <button type="button" disabled={blocked} onClick={() => {
-          setMessage('در حال دانلود و بررسی فایل‌ها…');
-          void run(async () => { await applyDesktopUpdate(update.version); window.location.reload(); }, 'به‌روزرسانی اعمال نشد. ');
-        }}>دانلود و اعمال</button>}
+        {update?.mode === 'incremental' && <button type="button" disabled={blocked} onClick={applyUpdate}>دانلود و اعمال</button>}
         {update?.mode === 'installer' && <>
           {update.auto_install && <button type="button" disabled={blocked} onClick={() => startInstaller(true)}>
             {ready ? 'نصب و راه‌اندازی مجدد' : 'دانلود و نصب خودکار'}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { DesktopVersion } from '../desktop-update/DesktopVersion';
+import { DesktopUpdate } from '../desktop-update/DesktopUpdate';
 import type { SessionSnapshot } from './types';
 
 function subscribe(callback: () => void) {
@@ -36,25 +36,28 @@ export function SessionHeader() {
     </div>
     <div className="head-right">
       <div className="user-bar" id="userBar" hidden={!session.authenticated}>
-        <details id="accountMenu" className="account-menu" ref={menu} open={open}
-          onToggle={event => setOpen(event.currentTarget.open)}
-          onKeyDown={event => {
-            if (event.key !== 'Escape' || !open) return;
-            event.preventDefault();
-            setOpen(false);
-            summary.current?.focus();
-          }}>
-          <summary ref={summary}><strong id="loggedUserLabel">{session.username || 'admin'}</strong></summary>
-          <div className="account-actions" onClick={event => {
-            if (event.target instanceof Element && event.target.closest('button')) setOpen(false);
-          }}>
-            <DesktopVersion />
-            <button type="button" id="logoutBtn" className="compact" onClick={() => {
+        <DesktopUpdate>{({ updateButton, version }) => <>
+          <details id="accountMenu" className="account-menu" ref={menu} open={open}
+            onToggle={event => setOpen(event.currentTarget.open)}
+            onKeyDown={event => {
+              if (event.key !== 'Escape' || !open) return;
+              event.preventDefault();
               setOpen(false);
-              window.exitflowSession.logout();
-            }}>خروج</button>
-          </div>
-        </details>
+              summary.current?.focus();
+            }}>
+            <summary ref={summary}><strong id="loggedUserLabel">{session.username || 'admin'}</strong></summary>
+            <div className="account-actions" onClick={event => {
+              if (event.target instanceof Element && event.target.closest('button')) setOpen(false);
+            }}>
+              {updateButton}
+              <button type="button" id="logoutBtn" className="compact" onClick={() => {
+                setOpen(false);
+                window.exitflowSession.logout();
+              }}>خروج</button>
+            </div>
+          </details>
+          {version}
+        </>}</DesktopUpdate>
       </div>
       <div id="routerMeta">{session.routerMeta}</div>
     </div>

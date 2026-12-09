@@ -3,8 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { InterfacesPanel } from '../frontend/src/features/interfaces/InterfacesPanel';
 import { SstpEditor } from '../frontend/src/features/sstp/SstpEditor';
-import { DesktopVersion } from '../frontend/src/features/desktop-update/DesktopVersion';
-import { DesktopUpdate } from '../frontend/src/features/desktop-update/DesktopUpdate';
+import { SessionHeader } from '../frontend/src/features/session/SessionShell';
 import { getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -88,9 +87,13 @@ async function sstp() {
 
 async function desktopUpdate() {
   const originalFetch = window.fetch;
+  const originalSession = window.exitflowSession;
   const calls: { url: string; body: string; method: string }[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  Object.assign(window, { exitflowDesktop: true, exitflowDesktopVersion: '1.0.0' });
+  const session = { authenticated: true, username: 'admin', busy: false, status: '', error: false,
+    heal: '', healWarning: false, poll: '', routerMeta: '', loginRevision: 0 };
+  Object.assign(window, { exitflowDesktop: true, exitflowDesktopVersion: '1.0.0',
+    exitflowSession: { getSnapshot: () => session, logout() {} } });
   let progress = { phase: 'idle', downloaded_bytes: 0, total_bytes: 0, auto_install_supported: true, version: '3.0.0' };
   window.fetch = async (url, options) => {
     calls.push({ url: String(url), body: String(options?.body || ''), method: options?.method || 'GET' });
@@ -104,20 +107,34 @@ async function desktopUpdate() {
     return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><DesktopVersion /><DesktopUpdate /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SessionHeader /></QueryClientProvider>));
     check(calls.some(call => call.url.endsWith('/confirm') && JSON.parse(call.body).version === '1.0.0'), 'Mount confirms the served page identity');
     check(!calls.some(call => call.url.endsWith('/confirm') && JSON.parse(call.body).version === '2.0.0'), 'Stale page never confirms a later status version');
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
     check(calls.some(call => call.url.endsWith('/check')), 'Updates are checked automatically on mount');
-    check(container.textContent?.includes('نسخه جدید در دسترسه!'), 'New release is announced above the app before opening the dialog');
+    const menu = document.getElementById('accountMenu') as HTMLDetailsElement;
+    const notice = document.getElementById('desktopUpdateNotice') as HTMLButtonElement;
+    check(document.getElementById('desktopInstalledVersion')?.textContent?.trim() === 'Exitflow v1.0.0', 'Account version shows the mounted dashboard identity');
+    check(notice?.textContent === 'بروزرسانی جدید در دسترس است!', 'Account version is followed by the update notice');
+    check(!menu.contains(notice) && notice.closest('#userBar'), 'Version notice stays next to the collapsed profile menu');
+    check(menu.querySelector('.account-actions #desktopUpdateBtn'), 'Update button belongs to the profile dropdown');
+    check(!container.querySelector('.desktop-update-strip'), 'Separate top update banner is removed');
     check(!calls.some(call => call.url.endsWith('/installer/install')), 'Detection alone never starts installation');
+    await act(async () => { menu.querySelector('summary')!.click(); await new Promise(resolve => setTimeout(resolve, 10)); });
+    check(menu.open, 'Clicking the account name opens the profile menu');
     await act(async () => document.getElementById('desktopUpdateBtn')!.click());
     const dialog = document.getElementById('desktopUpdateDialog')!;
     check(dialog.textContent?.includes('اجزای اجرایی برنامه تغییر کرده‌اند.'), 'Installer fallback explains the concrete reason');
     check([...dialog.querySelectorAll('button')].some(button => button.textContent === 'بازگشت به داشبورد قبلی'), 'Previous dashboard rollback is exposed');
     const install = [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('دانلود و نصب خودکار'))!;
     check(install, 'Supported Windows builds expose automatic installation');
-    await act(async () => install.click());
+    await act(async () => {
+      dialog.querySelector<HTMLButtonElement>('.desktop-update-actions > button:last-child')!.click();
+      await new Promise(resolve => setTimeout(resolve, 20));
+    });
+    check(document.activeElement === menu.querySelector('summary'), 'Closing update details returns focus to the collapsed account menu');
+    await act(async () => notice.click());
+    check(dialog.hasAttribute('open'), 'Clicking the notice opens update progress');
     check(calls.some(call => call.url.endsWith('/installer/install') && call.method === 'POST' && JSON.parse(call.body).version === '3.0.0'), 'Installation requires explicit POST for the checked version');
     check(dialog.querySelector('progress')?.value === 25, 'Progress shows actual downloaded bytes');
     check(install.disabled, 'Repeated installer actions are disabled while downloading');
@@ -146,10 +163,16 @@ async function desktopUpdate() {
     let invalidRejected = false;
     try { await getInstallerProgress(); } catch { invalidRejected = true; }
     check(invalidRejected, 'Malformed progress cannot display a false completion');
-    results.push('Desktop automatic check/banner, verified progress, explicit installation, retry and rollback');
+    await act(async () => {
+      client.setQueryData(['desktop-update', 'check'], { mode: 'current', version: '1.0.0', bytes: 0, reason: '', auto_install: false });
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    check(!document.getElementById('desktopUpdateNotice'), 'Current version has no update notice');
+    check(document.getElementById('desktopInstalledVersion')?.textContent?.includes('Exitflow v1.0.0'), 'App version remains visible when up to date');
+    results.push('Profile update menu/version, clickable update notice, verified progress, retry and rollback');
   } finally {
     await act(async () => root.render(null));
-    client.clear(); window.fetch = originalFetch;
+    client.clear(); window.fetch = originalFetch; window.exitflowSession = originalSession;
     delete window.exitflowDesktop; delete window.exitflowDesktopVersion;
   }
 }

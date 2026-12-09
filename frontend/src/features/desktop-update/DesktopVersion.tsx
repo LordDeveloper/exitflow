@@ -6,7 +6,7 @@ import { confirmDesktopUpdate } from './api';
 export function DesktopVersion() {
   const enabled = window.exitflowDesktop === true;
   const mountedVersion = useRef<string | null>(null);
-  const { data, isPending, isError } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ['desktop-update', 'status'],
     queryFn: ({ signal }) => getDesktopUpdateStatus(signal),
     enabled,
@@ -19,13 +19,11 @@ export function DesktopVersion() {
     void confirmDesktopUpdate(mountedVersion.current).catch(() => {});
   }, [enabled]);
 
-  const label = isError
-    ? 'نسخهٔ نصب‌شده در دسترس نیست'
-    : data
-      ? data.dashboard_version === data.installed_version
-        ? `نسخهٔ نصب‌شده ${data.installed_version}`
-        : `نسخهٔ نصب‌شده ${data.installed_version} · داشبورد ${data.dashboard_version}`
-      : '';
+  const version = window.exitflowDesktopVersion || data?.dashboard_version;
+  const title = data ? `نسخهٔ نصب‌شده ${data.installed_version} · داشبورد ${data.dashboard_version}`
+    : isError ? 'نسخهٔ نصب‌شده در دسترس نیست' : undefined;
 
-  return <span id="desktopInstalledVersion" className="text-xs" hidden={!enabled || isPending}>{label}</span>;
+  return <span id="desktopInstalledVersion" className="text-xs" dir="ltr" title={title} hidden={!enabled}>
+    {version ? `Exitflow v${version.replace(/^v/, '')}` : 'Exitflow'}
+  </span>;
 }

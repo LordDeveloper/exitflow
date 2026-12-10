@@ -33,6 +33,7 @@ export function NodeManagement() {
   const bridge = window.exitflowServers;
   const [tab, setTab] = useState<'wireguard' | 'sstp'>('wireguard');
   const [nodes, setNodes] = useState<NodeRecord[]>([]);
+  const [inventoryError, setInventoryError] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<NodeRecord | null>(null);
@@ -81,25 +82,45 @@ export function NodeManagement() {
         || (unavailable.has(current.server.id) ? { ...current, unavailable: true } : null) : null);
       setEditing(current => current ? result.find(node => node.id === current.id && node.server.id === current.server.id)
         || (unavailable.has(current.server.id) ? { ...current, unavailable: true } : null) : null);
-      setStatus(failures.join(' · '));
+      setInventoryError(failures.join(' · '));
       return result;
     } catch (error) {
-      if (mounted.current && token === refreshRequest.current) setStatus(error instanceof Error ? error.message : String(error));
+      if (mounted.current && token === refreshRequest.current) setInventoryError(error instanceof Error ? error.message : String(error));
     } finally { if (mounted.current && token === refreshRequest.current) setBusy(false); }
+  }
+
+  async function readServers() {
+    const token = ++refreshRequest.current;
+    setBusy(true);
+    try {
+      // A successful registry read publishes the server list and starts its inventory refresh.
+      await bridge.read();
+    } catch (error) {
+      if (mounted.current && token === refreshRequest.current) {
+        setInventoryError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      if (mounted.current && token === refreshRequest.current) setBusy(false);
+    }
   }
 
   useEffect(() => {
     mounted.current = true;
     const update = () => { void refresh(); };
+    const onTabChange = (event: Event) => {
+      if ((event as CustomEvent<{ tab: string }>).detail.tab === 'nodes') void readServers();
+    };
     const interfaces = (event: WindowEventMap['exitflow:interfaces']) => setSnapshot(event.detail);
     window.addEventListener('exitflow:servers-update', update);
     window.addEventListener('exitflow:interfaces', interfaces);
-    void bridge.read().catch(error => { if (mounted.current) setStatus(error instanceof Error ? error.message : String(error)); });
+    window.addEventListener('exitflow:tabchange', onTabChange);
+    void readServers();
     return () => {
       mounted.current = false;
       refreshRequest.current++;
       window.removeEventListener('exitflow:servers-update', update);
       window.removeEventListener('exitflow:interfaces', interfaces);
+      window.removeEventListener('exitflow:tabchange', onTabChange);
     };
   }, []);
 
@@ -169,13 +190,15 @@ export function NodeManagement() {
       <div className="relay-meta" dir="ltr">{node.interface} · UDP {node.port}</div>
       <div className="relay-metrics"><div><strong>{node.peers.length}</strong><span>Peer</span></div><div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div><div className="relay-metric-wide"><strong>{node.enabled ? 'Provisioned' : 'Disabled'}</strong><span>وضعیت سرویس</span></div></div>
       <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(node)}><InterfaceIcon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><InterfaceIcon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><InterfaceIcon name="remove" /></button></footer>
-    </article>)}{!nodes.length && <p className="empty">WireGuard nodeای وجود ندارد.</p>}</div>}
+    </article>)}{!nodes.length && !busy && !inventoryError && <p className="empty">نود WireGuard وجود ندارد.</p>}</div>}
     {editing && <NameEditDialog node={editing} serverId={editing.server.id} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} busy={busy || Boolean(managing.unavailable)}
       status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)}
       action={(kind, peer, value) => void peerAction(managing, peer, kind, value)} />}
     {peerEditing && <NameEditDialog node={peerEditing.peer} serverId={peerEditing.node.server.id}
       close={() => setPeerEditing(null)} saved={() => { setPeerEditing(null); void refresh(); }} />}
+    {inventoryError && <p role="alert">{inventoryError} <button type="button" className="compact"
+      disabled={busy} onClick={() => void readServers()}>تلاش دوباره برای دریافت نودها</button></p>}
     <p role="status">{status}</p>
   </section>;
 }

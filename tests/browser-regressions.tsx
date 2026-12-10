@@ -7,6 +7,7 @@ import { SessionHeader } from '../frontend/src/features/session/SessionShell';
 import { getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
 import { TunnelCreateDialog } from '../frontend/src/features/server-agents/TunnelCreateDialog';
 import type { TunnelController } from '../frontend/src/features/server-agents/tunnel-types';
+import { register as registerNavigation } from '../frontend/src/features/navigation/runtime.js';
 import { NodeManagement } from '../frontend/src/features/server-agents/NodeManagement';
 import { ServerAgentsPanel } from '../frontend/src/features/server-agents/ServerAgentsPanel';
 import type { AgentInventory, AgentParent, AgentServerUpdate } from '../frontend/src/features/server-agents/types';
@@ -282,6 +283,19 @@ async function agentNodeLifecycle() {
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     await act(async () => { pending.forEach(resolve => resolve(inventory('Obsolete node'))); });
     check(container.textContent?.includes('Latest node') && !container.textContent?.includes('Obsolete node'), 'Late refresh responses cannot overwrite current nodes');
+    const loaded: string[] = [];
+    const navigation: { showTab?: (tab: string) => void; publishNavigation: () => void; loadPanel: (panel: string) => Promise<void> } = {
+      publishNavigation() {}, loadPanel: async panel => { loaded.push(panel); },
+    };
+    registerNavigation(navigation);
+    load = async () => { throw new Error('Agent inventory unavailable'); };
+    await act(async () => navigation.showTab!('nodes'));
+    check(!loaded.includes('tabNodes'), 'Node navigation does not run a second registry loader');
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+    check(retry?.textContent?.includes('تلاش دوباره'), 'Inventory failures display a local retry action');
+    load = async () => inventory('Recovered node');
+    await act(async () => retry.click());
+    check(container.textContent?.includes('Recovered node') && !container.querySelector('[role="alert"]'), 'Retry refreshes both registry and live inventories');
     results.push('Agent nodes preserve partial inventories, mark unavailable state and reject stale responses');
   } finally {
     await act(async () => root.render(null));

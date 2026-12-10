@@ -9,8 +9,7 @@ runtime.showTab = function showTab(name) {
         modems: ['tabModems', runtime.loadModemPanel],
         chr: ['tabChr', () => runtime.runChrDhcpAction()],
         wireguard: ['tabWireguard', runtime.loadRelayPanel],
-        credentials: ['tabCredentials', runtime.loadCredentialsPanel],
-        nodes: ['tabNodes', async () => { await runtime.readAgentServers(); return true; }]
+        credentials: ['tabCredentials', runtime.loadCredentialsPanel]
     };
     const loader = loaders[name];
     if (loader) void runtime.loadPanel(...loader).catch(error => runtime.setStatus(error.message, true));

@@ -1258,6 +1258,9 @@ def tui():
             if choice == "s":
                 service_menu(info)
                 continue
+            if choice == "l":
+                print_link()
+                continue
             if choice in {"8", "9"}:
                 if maintenance("reset" if choice == "8" else "uninstall") and choice == "9":
                     leaving = True

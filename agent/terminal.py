@@ -21,6 +21,7 @@ MENU = (
     ("7", "Update ExitFlow", "Download and verify the latest release", "normal"),
     ("8", "Reset all exits", "Remove all exits; keep management settings", "danger"),
     ("9", "Uninstall ExitFlow", "Remove exits, management services and installed files", "danger"),
+    ("l", "Setup Link", "Print the ExitFlow dashboard enrollment link", "normal"),
     ("s", "Status", "Restart, stop or inspect the ExitFlow agent service", "normal"),
     ("q", "Exit", "Return to the shell", "normal"),
 )

@@ -61,7 +61,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.select([343], selected="7")[0], "7")
 
     def test_shortcuts_and_escape(self):
-        for key in "123456789s":
+        for key in "123456789ls":
             self.assertEqual(self.select([ord(key)])[0], key)
         self.assertEqual(self.select([ord("S")])[0], "s")
         for key in (27, ord("q"), ord("Q"), ord("0")):
@@ -75,6 +75,7 @@ class TerminalTests(unittest.TestCase):
                 text = "\n".join(value[0] for value in window.frames[-1].values())
                 self.assertIn("Uninstall ExitFlow", text)
                 self.assertIn("Reset all exits", text)
+                self.assertIn("l) Setup Link", text)
                 self.assertIn("s) Status", text)
                 self.assertIn("q) Exit", text)
                 self.assertIn("Enter select", text)

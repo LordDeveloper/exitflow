@@ -40,9 +40,23 @@ function ConfirmDialog({ confirmation }: { confirmation: Confirmation }) {
 
 export function SharedFeedback() {
   const snapshot = useSyncExternalStore(feedback.subscribe, feedback.getSnapshot, feedback.getSnapshot);
+  const toasts = useRef<HTMLDivElement>(null);
   useEffect(() => feedback.attach(), []);
+  useEffect(() => {
+    const element = toasts.current!;
+    const hide = () => { if (element.matches(':popover-open')) element.hidePopover(); };
+    if (!snapshot.toasts.length) { hide(); return; }
+    // Reinsert above newly opened modal dialogs in the browser's top layer.
+    const show = () => { hide(); element.showPopover(); };
+    show();
+    const observer = new MutationObserver(records => {
+      if (records.some(record => record.target instanceof HTMLDialogElement)) show();
+    });
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
+    return () => observer.disconnect();
+  }, [snapshot.toasts]);
   return createPortal(<>
-    <div id="relayToasts" className="relay-toasts" role="status" aria-live="polite" aria-atomic="false">{snapshot.toasts.map((toast) => <div key={toast.id} className="relay-toast" dir="rtl" data-failed={String(toast.failed)}><strong>{toast.heading}</strong>{toast.message && <span dir="auto">{toast.message}</span>}</div>)}</div>
+    <div ref={toasts} popover="manual" id="relayToasts" className="relay-toasts" role="status" aria-live="polite" aria-atomic="false">{snapshot.toasts.map((toast) => <div key={toast.id} className="relay-toast" dir="rtl" data-failed={String(toast.failed)}><strong>{toast.heading}</strong>{toast.message && <span dir="auto">{toast.message}</span>}</div>)}</div>
     {snapshot.confirmation && <ConfirmDialog key={snapshot.confirmation.id} confirmation={snapshot.confirmation} />}
   </>, document.body);
 }

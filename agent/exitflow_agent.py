@@ -612,7 +612,7 @@ def create_server_peer(data):
     endpoint = endpoint_address(data.get("endpoint") or parent["endpoint"])
     endpoint_port = exit_port(data.get("endpoint_port") or data.get("port") or parent.get("endpoint_port") or parent["port"])
     keepalive = persistent_keepalive(data.get("keepalive", parent.get("keepalive", 25)))
-    allowed_mode = data.get("allowed_mode", "node")
+    allowed_mode = data.get("allowed_mode", "internet")
     if allowed_mode not in ("node", "internet"):
         raise AgentError("Choose node-only or internet routing.")
     node = {"id": node_id, "kind": "peer", "parent_id": parent["id"], "label": label, "protocol": "wireguard",
@@ -1091,7 +1091,7 @@ def update_node(node, settings):
     if node.get("kind") in {"interface", "peer"}:
         allowed = {"label", "endpoint", "endpoint_port", "keepalive", "enabled"}
         if node.get("kind") == "peer":
-            allowed.add("inherit_defaults")
+            allowed.update({"inherit_defaults", "allowed_mode"})
         if not settings or set(settings) - allowed:
             raise AgentError("Unsupported node or peer settings.")
         if "enabled" in settings:
@@ -1123,16 +1123,22 @@ def update_node(node, settings):
                 updated["endpoint_port"] = exit_port(value)
         if "keepalive" in settings:
             updated["keepalive"] = persistent_keepalive(settings["keepalive"])
+        if "allowed_mode" in settings:
+            if settings["allowed_mode"] not in ("node", "internet"):
+                raise AgentError("Choose node-only or internet routing.")
+            updated["allowed_mode"] = settings["allowed_mode"]
         if "inherit_defaults" in settings:
-            if settings["inherit_defaults"] is not True or set(settings) - {"label", "inherit_defaults"}:
+            if settings["inherit_defaults"] is not True or set(settings) - {"label", "inherit_defaults", "allowed_mode"}:
                 raise AgentError("Inherit node defaults separately from endpoint and keepalive overrides.")
             updated["peer_overrides"] = []
+            if updated.get("allowed_mode") != node.get("allowed_mode"):
+                configure_wireguard_peer(updated)
             save_node(updated)
             return public(updated)
         if parent:
             previous = {**node}
             remember_peer_overrides(parent, previous)
-            updated["peer_overrides"] = sorted((set(previous["peer_overrides"]) | (set(settings) - {"label"}))
+            updated["peer_overrides"] = sorted((set(previous["peer_overrides"]) | (set(settings) & {"endpoint", "endpoint_port", "keepalive"}))
                                                - inherited_fields)
         if updated != node:
             if node.get("kind") == "interface":
@@ -1141,7 +1147,7 @@ def update_node(node, settings):
                         if "peer_overrides" not in peer:
                             remember_peer_overrides(node, peer)
                             save_node(peer)
-            elif parent:
+            elif parent or updated.get("allowed_mode") != node.get("allowed_mode"):
                 configure_wireguard_peer(updated)
             save_node(updated)
         return public(updated)

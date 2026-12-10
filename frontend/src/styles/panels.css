@@ -728,7 +728,8 @@
         body:not(.is-agent-only) #agentBackToLogin { display: none; }
         body:not(.is-authenticated) .container > :not(#loginCard):not(#tabServerAgents),
         body:not(.is-authenticated) > :is(#relayToasts, .modal-backdrop, dialog) { display: none !important; }
-        .relay-toasts { position: fixed; top: 16px; right: 16px; z-index: 150; display: grid; gap: 8px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
+        .relay-toasts { position: fixed; inset: 16px 16px auto auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; z-index: 150; display: grid; gap: 8px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
+        .relay-toasts:not(:popover-open) { display: none; }
         .relay-toast { display: grid; gap: 5px; padding: 11px 14px; border: 1px solid #33795b; border-inline-start: 4px solid #50cf8c; border-radius: 10px; background: #142a24; color: #e1f8eb; box-shadow: 0 8px 24px #02080c88; overflow-wrap: anywhere; }
         .relay-toast[data-failed="true"] { border-color: #a94a55; border-inline-start-color: #f87171; }
         .relay-toast span { color: #afd2c1; font-size: 12px; }

@@ -230,7 +230,7 @@ function PeerEgressDialog({ node, snapshot, busy, status, close, addPeer, action
       {node.peers.map(peer => {
         const card = peerCard(snapshot.cards, node, peer);
         const actions: [PeerAction, string, boolean][] = [
-          ['edit', 'ویرایش نام', false],
+          ['edit', 'ویرایش Peer', false],
           ['power', peer.enabled && !card?.disabled ? 'توقف' : 'شروع', !snapshot.connected],
           ['restart', 'ریستارت', !snapshot.connected || !peer.active],
           ['remove', 'حذف', !snapshot.connected],
@@ -276,6 +276,7 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [inheritDefaults, setInheritDefaults] = useState(false);
+  const [allowedMode, setAllowedMode] = useState(node.kind === 'peer' ? node.allowed_mode ?? 'internet' : 'internet');
   const subject = node.kind === 'peer' ? 'Peer' : 'نود';
   useEffect(() => {
     const element = dialog.current!;
@@ -305,6 +306,7 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
       if (endpoint !== node.endpoint) changes.endpoint = endpoint || null;
       if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
     }
+    if (node.kind === 'peer' && allowedMode !== (node.allowed_mode ?? 'internet')) changes.allowed_mode = allowedMode;
     try { await window.exitflowServers.request(serverId, { action: 'update', id: node.id, ...changes }); saved(); }
     catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     finally { submitting.current = false; setBusy(false); }
@@ -323,6 +325,14 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
           <p className="muted">این پیش‌فرض‌ها برای Peerهای جدید اعمال می‌شوند.</p>
         </>}
         {node.kind === 'peer' && <>
+          <div>مقصدهای مجاز CHR
+            <DialogPicker name="allowed_mode" label="مقصدهای مجاز CHR" value={allowedMode}
+              disabled={busy || unavailable} onChange={setAllowedMode} options={[
+                { value: 'node', label: 'فقط آدرس تونلی نود (/32)' },
+                { value: 'internet', label: 'کل اینترنت IPv4' },
+              ]} />
+            <small>تغییر مقصدها در شروع یا ریستارت بعدی روی CHR اعمال می‌شود.</small>
+          </div>
           <label>Endpoint اختصاصی Peer<input name="peer_endpoint" dir="ltr" maxLength={253}
             defaultValue={node.endpoint} disabled={busy || unavailable || inheritDefaults} /></label>
           <label>پورت اختصاصی Endpoint<input name="peer_endpoint_port" dir="ltr" type="number" min={1} max={65535}

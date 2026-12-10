@@ -650,8 +650,8 @@ class AgentTests(unittest.TestCase):
                                  "endpoint_port": 51829, "keepalive": 0})
         self.assertEqual(updated["port"], parent["port"])
         request = {"action": "create", "parent_id": parent["id"], "protocol": "wireguard", "label": "Peer"}
-        scoped = agent.operate({**request, **self.addresses[0]})
-        internet = agent.operate({**request, **self.addresses[1], "allowed_mode": "internet",
+        scoped = agent.operate({**request, **self.addresses[0], "allowed_mode": "node"})
+        internet = agent.operate({**request, **self.addresses[1],
                                   "endpoint": "tunnel.example", "keepalive": 17})
         scoped_config = agent.operate({"action": "export", "id": scoped["id"]})["config"]
         internet_config = agent.operate({"action": "export", "id": internet["id"]})["config"]
@@ -659,8 +659,14 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Endpoint = 10.12.0.8:51829", scoped_config)
         self.assertIn("PersistentKeepalive = 0", scoped_config)
         self.assertIn("AllowedIPs = 0.0.0.0/0", internet_config)
+        self.assertEqual(internet["allowed_mode"], "internet")
         self.assertIn("Endpoint = tunnel.example:51829", internet_config)
         self.assertIn("PersistentKeepalive = 17", internet_config)
+        updated = agent.operate({"action": "update", "id": scoped["id"], "allowed_mode": "internet"})
+        self.assertEqual(updated["allowed_mode"], "internet")
+        self.assertIn("AllowedIPs = 0.0.0.0/0", agent.operate({"action": "export", "id": scoped["id"]})["config"])
+        with self.assertRaises(agent.AgentError):
+            agent.operate({"action": "update", "id": scoped["id"], "allowed_mode": "invalid"})
 
     def test_server_peer_retry_keeps_one_stable_public_ip_allocation(self):
         command = self.provisioning_host()

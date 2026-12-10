@@ -226,15 +226,15 @@ async function tunnelCreation() {
     check(!peerSubmit.disabled && picker.textContent?.includes('203.0.113.10'), 'Selecting an IP enables Peer creation');
     check(document.querySelector<HTMLDialogElement>('#tunnelCreateDialog')?.matches(':modal'), 'Selecting an IP keeps the modal open');
     await act(async () => peerForm.requestSubmit());
-    check(submissions.at(-1)?.address === '1' && submissions.at(-1)?.allowed_mode === 'node',
-      'Peer submission carries the selected IP and defaults to node-only traffic');
+    check(submissions.at(-1)?.address === '1' && submissions.at(-1)?.allowed_mode === 'internet',
+      'Peer submission carries the selected IP and defaults to full IPv4 traffic');
     const allowed = peerForm.querySelector<HTMLButtonElement>('[aria-label="مقصدهای مجاز CHR"]')!;
     await act(async () => allowed.click());
     check(allowed.getAttribute('aria-expanded') === 'true', 'Allowed destinations stay open inside the dialog');
     await act(async () => [...peerForm.querySelectorAll<HTMLButtonElement>('.peer-option')]
-      .find(button => button.textContent === 'کل اینترنت IPv4')!.click());
+      .find(button => button.textContent === 'فقط آدرس تونلی نود (/32)')!.click());
     await act(async () => peerForm.requestSubmit());
-    check(submissions.at(-1)?.allowed_mode === 'internet', 'Allowed destinations can be changed inside the modal');
+    check(submissions.at(-1)?.allowed_mode === 'node', 'Allowed destinations can be changed inside the modal');
     results.push('Server interface creation without egress allocation and persistent per-peer IP selection');
   } finally {
     await act(async () => root.render(null));
@@ -252,7 +252,7 @@ async function agentNodeLifecycle() {
     address: '', interface: 'ef12345678', endpoint: '203.0.113.1', port: 51820, enabled: true, active: true };
   const peer = { id: 'ef87654321', parent_id: parent.id, label: 'Peer A', kind: 'peer' as const,
     protocol: 'wireguard' as const, address: '203.0.113.9', interface: 'eth0', remote: '10.0.0.2',
-    endpoint: parent.endpoint, endpoint_port: parent.port, enabled: true, active: true };
+    endpoint: parent.endpoint, endpoint_port: parent.port, allowed_mode: 'internet' as const, enabled: true, active: true };
   const inventory = (label: string): AgentInventory => ({ host: 'agent.example', exits: [{ ...parent, label }, peer],
     peer_slots: [{ parent_id: parent.id, address: peer.address, available: false },
       { parent_id: parent.id, address: '203.0.113.10', available: true }] });
@@ -277,9 +277,13 @@ async function agentNodeLifecycle() {
     check(editor.matches(':modal') && editor.querySelector('input')?.value === peer.label, 'Peer name opens in a modal form');
     editor.querySelector<HTMLInputElement>('[name="peer_endpoint"]')!.value = 'tunnel.example';
     editor.querySelector<HTMLInputElement>('[name="peer_endpoint_port"]')!.value = '51999';
+    await act(async () => editor.querySelector<HTMLButtonElement>('[aria-label="مقصدهای مجاز CHR"]')!.click());
+    await act(async () => [...editor.querySelectorAll<HTMLButtonElement>('.peer-option')]
+      .find(button => button.textContent === 'فقط آدرس تونلی نود (/32)')!.click());
     await act(async () => editor.querySelector<HTMLFormElement>('form')!.requestSubmit());
     check(String(request?.action) === 'update' && request?.id === peer.id &&
-      request.endpoint === 'tunnel.example' && request.endpoint_port === 51999, 'Peer form saves its custom endpoint and port');
+      request.endpoint === 'tunnel.example' && request.endpoint_port === 51999 && request.allowed_mode === 'node',
+      'Peer form saves its custom endpoint, port and allowed traffic');
     await act(async () => peers.querySelector<HTMLButtonElement>('footer.interface-edit-footer button:last-child')!.click());
     load = async id => { if (id === 'server-a') throw new Error('Server unavailable'); return inventory('Node B refreshed'); };
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));

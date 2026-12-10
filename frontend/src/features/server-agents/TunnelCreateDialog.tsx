@@ -28,7 +28,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
   const [status, setStatus] = useState(controller.servers.length ? '' : 'ابتدا سرور ExitFlow را در بخش سرورها ثبت کنید.');
   const [hint, setHint] = useState('هر آدرس سرور برای هر پروتکل یک خروجی دارد.');
   const [server, setServer] = useState(controller.selected);
-  const [allowedMode, setAllowedMode] = useState('node');
+  const [allowedMode, setAllowedMode] = useState('internet');
   const [address, setAddress] = useState('');
   const [addresses, setAddresses] = useState<TunnelAddress[]>([]);
   const [defaults, setDefaults] = useState<{ endpoint: string; port: number; keepalive: number }>();

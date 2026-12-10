@@ -343,6 +343,17 @@ class ComponentArtifactsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Corrupt component"):
                 artifacts.fetch_payload("agent-amd64", receipt, source)
 
+    def test_release_for_tag_finds_draft_releases(self):
+        draft = {"id": 123, "tag_name": "v2.0.21", "draft": True, "assets": []}
+        with mock.patch.object(artifacts, "api", return_value=[draft]) as api:
+            self.assertEqual(artifacts.release_for_tag("v2.0.21"), draft)
+        api.assert_called_once_with("repos/LordDeveloper/exitflow/releases?per_page=100")
+
+    def test_release_for_tag_rejects_missing_release(self):
+        with mock.patch.object(artifacts, "api", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "Release v2.0.21 was not found"):
+                artifacts.release_for_tag("v2.0.21")
+
     def test_fetch_payload_rejects_receipt_substitution_in_run_archive(self):
         receipt = self.receipt()
         stream = io.BytesIO()

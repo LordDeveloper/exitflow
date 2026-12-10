@@ -55,6 +55,15 @@ def api(endpoint, binary=False):
     return result if binary else json.loads(result)
 
 
+def release_for_tag(tag):
+    """Return a release by tag, including drafts hidden by the tag endpoint."""
+    releases = api(f"repos/{REPOSITORY}/releases?per_page=100")
+    for release in releases:
+        if release.get("tag_name") == tag:
+            return release
+    raise ValueError(f"Release {tag} was not found")
+
+
 def trusted_run(run):
     if (run.get("conclusion") != "success" or run.get("event") not in {"push", "workflow_dispatch"}
             or run.get("path", "").split("@")[0] != WORKFLOW
@@ -383,7 +392,7 @@ def publish():
     # Existing clients obtain unchanged fonts/flags from the manifest's immutable Git commit.
     files = [str(path) for path in Path("release-files").iterdir() if path.is_file()]
     subprocess.check_call(["gh", "release", "upload", tag, *files, "--clobber"])
-    release = api(f"repos/{REPOSITORY}/releases/tags/{tag}")
+    release = release_for_tag(tag)
     assets = {asset["name"]: asset for asset in release["assets"]}
     for path in files:
         file = Path(path)

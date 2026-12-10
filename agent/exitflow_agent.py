@@ -6,7 +6,6 @@ import base64
 import binascii
 import hashlib
 from contextlib import contextmanager
-import fcntl
 import ipaddress
 import json
 import os
@@ -23,13 +22,14 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from agent import http_service, release_metadata, state, terminal
+from agent import http_service, locking, release_metadata, state, terminal
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import signal
 import tempfile
 
 ROOT = Path("/etc/exitflow")
+INSTALL_LOCK = Path("/run/lock/exitflow-install.lock")
 LEGACY_ROOT = Path("/etc/exitflow-agent")
 BINARY = Path("/usr/local/sbin/exitflow")
 LEGACY_BINARY = BINARY.with_name("exitflow-agent")
@@ -91,11 +91,12 @@ def write(path, content, mode=0o600):
 
 
 @contextmanager
-def locked():
-    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (ROOT / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+def locked(path=None, progress=False):
+    try:
+        with locking.acquire(path if path is not None else ROOT / "lock", progress=progress):
+            yield
+    except locking.LockTimeout as exc:
+        raise AgentError(str(exc)) from None
 
 
 def network(name):
@@ -1403,15 +1404,21 @@ def wizard(wireguard_only=False):
         raise AgentError("Installation requires a systemd host.")
     if not Path("/usr/bin/apt-get").exists():
         raise AgentError("This installer supports Debian and Ubuntu hosts.")
-    print("ExitFlow server installation")
+    with locked(INSTALL_LOCK, progress=True):
+        install_agent(wireguard_only)
+
+
+def install_agent(wireguard_only):
+    print("ExitFlow server installation", flush=True)
     print("Install WireGuard tools, iproute2 and iptables, enable IPv4 forwarding and register systemd exit units.")
     if not wireguard_only:
         print("Build pinned ACCEL-PPP for SSTP. Existing services keep their own configuration.")
     packages = ["wireguard-tools", "iproute2", "iptables", "ca-certificates", "kmod", "openssl"]
     if not wireguard_only:
         packages += ["git", "cmake", "build-essential", "libssl-dev", "libpcre2-dev", "ppp"]
+    print("Preparing configuration and waiting for exclusive access...", flush=True)
     migrate_configuration()
-    with locked():
+    with locked(progress=True):
         unit_files = (SYSTEMD_DIR / "exitflow-agent.service", SYSTEMD_DIR / "exitflow-exit@.service")
         old_starts = [line for unit in unit_files if unit.is_file() for line in unit.read_text().splitlines()
                       if line.startswith("ExecStart=")]
@@ -1420,10 +1427,13 @@ def wizard(wireguard_only=False):
             line.startswith(f"ExecStart={BINARY} ") for line in old_starts
         ):
             raise AgentError(f"{BINARY} already exists and is not owned by the ExitFlow server installer.")
+        print("Updating package lists and installing required packages...", flush=True)
         command("apt-get", "update", live=True, timeout=600)
         command("apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold", *packages, live=True, timeout=1200)
         if not wireguard_only:
+            print("Preparing pinned ACCEL-PPP for SSTP...", flush=True)
             setup_accel()
+        print("Configuring kernel modules and installing the agent binary...", flush=True)
         command("modprobe", "wireguard")
         if not wireguard_only:
             command("modprobe", "ppp_generic")
@@ -1457,13 +1467,18 @@ TimeoutStopSec=30
 [Install]
 WantedBy=multi-user.target
 """, 0o644)
+        print("Configuring HTTPS management and systemd units...", flush=True)
         configure_http()
         command("systemctl", "daemon-reload")
         write(ROOT / "installed", "1\n")
         command("systemctl", "enable", "exitflow-agent.service")
-        command("systemctl", "restart", "exitflow-agent.service")
-        if old_binary:
-            LEGACY_BINARY.unlink(missing_ok=True)
+    # Shutdown may wait for an HTTP worker taking ROOT/lock. Keep only the
+    # installation lock across restart so concurrent installers still serialize.
+    print("Starting ExitFlow Agent service...", flush=True)
+    command("systemctl", "restart", "exitflow-agent.service")
+    if old_binary:
+        LEGACY_BINARY.unlink(missing_ok=True)
+    print("ExitFlow Agent installation complete.", flush=True)
     print_link()
 
 
@@ -1513,7 +1528,7 @@ def update_binary():
     except (ValueError, OSError):
         raise AgentError("Could not download and verify the ExitFlow update.") from None
 
-    with locked(), tempfile.TemporaryDirectory(prefix=".exitflow-update-", dir=BINARY.parent) as temp:
+    with locked(INSTALL_LOCK, progress=True), tempfile.TemporaryDirectory(prefix=".exitflow-update-", dir=BINARY.parent) as temp:
         staged = Path(temp) / "exitflow"
         staged.write_bytes(binary)
         staged.chmod(0o755)
@@ -1532,9 +1547,12 @@ def update_binary():
             print(f"ExitFlow {installed} is up to date.")
             return installed != agent_version()
         backup = Path(temp) / "previous"
-        os.link(BINARY, backup)
-        os.replace(staged, BINARY)
+        print("Installing verified agent update...", flush=True)
+        with locked(progress=True):
+            os.link(BINARY, backup)
+            os.replace(staged, BINARY)
         try:
+            print("Restarting ExitFlow Agent service...", flush=True)
             command("systemctl", "restart", "exitflow-agent.service")
         except (AgentError, KeyboardInterrupt):
             os.replace(backup, BINARY)

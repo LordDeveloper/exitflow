@@ -119,6 +119,7 @@ class AgentTests(unittest.TestCase):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(temp)
         self.enterContext(patch.object(agent, "ROOT", self.root))
+        self.enterContext(patch.object(agent, "INSTALL_LOCK", self.root / "install.lock"))
         (self.root / "installed").touch()
         self.addresses = [
             {"address": "203.0.113.8", "interface": "eth0"},
@@ -158,7 +159,13 @@ class AgentTests(unittest.TestCase):
         self.enterContext(patch.object(agent, "public_host", return_value=config["PUBLIC_HOST"]))
         self.enterContext(patch.object(agent, "print_link"))
         result = subprocess.CompletedProcess([], 0, "")
-        with patch.object(agent, "command", return_value=result) as mocked:
+
+        def host_command(*args, **kwargs):
+            if args == ("systemctl", "restart", "exitflow-agent.service"):
+                self.assert_restart_lock_scope()
+            return result
+
+        with patch.object(agent, "command", side_effect=host_command) as mocked:
             agent.wizard(wireguard_only=True)
         self.assertEqual(new.read_bytes(), b"new")
         self.assertTrue(new.stat().st_mode & 0o111)
@@ -168,6 +175,15 @@ class AgentTests(unittest.TestCase):
         self.assertIn(f"ExecStart={new} up %i", (units / "exitflow-exit@.service").read_text())
         self.assertIn(f"ExecStopPost={new} down %i", (units / "exitflow-exit@.service").read_text())
         mocked.assert_any_call("systemctl", "restart", "exitflow-agent.service")
+
+    def assert_restart_lock_scope(self):
+        # HTTP shutdown/startup must be able to use the request lock, while a
+        # second installer or updater must still be excluded through restart.
+        with agent.locking.acquire(self.root / "lock", timeout=0):
+            pass
+        with self.assertRaises(agent.locking.LockTimeout):
+            with agent.locking.acquire(agent.INSTALL_LOCK, timeout=0):
+                self.fail("Installation lock was released before service restart")
 
     def test_invocation_without_subcommand_opens_menu(self):
         with patch.object(agent.sys, "argv", ["exitflow"]), patch.object(agent, "require_root"), \
@@ -423,8 +439,14 @@ class AgentTests(unittest.TestCase):
             self.assertEqual([call.args for call in command.call_args_list[-2:]], [service_call, service_call])
         self.assertEqual(binary.read_bytes(), original)
 
+        def update_command(*args, **kwargs):
+            if args == service_call:
+                self.assert_restart_lock_scope()
+                return subprocess.CompletedProcess([], 0, "")
+            return new_version if args[2] != str(binary) else old_version
+
         with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
-                patch.object(agent, "command", side_effect=[new_version, old_version, subprocess.CompletedProcess([], 0, "")]):
+                patch.object(agent, "command", side_effect=update_command):
             self.assertTrue(agent.update_binary())
         self.assertEqual(binary.read_bytes(), candidate)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o755)

@@ -26,11 +26,14 @@ esac
 asset="exitflow-agent-linux-$arch"
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
+echo "Downloading ExitFlow Agent ($arch, $release)..."
 curl -fsSL --retry 3 "$base/$asset" -o "$temp/$asset"
 curl -fsSL --retry 3 "$base/exitflow-agent-SHA256SUMS" -o "$temp/sums"
+echo 'Verifying ExitFlow Agent download...'
 (
     cd "$temp"
     awk -v asset="$asset" '$2 == asset { print }' sums | sha256sum --strict --check -
 )
 chmod 755 "$temp/$asset"
+echo 'Starting ExitFlow Agent installer...'
 "$temp/$asset" install "$@" </dev/null

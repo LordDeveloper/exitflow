@@ -147,7 +147,10 @@ def dispatch(payload):
             if pin:
                 presented = hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest()
                 if not compare_digest(presented, pin):
-                    raise AgentTransportError("The server certificate differs from the ExitFlow link.")
+                    raise AgentTransportError(
+                        f"The server certificate differs from the ExitFlow link. "
+                        f"stage=agent-https-pin target={host}:{port} mode=direct "
+                        f"SHA-256 expected={pin} actual={presented}")
             headers = {"Authorization": authorization}
             if data is not None:
                 headers["Content-Type"] = "application/json"

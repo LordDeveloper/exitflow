@@ -26,38 +26,67 @@ export function createTunnelConnection(context) {
         return { serverId: draft.connection.id, host: draft.connection.host, port: draft.connection.port, id: draft.node.id };
     }
 
-    async function importTunnelCa(session, pem) {
-        if (!/^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*$/.test(pem)) {
-            throw new Error('گواهی CA دریافتی از سرور نامعتبر است.');
-        }
-        const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, '')), char => char.charCodeAt(0));
-        const fingerprint = [...new Uint8Array(await crypto.subtle.digest('SHA-256', der))]
+    function certificateFingerprint(value) {
+        const raw = String(value || '').trim().replace(/^sha-?256(?:\s+fingerprint)?\s*[:=]\s*/i, '');
+        return /^(?:[a-f0-9]{64}|(?:[a-f0-9]{2}:){31}[a-f0-9]{2})$/i.test(raw)
+            ? raw.replaceAll(':', '').toLowerCase() : '';
+    }
+
+    async function pemFingerprint(pem) {
+        const match = /^-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----\s*$/.exec(pem);
+        if (!match) throw new Error('گواهی CA دریافتی از سرور نامعتبر است.');
+        const der = Uint8Array.from(atob(match[1].replace(/\s/g, '')), char => char.charCodeAt(0));
+        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', der))]
             .map(byte => byte.toString(16).padStart(2, '0')).join('');
-        const find = async () => (await sstpList(session, '/certificate?.proplist=.id,name,fingerprint,authority,trusted'))
-            .find(row => String(row.fingerprint || '').replace(/^sha256(?:\s+fingerprint)?\s*[:=]\s*/i, '')
-                .replace(/[^a-f\d]/gi, '').toLowerCase() === fingerprint && isTrue(row.authority));
-        let certificate = await find();
+    }
+
+    const certificates = session => sstpList(session, '/certificate?.proplist=.id,name,fingerprint,trusted');
+    const findCertificate = (rows, fingerprint) =>
+        rows.find(row => row.name && certificateFingerprint(row.fingerprint) === fingerprint);
+
+    function tlsFailure(stage, expected, actual, target) {
+        return new Error('اعتبارسنجی گواهی SSTP ناموفق بود'
+            + ' · stage=' + stage + ' · SHA-256 expected=' + (expected || '—')
+            + ' · actual=' + (actual || '—') + (target ? ' · ' + target : ''));
+    }
+
+    async function importTunnelCa(session, pem, fingerprint, target) {
+        fingerprint ||= await pemFingerprint(pem);
+        const before = await certificates(session);
+        let certificate = findCertificate(before, fingerprint);
         if (!certificate) {
             const name = 'exitflow-ca-' + crypto.randomUUID().replaceAll('-', '') + '.pem';
-            let file;
             try {
                 await sstpApi(session, '/file', 'PUT', { name, type: 'file' });
-                file = (await sstpList(session, '/file?.proplist=.id,name')).find(row => row.name === name);
+                const file = (await sstpList(session, '/file?.proplist=.id,name')).find(row => row.name === name);
                 if (!file) throw new Error('ساخت فایل موقت گواهی روی روتر تأیید نشد.');
                 await sstpApi(session, sstpRowPath('/file', file), 'PATCH', { contents: pem });
-                await sstpApi(session, '/certificate/import', 'POST', { 'file-name': name, passphrase: '' });
-                certificate = await find();
-                if (!certificate) throw new Error('اثر انگشت گواهی واردشده با سرور مطابقت ندارد.');
+                // Imported certificates are trusted by default on RouterOS.
+                await sstpApi(session, '/certificate/import', 'POST', { 'file-name': name, passphrase: '', trusted: 'no' });
+                const after = await certificates(session);
+                // The RouterOS authority flag describes a local signing authority.
+                // Imported public roots need only match the authenticated export byte for byte.
+                certificate = findCertificate(after, fingerprint);
+                if (!certificate) {
+                    const actual = after.filter(row => !before.some(old => old.name === row.name))
+                        .map(row => certificateFingerprint(row.fingerprint)).filter(Boolean).join(',');
+                    throw tlsFailure('chr-import', fingerprint, actual, target);
+                }
             } finally {
                 try {
                     await sstpApi(session, '/file/remove', 'POST', { numbers: name });
                 } catch {
-                    // A leftover public CA file must not mask the import result or prevent retry.
+                    // RouterOS may have already removed the file after importing it.
                 }
             }
         }
         if (!isTrue(certificate.trusted)) {
             await sstpApi(session, sstpRowPath('/certificate', certificate), 'PATCH', { trusted: 'yes' });
+            const verified = findCertificate(await certificates(session), fingerprint);
+            if (!verified || !isTrue(verified.trusted)) {
+                throw tlsFailure('chr-trust', fingerprint, verified && certificateFingerprint(verified.fingerprint), target);
+            }
+            certificate = verified;
         }
         return certificate.name;
     }
@@ -65,6 +94,11 @@ export function createTunnelConnection(context) {
     async function connectProvisionedTunnel(draft, result) {
         const session = draft.session;
         if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است؛ به روتر قبلی وصل شوید و دوباره تلاش کنید.');
+        if ((result.id != null && result.id !== draft.node.id)
+            || (result.protocol != null && result.protocol !== draft.protocol)
+            || (result.parent_id != null && result.parent_id !== draft.targetId)) {
+            throw new Error('کانفیگ خروجی با پروتکل، نود یا Peer درخواستی مطابقت ندارد.');
+        }
         if (draft.protocol === 'wireguard') {
             if (draft.targetKind === 'agent-interface') {
                 await connectProvisionedAgentPeer(draft, result);
@@ -90,9 +124,29 @@ export function createTunnelConnection(context) {
         } else {
             const profile = JSON.parse(result.config);
             const managed = draft.targetKind === 'agent-interface';
-            const previous = managed ? [...(await readSstp(session)).values()].find(row => matchesAgentPeer(row, draft.connection, draft.targetId, draft.node.id)) : null;
-            const ca = result.ca ? await importTunnelCa(session, result.ca) : '';
+            const target = `agent=${draft.connection.host}:${draft.connection.port} (HTTPS direct) · SSTP=${profile.endpoint}:${profile.port} (CHR via ${draft.values?.uplink || 'saved uplink'}) · node=${draft.targetId || '—'} · exit/peer=${draft.node.id}`;
+            if ((draft.node.endpoint && profile.endpoint !== draft.node.endpoint)
+                || (draft.node.endpoint_port && Number(profile.port) !== Number(draft.node.endpoint_port))) {
+                throw tlsFailure('export-endpoint', '', '', target);
+            }
+            const previous = managed ? [...(await readSstp(session)).values()]
+                .find(row => matchesAgentPeer(row, draft.connection, draft.targetId, draft.node.id)) : null;
+            const fingerprint = result.ca ? await pemFingerprint(result.ca) : '';
+            if (result.ca_sha256 != null && (!fingerprint || certificateFingerprint(result.ca_sha256) !== fingerprint)) {
+                throw tlsFailure('agent-export', certificateFingerprint(result.ca_sha256), fingerprint, target);
+            }
+            const oldFingerprint = previous?.caSha256 || (previous?.ca
+                ? certificateFingerprint((await certificates(session)).find(row => row.name === previous.ca)?.fingerprint) : '');
+            if ((oldFingerprint || previous?.ca) && fingerprint !== oldFingerprint) {
+                if (!fingerprint || !await context.confirmCertificateRotation?.(
+                    tlsFailure('ca-rotation', oldFingerprint, fingerprint, target).message)) {
+                    throw tlsFailure('ca-rotation', oldFingerprint, fingerprint, target);
+                }
+                if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرد.');
+            }
             const capabilities = await sstpCapabilities(session, previous);
+            const ca = result.ca ? await importTunnelCa(session, result.ca, fingerprint, target) : '';
+            if (ca && !capabilities.cas.some(row => row.name === ca)) capabilities.cas.push({ name: ca });
             const data = new Map(Object.entries({
                 name: previous?.row.name || (managed ? 'sstp-' + draft.node.id : draft.name),
                 alias: draft.values?.name || draft.node.label, endpoint: profile.endpoint,
@@ -107,6 +161,7 @@ export function createTunnelConnection(context) {
             const { config, fields, password } = parseSstpForm(data, previous, { ...capabilities, managedPeer: managed });
             config.id = previous?.id || (draft.sstpId ||= config.id);
             config.serverExit = { ...provisionedServerExit(draft), ...(managed ? { parent_id: draft.targetId } : {}) };
+            if (fingerprint) config.caSha256 = fingerprint;
             fields.comment = SSTP_OWN + JSON.stringify(config);
             await sstpTransaction(async undo => {
                 if (!previous) return createSstpRouter(session, config, fields, password, undo);

@@ -16,6 +16,10 @@ export function createSstpService({ live: shared, hooks, registry }) {
         selectedAgentId: { get: () => registry.bridge.getSelected() }
     });
     const context = { ...hooks, live: state,
+        confirmCertificateRotation: message => window.exitflowFeedback?.confirm(
+            message + '\nاثر انگشت جدید را از راهی مستقل با سرور تطبیق دهید و سپس تأیید کنید.',
+            { title: 'تأیید تغییر گواهی SSTP', acceptLabel: 'تأیید اثر انگشت جدید' }
+        ) ?? false,
         agentCall: (...args) => registry.call(...args),
         publicServers: () => registry.bridge.getServers(),
         readAgentServers: () => registry.read(),

@@ -53,7 +53,11 @@ export function createSstpFixture({ interfaces = [], memberships = [], fail = ()
         }
         if (resource === '/certificate/import') {
             get('/certificate').push({ ...(certificateId === undefined ? {} : { '.id': certificateId }),
-                name: 'CA / #?%', fingerprint: importedFingerprint, authority: 'yes', trusted: 'no' });
+                name: get('/certificate').length ? 'CA / #?% ' + (get('/certificate').length + 1) : 'CA / #?%',
+                fingerprint: typeof importedFingerprint === 'function'
+                    ? await importedFingerprint(get('/file').find(row => row.name === body['file-name'])?.contents)
+                    : importedFingerprint,
+                'key-usage': 'key-cert-sign,crl-sign', trusted: body.trusted || 'yes' });
             failRequest(method, resource, body);
             return null;
         }

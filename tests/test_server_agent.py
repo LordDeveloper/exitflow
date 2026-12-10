@@ -475,6 +475,14 @@ class AgentTests(unittest.TestCase):
     def test_update_verifies_download_and_rolls_back_if_service_fails(self):
         binary = self.root / "exitflow"
         original, candidate = b"previous binary", b"new binary"
+        identity = {self.root / "https.pem": b"management certificate",
+                    self.root / "https.key": b"management key",
+                    self.root / "exits/efbb460788/ca.pem": b"SSTP root",
+                    self.root / "exits/efbb460788/server.pem": b"SSTP certificate",
+                    self.root / "exits/efbb460788/server.key": b"SSTP key"}
+        for path, contents in identity.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
         binary.write_bytes(original)
         binary.chmod(0o755)
         self.enterContext(patch.object(agent, "BINARY", binary))
@@ -522,6 +530,7 @@ class AgentTests(unittest.TestCase):
         self.assertIn("PartOf=exitflow-agent.service", (units / "exitflow-exit@.service").read_text())
         self.assertEqual(binary.read_bytes(), candidate)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
+        self.assertEqual({path: path.read_bytes() for path in identity}, identity)
 
     def test_old_peer_metadata_migrates_once_to_sqlite(self):
         node = {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8", "label": "Old"}
@@ -535,6 +544,18 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.read_node(node["id"]), edited)
         agent.delete_node(node["id"])
         self.assertEqual(agent.nodes(), [])
+
+    def test_configure_https_does_not_replace_an_incomplete_existing_identity(self):
+        for name in ("https.pem", "https.key"):
+            with self.subTest(name=name), patch.object(agent, "load_config"), patch.object(agent, "command") as command:
+                (self.root / ".env").touch()
+                identity_file = self.root / name
+                identity_file.write_bytes(b"existing identity")
+                with self.assertRaisesRegex(agent.AgentError, "Restore the original TLS identity"):
+                    agent.configure_http()
+                self.assertEqual(identity_file.read_bytes(), b"existing identity")
+                command.assert_not_called()
+                identity_file.unlink()
 
     def test_wizard_port_is_saved_and_restart_loads_an_edited_port(self):
         units = self.root / "units"
@@ -808,8 +829,9 @@ class AgentTests(unittest.TestCase):
         command = self.provisioning_host()
 
         def make_tls(directory, endpoint):
-            for filename in ("ca.pem", "server.pem", "server.key"):
+            for filename in ("server.pem", "server.key"):
                 (directory / filename).write_text(endpoint)
+            (directory / "ca.pem").write_text(ssl.DER_cert_to_PEM_cert(endpoint.encode()))
             return str(directory / "server.pem"), str(directory / "server.key")
 
         with patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")), \
@@ -839,7 +861,9 @@ class AgentTests(unittest.TestCase):
             refreshed = json.loads(fresh["config"])
             self.assertEqual((refreshed["endpoint"], refreshed["keepalive"], refreshed["password"]),
                              ("203.0.113.99", 77, profile["password"]))
-            self.assertEqual(fresh["ca"], "203.0.113.99")
+            self.assertEqual(ssl.PEM_cert_to_DER_cert(fresh["ca"]), b"203.0.113.99")
+            self.assertEqual(fresh["ca_sha256"], hashlib.sha256(b"203.0.113.99").hexdigest())
+            self.assertEqual(fresh["parent_id"], node["id"])
             agent.firewall(peer, True)
             self.assertTrue(any("-C" in call.args and peer["id"] + "+" in call.args for call in command.call_args_list))
             with patch.object(agent, "down"):

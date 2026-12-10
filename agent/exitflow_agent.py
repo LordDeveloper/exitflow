@@ -1434,10 +1434,13 @@ def operate(payload):
         path = node_dir(node) / ("client.conf" if node["protocol"] == "wireguard" and node.get("kind") != "interface" else
                                   node["id"] + ".conf" if node.get("kind") == "interface" else "client.json")
         ca = node_dir(node) / "ca.pem"
+        ca_pem = ca.read_text() if ca.is_file() else ""
         return {"protocol": node["protocol"], "config": path.read_text(), "id": node["id"],
+                **({"parent_id": node["parent_id"]} if node.get("parent_id") else {}),
                 **({"client_public_key": node["client_public_key"], "client_private_key_required": True}
                    if node.get("client_public_key") else {}),
-                **({"ca": ca.read_text()} if ca.is_file() else {})}
+                **({"ca": ca_pem, "ca_sha256": hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca_pem)).hexdigest()}
+                   if ca_pem else {})}
     if action == "start":
         resume_node(node)
     elif action == "stop":
@@ -1584,7 +1587,9 @@ def configure_http():
               "".join(f"EXITFLOW_{key}={value}\n" for key, value in config.items()))
     config = load_config()
     certificate, key = ROOT / "https.pem", ROOT / "https.key"
-    if not certificate.exists() or not key.exists():
+    if certificate.exists() != key.exists():
+        raise AgentError("The HTTPS certificate or private key is missing. Restore the original TLS identity before reinstalling.")
+    if not certificate.exists():
         command("openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
                 "-subj", "/CN=ExitFlow Agent", "-keyout", str(key), "-out", str(certificate))
     write(SYSTEMD_DIR / "exitflow-agent.service", f"""[Unit]

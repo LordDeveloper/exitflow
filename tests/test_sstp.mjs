@@ -707,6 +707,60 @@ test('linked SSTP peer creates one CHR client and reuses it when endpoint and ke
     assert.equal(updated.row['add-default-route'], 'no');
 });
 
+test('SSTP provisioning uses each exported CA on direct and CHR-forwarded endpoints and confirms rotation', async () => {
+    const hash = async pem => Buffer.from(await crypto.subtle.digest('SHA-256',
+        Buffer.from(pem.split('\n')[1], 'base64'))).toString('hex');
+    const { service, get, calls } = fixture({ named: true, importedFingerprint: hash });
+    const first = { session: service.sstpSession(), protocol: 'sstp', targetKind: 'agent-interface',
+        targetId: 'ef00000001', connection: { id: 1, host: 'agent.example', port: 8443 },
+        node: { id: 'efbb460788', endpoint: '203.0.113.8', endpoint_port: 443 },
+        values: { gateway: '192.168.1.1', uplink: 'ether1', dns: '1.1.1.1' } };
+    const exportFor = async (draft, base64) => {
+        const ca = '-----BEGIN CERTIFICATE-----\n' + base64 + '\n-----END CERTIFICATE-----\n';
+        return { id: draft.node.id, protocol: draft.protocol, parent_id: draft.targetId, ca, ca_sha256: await hash(ca),
+            config: JSON.stringify({ endpoint: draft.node.endpoint, port: draft.node.endpoint_port, user: 'user', password: 'secret' }) };
+    };
+    const original = await exportFor(first, 'AQID');
+    await service.connectProvisionedTunnel(first, original);
+    const second = { ...first, targetId: 'ef00000002',
+        node: { id: 'ef00000003', endpoint: '10.20.30.8', endpoint_port: 8444 } };
+    delete second.sstpId;
+    const forwarded = await exportFor(second, 'BAUG');
+    await service.connectProvisionedTunnel(second, forwarded);
+    const [direct, viaChr] = [...(await service.readSstp(first.session)).values()];
+    assert.equal(direct.caSha256, original.ca_sha256);
+    assert.equal(viaChr.caSha256, forwarded.ca_sha256);
+    assert.equal(viaChr.row['connect-to'], '10.20.30.8:8444');
+    assert.equal(viaChr.row['verify-server-certificate'], 'yes');
+    assert.equal(viaChr.row['verify-server-address-from-certificate'], 'yes');
+    assert.ok(calls.filter(call => call[1] === '/certificate/import').every(call => call[2].trusted === 'no'));
+    await assert.rejects(service.connectProvisionedTunnel(first, forwarded), /مطابقت ندارد/);
+    await assert.rejects(service.connectProvisionedTunnel(first, { ...original, ca_sha256: forwarded.ca_sha256 }),
+        /stage=agent-export.*SHA-256 expected=.*actual=/);
+    const rotated = await exportFor(first, 'BwgJ');
+    const previousFeedback = window.exitflowFeedback;
+    let approved = false;
+    window.exitflowFeedback = { confirm: async message => {
+        assert.match(message, /stage=ca-rotation/);
+        assert.ok(message.includes(original.ca_sha256) && message.includes(rotated.ca_sha256));
+        assert.ok(!message.includes('secret'));
+        return approved;
+    } };
+    try {
+        const before = structuredClone(get(path));
+        await assert.rejects(service.connectProvisionedTunnel(first, rotated), /stage=ca-rotation/);
+        assert.deepEqual(get(path), before);
+        assert.equal(get('/certificate').length, 2);
+        approved = true;
+        await service.connectProvisionedTunnel(first, rotated);
+        const [updated, unaffected] = [...(await service.readSstp(first.session)).values()];
+        assert.equal(updated.caSha256, rotated.ca_sha256);
+        assert.equal(unaffected.caSha256, forwarded.ca_sha256);
+        assert.equal(updated.id, direct.id);
+        assert.equal(get('/certificate').length, 3);
+    } finally { window.exitflowFeedback = previousFeedback; }
+});
+
 test('WireGuard deletion removes server exits first and retains the interface when the server fails', async () => {
     for (const legacy of [false, true]) for (const fail of [false, true]) {
         const removed = [];

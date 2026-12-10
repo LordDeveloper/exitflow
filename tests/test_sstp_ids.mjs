@@ -195,8 +195,11 @@ test('CA upload and trust failures clean temporary files and allow a safe retry'
 });
 
 test('CA import rejects a different fingerprint and always removes its temporary file', async () => {
-    const { ctx, get, calls } = fixture({ importedFingerprint: 'different' });
-    await assert.rejects(ctx.importTunnelCa(ctx.sstpSession(), pem));
+    const { ctx, get, calls } = fixture({ importedFingerprint: 'a'.repeat(64) });
+    await assert.rejects(ctx.importTunnelCa(ctx.sstpSession(), pem),
+        error => error.message.includes('stage=chr-import') && error.message.includes(fingerprint)
+            && error.message.includes('a'.repeat(64)));
+    assert.equal(get('/certificate')[0].trusted, 'no');
     assert.equal(get('/file').length, 0);
     assert.ok(!calls.some(call => call[0] === 'PATCH' && call[1].startsWith('/certificate/')));
 });

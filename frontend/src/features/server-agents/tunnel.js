@@ -236,7 +236,7 @@ export function createTunnelProvisioning(context) {
             return true;
         } catch (error) {
             throw new Error(error.message + (draft.node
-                ? ' · خروجی سرور حفظ شده است. مسیر مستقیم یا پورت روتر را می‌توانید اصلاح و دوباره تلاش کنید. شناسه: ' + draft.node.id
+                ? ' · خروجی سرور حفظ شده است. پس از رفع خطای گزارش‌شده، همین اتصال را دوباره امتحان کنید. شناسه: ' + draft.node.id
                 : draft.createRequest ? ' · تلاش مجدد همان درخواست را بازیابی می‌کند. برای تغییر تنظیمات سرور، از اتصال صرف‌نظر کرده و فرم تازه باز کنید.' : ''));
         } finally {
             live.tunnelCreating = false;
@@ -275,7 +275,7 @@ export function createTunnelProvisioning(context) {
             return;
         }
         if (action === 'route' && !attached) throw new Error('اینترفیس SSTP روی CHR پیدا نشد.');
-        if (attached && action !== 'attach') await context.sstpAction(attached.id, 'disconnect', session);
+        if (attached && action === 'stop') await context.sstpAction(attached.id, 'disconnect', session);
         let current = node;
         if (action !== 'attach' && action !== 'route') current = await agentCall({ action, id: peerId }, connection);
         if ((attached || action === 'attach') && action !== 'stop') {

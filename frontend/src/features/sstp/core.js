@@ -149,6 +149,7 @@ export function createSstpCore(context) {
         const config = { id, endpoint, host: host === endpoint ? '' : host, port, gateway, uplink, dns, ca, lan,
             alias: get('alias'), notes: get('notes'), fallback: data.has('fallback') };
         if (previous?.serverExit) config.serverExit = previous.serverExit;
+        if (previous?.caSha256) config.caSha256 = previous.caSha256;
         const fields = {
             name, user, authentication: auth, 'connect-to': port === '443' || capabilities.port ? endpoint : endpoint + ':' + port,
             'verify-server-certificate': verify ? 'yes' : 'no',
@@ -170,7 +171,7 @@ export function createSstpCore(context) {
         const [resource, interfaces, certificates] = await Promise.all([
             sstpApi(session, '/system/resource?.proplist=version'),
             sstpList(session, '/interface?.proplist=name,type,disabled'),
-            sstpList(session, '/certificate?.proplist=name,trusted,authority,expires-after')
+            sstpList(session, '/certificate?.proplist=name,trusted,authority,key-usage,expires-after')
         ]);
         const version = (Array.isArray(resource) ? resource[0] : resource)?.version || '';
         if (!/^\d+\./.test(version) || parseInt(version, 10) < 7) throw new Error('SSTP به RouterOS 7 نیاز دارد.');
@@ -178,7 +179,8 @@ export function createSstpCore(context) {
         return { version, sni: sstpHasSni(version, sample), port: Boolean(sample && Object.hasOwn(sample, 'port')),
             peerDns: Boolean(sample && Object.hasOwn(sample, 'use-peer-dns')),
             uplinks: interfaces.filter(row => sstpUplinkTypes.has(row.type) && !isTrue(row.disabled)),
-            cas: certificates.filter(row => isTrue(row.trusted) && isTrue(row.authority)) };
+            cas: certificates.filter(row => isTrue(row.trusted) && (isTrue(row.authority)
+                || String(row['key-usage'] || '').split(',').some(usage => usage.trim() === 'key-cert-sign'))) };
     }
 
     function sstpTables(id) {

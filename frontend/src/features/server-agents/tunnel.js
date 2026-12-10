@@ -17,8 +17,8 @@ export function createTunnelProvisioning(context) {
     const loadInterfacePanel = (...args) => context.loadInterfacePanel(...args);
     const showRelayToast = (...args) => context.showRelayToast(...args);
     const agentCall = (...args) => context.agentCall(...args);
-    const readAgentServers = (...args) => context.readAgentServers(...args);
-    const agentPeerSlots = (...args) => context.agentPeerSlots(...args);
+    const readAgentServers = (...args) => context.readAgentServers ? context.readAgentServers(...args) : Promise.resolve();
+    const agentPeerSlots = (...args) => context.agentPeerSlots ? context.agentPeerSlots(...args) : (args[0]?.slots || []);
 
     async function loadTunnelAddresses(draft, serverId) {
         const request = ++live.tunnelInventoryRequest;
@@ -80,7 +80,7 @@ export function createTunnelProvisioning(context) {
         draft.controller = {
              protocol, targetName: target?.label || target?.name || '', targetId: target?.['.id'] || target?.id || '',
              targetKind: target?.agentParent ? 'agent-interface' : target?.kind || (target ? 'interface' : undefined),
-             servers: context.publicServers(), selected: target?.serverId || live.selectedAgentId,
+             servers: context.publicServers ? context.publicServers() : [], selected: target?.serverId || live.selectedAgentId,
             isCurrent: () => live.tunnelDraft === draft && sstpSessionCurrent(session),
             getState: () => ({ locked: Boolean(draft.createRequest), nodeId: draft.node?.id || '' }),
             addresses: id => loadTunnelAddresses(draft, id),
@@ -195,7 +195,10 @@ export function createTunnelProvisioning(context) {
             live.tunnelDraft = null;
             draft.values = draft.createRequest = null;
             await readAgentServers();
-            if (draft.protocol === 'wireguard') {
+            if (draft.protocol === 'wireguard' && draft.target && draft.targetKind !== 'agent-interface') {
+                context.showWireguardGroup?.(draft.target.isNew ? 'new' : 'legacy');
+                await loadInterfacePanel();
+            } else if (draft.protocol === 'wireguard') {
                 showTab('nodes');
                 await loadInterfacePanel();
             } else {

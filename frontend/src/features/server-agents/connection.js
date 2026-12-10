@@ -63,11 +63,11 @@ export function createTunnelConnection(context) {
         if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است؛ به روتر قبلی وصل شوید و دوباره تلاش کنید.');
         if (draft.protocol === 'wireguard') {
             if (draft.targetKind === 'agent-interface') {
-                await connectProvisionedPeer(draft, result);
+                await connectProvisionedAgentPeer(draft, result);
                 return;
             }
             if (draft.target) {
-                await connectProvisionedLegacyPeer(draft, result);
+                await connectProvisionedPeer(draft, result);
                 return;
             }
             const config = parseExitConfig(result.config);
@@ -164,8 +164,9 @@ export function createTunnelConnection(context) {
         else await sstpApi(draft.session, live.wireguardPeersPath, 'PUT', { ...fields, interface: target.name });
     }
 
-    async function connectProvisionedPeer(draft, result) {
+    async function connectProvisionedAgentPeer(draft, result) {
         const config = parseExitConfig(result.config);
+        if (!applyExitConfig) throw new Error('RouterOS interface provisioning is unavailable.');
         const name = 'ef' + draft.node.id.slice(-8);
         draft.name = name;
         const interfaces = await sstpList(draft.session,
@@ -204,6 +205,12 @@ export function createTunnelConnection(context) {
         await applyExitConfig(config, name, target, !target, tag, draft.session);
     }
 
+    async function connectProvisionedPeer(draft, result) {
+        return draft.targetKind === 'agent-interface'
+            ? connectProvisionedAgentPeer(draft, result)
+            : connectProvisionedLegacyPeer(draft, result);
+    }
+
     return { importTunnelCa, connectProvisionedTunnel, peerDestinationRanges, readPeerTarget,
-        connectProvisionedPeer, connectProvisionedLegacyPeer };
+        connectProvisionedPeer, connectProvisionedLegacyPeer, connectProvisionedAgentPeer };
 }

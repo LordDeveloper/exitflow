@@ -243,7 +243,7 @@ test('explicit peer connection uses the existing interface without rewriting its
     ctx.readPeerTarget = connection.readPeerTarget;
     const draft = { session: {}, protocol: 'wireguard', target: { '.id': '*A', name: 'wireguard-1' }, node: { id: 'ef-node' },
         connection: { id: 1, host: 'server.example', port: 8443 }, values: { allowed_address: '203.0.113.8/32' } };
-    await connection.connectProvisionedPeer(draft, { config: '' });
+    await connection.connectProvisionedLegacyPeer(draft, { config: '' });
     assert.ok(calls.length > 0);
     assert.ok(calls.every(([, path]) => path !== '/interface/wireguard'));
 });
@@ -424,7 +424,7 @@ function provisioningFixture({ managed = false, target = false } = {}) {
         chrIpNumber: value => value.split('.').reduce((result, part) => result * 256 + Number(part), 0),
         isIpv4: value => /^\d{1,3}(\.\d{1,3}){3}$/.test(value),
         validateInterfaceName: value => value, showWireguardGroup: value => groups.push(value),
-        showTab() {}, loadInterfacePanel: async () => {}, showRelayToast() {},
+        showTab() {}, loadInterfacePanel: async () => {}, showRelayToast() {}, readAgentServers: async () => {},
         isNewWireguardInterface: () => managed,
         agentCall: async request => {
             calls.push(structuredClone(request));
@@ -471,8 +471,8 @@ test('adding multiple peers preserves keys, addresses and peers and retries with
         draft.values = { allowed_address: allowed };
         const key = (index ? 'D' : 'C').repeat(43) + '=';
         const profile = { config: `[Interface]\nAddress = 10.245.0.${index * 4 + 2}/32\n[Peer]\nPublicKey = ${key}\nEndpoint = 203.0.113.8:51820\nAllowedIPs = 0.0.0.0/0\n` };
-        await context.connectProvisionedPeer(draft, profile);
-        await context.connectProvisionedPeer(draft, profile);
+        await context.connectProvisionedLegacyPeer(draft, profile);
+        await context.connectProvisionedLegacyPeer(draft, profile);
     }
     assert.equal(peers.length, 2);
     assert.equal(addresses.length, 3);

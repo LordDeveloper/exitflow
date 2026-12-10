@@ -40,12 +40,12 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
         const name = iface.name;
         const model = models.get(name);
         const ping = runtime.interfacePingRecord(name);
-        const traffic = runtime.peerTrafficTests.get(name);
+        const traffic = runtime.peerTrafficTests?.get(name);
         const disabled = isTrue(iface.disabled) || Boolean(model?.disabled);
         const offline = disabled || (model && !model.health.ok);
         const stats = model?.stats;
         const shown = ping?.state === 'running' ? ping.previous || ping : ping;
-        const saved = runtime.ifaceModemPolicy.byIface.get(name) || '';
+        const saved = runtime.ifaceModemPolicy?.byIface.get(name) || '';
         let metadata = {};
         const comment = String(iface.comment || '');
         const tag = [runtime.newWireguardInterfaceTag, runtime.upstreamInterfaceTag]
@@ -57,12 +57,12 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
             id: iface['.id'], name, isNew: runtime.isNewWireguardInterface(iface), disabled, offline: Boolean(offline),
             selected: name === runtime.mullvadUpstream, mtu: iface.mtu || '—', port: iface['listen-port'] || '—',
             state: disabled ? 'غیرفعال' : offline ? model?.health.text || 'آفلاین' : model || isTrue(iface.running) ? 'فعال' : 'متوقف',
-            modem: saved.startsWith(runtime.SMART_MODEM_PREFIX) ? runtime.SMART_MODEM_OPTION : saved, modemNote: runtime.ifaceModemNote(name),
-            dns: runtime.interfaceDnsByName.get(name) || {}, dnsLive: runtime.consoleDnsRecentlyUsed(name),
+            modem: runtime.SMART_MODEM_PREFIX && saved.startsWith(runtime.SMART_MODEM_PREFIX) ? runtime.SMART_MODEM_OPTION : saved, modemNote: runtime.ifaceModemNote?.(name) || '',
+            dns: runtime.interfaceDnsByName?.get(name) || {}, dnsLive: runtime.consoleDnsRecentlyUsed?.(name) || false,
             pingRunning: ping?.state === 'running', trafficRunning: Boolean(traffic?.running),
             pingTitle: [shown?.state === 'running' ? '' : shown?.text, shown?.checkedAt && shown.state !== 'running' ? new Date(shown.checkedAt).toLocaleString('fa-IR') : '', ping?.state === 'running' ? 'پینگ تازه در حال اجراست' : ''].filter(Boolean).join(' · '),
             ping: runtime.interfacePingText(ping),
-            publicIp: runtime.interfacePublicIps.get(name) || '—',
+            publicIp: runtime.interfacePublicIps?.get(name) || '—',
             handshake: model ? model.health.ageText || 'بدون هندشیک' : '—',
             endpoint: model?.health.endpoint || '—',
             rxSpeed: stats ? formatSpeed(stats.rxSpeed) : '—',

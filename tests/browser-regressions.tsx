@@ -8,7 +8,8 @@ import { getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/fea
 import { TunnelCreateDialog } from '../frontend/src/features/server-agents/TunnelCreateDialog';
 import type { TunnelController } from '../frontend/src/features/server-agents/tunnel-types';
 import { NodeManagement } from '../frontend/src/features/server-agents/NodeManagement';
-import type { AgentInventory, AgentParent } from '../frontend/src/features/server-agents/types';
+import { ServerAgentsPanel } from '../frontend/src/features/server-agents/ServerAgentsPanel';
+import type { AgentInventory, AgentParent, AgentServerUpdate } from '../frontend/src/features/server-agents/types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const container = document.getElementById('test-root')!;
@@ -267,12 +268,86 @@ async function agentNodeLifecycle() {
   }
 }
 
+async function serverCards() {
+  const original = window.exitflowServers;
+  let servers = [
+    { id: 'server-a', label: 'Server A', host: 'a.example', port: 8443 },
+    { id: 'server-b', label: 'Server B', host: 'b.example', port: 9443 },
+  ];
+  let selected = 'server-a';
+  let rejectUpdate = false;
+  const updates: { id: string; changes: AgentServerUpdate }[] = [];
+  const refreshed: string[] = [];
+  const publish = () => window.dispatchEvent(new Event('exitflow:servers-update'));
+  window.exitflowServers = { ...original,
+    getServers: () => servers, getSelected: () => selected,
+    read: async () => { publish(); }, select: id => { selected = id; publish(); },
+    refresh: async id => { refreshed.push(id); return { host: servers.find(server => server.id === id)!.host, count: 2 }; },
+    update: async (id, changes) => {
+      updates.push({ id, changes });
+      if (rejectUpdate) throw new Error('Connection failed');
+      servers = servers.map(server => server.id !== id ? server : { ...server, label: changes.label,
+        ...('link' in changes ? { host: 'new.example', port: 443 } : { host: changes.host, port: changes.port }) });
+      publish();
+      return { host: servers.find(server => server.id === id)!.host, count: 2 };
+    },
+    forget: async id => { servers = servers.filter(server => server.id !== id); publish(); },
+  };
+  const card = (name: string) => [...document.querySelectorAll<HTMLElement>('.agent-server-card')].find(item => item.querySelector('strong')?.textContent === name)!;
+  const button = (element: Element, text: string) => [...element.querySelectorAll('button')].find(item => item.textContent === text)!;
+  const editForm = () => document.querySelector<HTMLFormElement>('.agent-server-edit form')!;
+  try {
+    await act(async () => root.render(<ServerAgentsPanel />));
+    check(document.querySelectorAll('.agent-server-card').length === 2, 'Every registered server has its own card');
+    check(card('Server B').textContent?.includes('b.example') && card('Server B').textContent?.includes('9443'), 'Cards show address and port');
+    await act(async () => button(card('Server B'), 'انتخاب سرور').click());
+    check(selected === 'server-b' && refreshed.at(-1) === 'server-b' && card('Server B').classList.contains('is-selected'), 'Selection and refresh target the clicked card');
+    await act(async () => button(card('Server A'), 'ویرایش').click());
+    check(document.querySelector<HTMLDialogElement>('.agent-server-edit')?.matches(':modal'), 'Server editing uses a modal dialog');
+    check(input('host').value === 'a.example' && input('port').value === '8443', 'Editing uses the clicked server rather than the selected server');
+    editForm().querySelector<HTMLInputElement>('[name="label"]')!.value = 'Renamed A';
+    input('host').value = 'changed.example'; input('port').value = '443';
+    await act(async () => editForm().requestSubmit());
+    const manual = updates.at(-1)!;
+    check(manual.id === 'server-a' && 'host' in manual.changes && manual.changes.host === 'changed.example' && manual.changes.port === 443 && !('link' in manual.changes), 'Manual changes keep existing credentials at the backend');
+    check(!editForm() && card('Renamed A').textContent?.includes('changed.example') && selected === 'server-b', 'Saved cards refresh without changing selection');
+    await act(async () => button(card('Server B'), 'ویرایش').click());
+    rejectUpdate = true;
+    input('port').value = '0';
+    check(!input('port').checkValidity(), 'Invalid ports are blocked by the form');
+    input('port').value = '9443';
+    await act(async () => editForm().requestSubmit());
+    check(editForm()?.textContent?.includes('Connection failed') && input('host').value === 'b.example', 'Failed saves keep the dialog, inputs and error visible');
+    const mode = editForm().querySelector<HTMLSelectElement>('[name="mode"]')!;
+    await act(async () => { mode.value = 'link'; mode.dispatchEvent(new Event('change', { bubbles: true })); });
+    const secret = editForm().querySelector<HTMLInputElement>('[name="link"]')!;
+    check(secret.type === 'password' && !secret.value && !editForm().elements.namedItem('host'), 'Link mode starts empty and hides credentials and manual fields');
+    secret.value = 'exitflow://user:password@new.example:443?psk=secret';
+    rejectUpdate = false;
+    await act(async () => editForm().requestSubmit());
+    const linked = updates.at(-1)!;
+    check(linked.id === 'server-b' && 'link' in linked.changes && linked.changes.link === secret.value && !('port' in linked.changes), 'Link replacement targets the same registered ID');
+    check(card('Server B').textContent?.includes('new.example') && !container.textContent?.includes('psk=secret'), 'Updated cards expose no credentials');
+    await act(async () => button(card('Renamed A'), 'ویرایش').click());
+    const count = updates.length;
+    await act(async () => button(editForm(), 'انصراف').click());
+    check(!editForm() && updates.length === count, 'Cancel closes without saving');
+    await act(async () => button(card('Renamed A'), 'برداشتن از فهرست').click());
+    check(document.querySelectorAll('.agent-server-card').length === 1 && card('Server B'), 'Removal targets its own card');
+    results.push('Server cards, independent selection, address/port edits, link replacement, failed saves and cancellation');
+  } finally {
+    await act(async () => root.render(null));
+    window.exitflowServers = original;
+  }
+}
+
 try {
   await interfaces();
   await sstp();
   await desktopUpdate();
   await tunnelCreation();
   await agentNodeLifecycle();
+  await serverCards();
   Object.assign(window, { regressionResult: { passed: results } });
 } catch (error) {
   Object.assign(window, { regressionResult: { error: error instanceof Error ? error.stack : String(error) } });

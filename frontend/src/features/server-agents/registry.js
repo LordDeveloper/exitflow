@@ -51,8 +51,8 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
         };
         for (const link of links) {
             if (!/^ef[0-9a-f]{8}$/.test(link.id || '')) throw new Error('شناسهٔ خروجی سرور نامعتبر است؛ اینترفیس حفظ شد.');
-            const server = registered.find(row => link.host && link.port
-                ? row.host === link.host && Number(row.port) === Number(link.port) : row.id === link.serverId);
+            const server = registered.find(row => String(row.id) === String(link.serverId))
+                || registered.find(row => link.host && link.port && row.host === link.host && Number(row.port) === Number(link.port));
             if (!server) throw new Error('سرور این اتصال در پنل ثبت نیست؛ ابتدا همان سرور را دوباره ثبت کنید.');
             const node = (await inventory(server)).exits.find(row => row.id === link.id);
             if (node && node.protocol !== protocol) throw new Error('نوع خروجی سرور با این اتصال مطابقت ندارد.');
@@ -107,7 +107,7 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
         })));
     }
     const bridge = {
-        getServers: () => servers.map(({ id, label, host, port }) => ({ id, label, host, port })),
+        getServers: () => servers.map(({ id, label, host, port }) => ({ id: String(id), label, host, port })),
         getSelected: () => selected,
         select: id => { selected = String(id); }, read,
         async register(label, link) {
@@ -116,6 +116,13 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
             selected = String(registration.id);
             publish();
             return { host: registration.info.host, count: registration.info.exits.length };
+        },
+        async update(id, changes) {
+            const connection = servers.find(server => String(server.id) === String(id));
+            if (!connection) throw new Error('Server was not found.');
+            const result = await dashboard({ ...changes, action: 'update', id: connection.id });
+            await read();
+            return { host: result.info.host, count: result.info.exits.length };
         },
         async refresh(id) {
             const connection = servers.find(server => String(server.id) === String(id));

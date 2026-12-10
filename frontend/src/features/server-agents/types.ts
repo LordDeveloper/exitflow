@@ -6,6 +6,7 @@ export interface AgentServer {
 }
 
 export interface AgentSummary { host: string; count: number }
+export type AgentServerUpdate = { label: string } & ({ host: string; port: number } | { link: string });
 export interface AgentParent { id: string; label: string; address: string; interface: string; endpoint: string; port: number; active: boolean; enabled: boolean; activation_pending?: boolean; kind: 'interface'; protocol: 'wireguard' }
 export interface AgentPeer { id: string; parent_id: string; label: string; address: string; interface: string; remote: string; endpoint: string; endpoint_port: number; active: boolean; enabled: boolean; activation_pending?: boolean; kind: 'peer'; protocol: 'wireguard' }
 export interface AgentInventory { host: string; exits: (AgentParent | AgentPeer | Record<string, unknown>)[]; server_interfaces?: AgentParent[]; peer_slots?: { parent_id: string; address: string; available: boolean }[] }
@@ -18,6 +19,7 @@ declare global {
       select: (id: string) => void;
       read: () => Promise<void>;
       register: (label: string, link: string) => Promise<AgentSummary>;
+      update: (id: string, changes: AgentServerUpdate) => Promise<AgentSummary>;
       refresh: (id: string) => Promise<AgentSummary>;
       inventory: (id: string) => Promise<AgentInventory>;
       request: (id: string, request: Record<string, unknown>) => Promise<unknown>;

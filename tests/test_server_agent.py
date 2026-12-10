@@ -1227,5 +1227,149 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                 agent_transport.parse_link(link)
 
 
+class AgentRegistryUpdateTests(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(storage, "DB_PATH", Path(temp) / "exitflow.sqlite"))
+        storage.initialize_database()
+        self.link = ("exitflow://ops%40example:p%23%25@agent.example:8443/?psk=a+%2B&pin=" + "ab" * 32)
+        self.info = {"interfaces": [], "exits": []}
+        self.agent_call = self.enterContext(patch.object(agent_transport, "dispatch", return_value=self.info))
+        self.server_id = agent_registry.dispatch("POST", {"action": "register", "label": "node", "link": self.link})["id"]
+        self.agent_call.reset_mock()
+
+    def update(self, **fields):
+        return agent_registry.dispatch("POST", {"action": "update", "id": self.server_id, "label": " renamed ", **fields})
+
+    def record(self):
+        db = storage.connect_database()
+        try:
+            return db.execute("SELECT id, label, host, port, link FROM server_agents WHERE id=?",
+                              (self.server_id,)).fetchone()
+        finally:
+            db.close()
+
+    def test_manual_update_preserves_identity_secrets_and_pin_and_checks_before_saving(self):
+        original = self.record()
+
+        def verify(payload):
+            self.assertEqual(self.record(), original)
+            self.assertEqual(payload["request"], {"action": "list"})
+            self.assertEqual(agent_transport.parse_link(payload["link"]),
+                             ("new.example", 9443, "ops@example", "p#%", "a++", "ab" * 32))
+            return self.info
+
+        self.agent_call.side_effect = verify
+        result = self.update(host=" NEW.EXAMPLE ", port=9443)
+        self.assertEqual(result, {"id": self.server_id, "info": self.info})
+        self.agent_call.assert_called_once()
+        self.assertEqual(self.record()[:4], (self.server_id, "renamed", "new.example", 9443))
+        self.assertEqual(agent_registry.dispatch("GET", {}), {"servers": [
+            {"id": self.server_id, "label": "renamed", "host": "new.example", "port": 9443}]})
+        for secret in ("exitflow://", "ops@example", "p#%", "a++", "ab" * 32):
+            self.assertNotIn(secret, json.dumps(result))
+        self.agent_call.side_effect = None
+        agent_registry.dispatch("POST", {"action": "request", "id": self.server_id, "request": {"action": "list"}})
+        self.assertEqual(self.agent_call.call_args.args[0]["link"], self.record()[4])
+
+    def test_replacement_link_replaces_secrets_and_allows_own_endpoint(self):
+        for host, port in (("agent.example", 8443), ("new.example", 9443)):
+            with self.subTest(host=host):
+                link = f"exitflow://replacement:new-password@{host}:{port}?psk=new-psk"
+                self.agent_call.reset_mock()
+                result = self.update(link=link)
+                self.assertEqual(result, {"id": self.server_id, "info": self.info})
+                self.assertEqual(self.record(), (self.server_id, "renamed", host, port, link))
+                self.agent_call.assert_called_once_with({"link": link, "request": {"action": "list"}})
+
+    def test_duplicate_endpoint_is_rejected_for_both_modes_without_contacting_agent(self):
+        other_link = "exitflow://other:password@other.example:9443?psk=other-psk"
+        other_id = agent_registry.dispatch("POST", {"action": "register", "label": "other", "link": other_link})["id"]
+        self.agent_call.reset_mock()
+        original = self.record()
+        for fields in ({"host": "OTHER.EXAMPLE", "port": 9443}, {"link": other_link}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "already registered"):
+                self.update(**fields)
+            self.assertEqual(self.record(), original)
+        self.agent_call.assert_not_called()
+        self.assertEqual([server["id"] for server in agent_registry.dispatch("GET", {})["servers"]],
+                         [self.server_id, other_id])
+
+    def test_invalid_update_fields_do_not_change_or_contact_server(self):
+        original = self.record()
+        for fields in [
+            {"id": True}, {"id": 0}, {"id": "1"}, {"id": 999},
+            {"host": "agent.example", "port": 8443, "label": None},
+            {"host": "agent.example", "port": 8443, "label": " "},
+            {"host": "agent.example", "port": 8443, "label": "a" * 61},
+            {"host": "agent.example", "port": 8443, "label": "bad\nlabel"},
+            {}, {"host": "agent.example"}, {"port": 8443},
+            *({"host": host, "port": 8443} for host in (None, 42, "", "https://agent.example", "a:8443", "a/b", "a@b", "a b")),
+            *({"host": "agent.example", "port": port} for port in (None, True, 0, 65536, -1, 1.5, "8443")),
+            {"link": None}, {"link": "invalid"}, {"link": self.link, "host": "other.example"},
+            {"link": self.link, "port": 9443},
+        ]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.update(**fields)
+            self.assertEqual(self.record(), original)
+        self.agent_call.assert_not_called()
+
+    def test_failed_verification_preserves_old_record_and_connection(self):
+        original = self.record()
+        for fields in ({"host": "new.example", "port": 9443},
+                       {"link": "exitflow://other:password@new.example:9443?psk=other-psk"}):
+            with self.subTest(fields=fields):
+                self.agent_call.side_effect = agent_transport.AgentTransportError("Agent authentication failed.")
+                with self.assertRaisesRegex(agent_transport.AgentTransportError, "authentication failed"):
+                    self.update(**fields)
+                self.assertEqual(self.record(), original)
+        self.agent_call.side_effect = None
+        agent_registry.dispatch("POST", {"action": "request", "id": self.server_id, "request": {"action": "list"}})
+        self.assertEqual(self.agent_call.call_args.args[0]["link"], self.link)
+
+    def test_concurrent_forget_or_edit_is_not_overwritten_after_verification(self):
+        for remove in (False, True):
+            with self.subTest(remove=remove):
+                def verify(payload):
+                    db = storage.connect_database()
+                    try:
+                        with db:
+                            if remove:
+                                db.execute("DELETE FROM server_agents WHERE id=?", (self.server_id,))
+                            else:
+                                db.execute("UPDATE server_agents SET label='concurrent' WHERE id=?", (self.server_id,))
+                    finally:
+                        db.close()
+                    return self.info
+
+                self.agent_call.side_effect = verify
+                with self.assertRaisesRegex(ValueError, "registration changed"):
+                    self.update(host="new.example", port=9443)
+                if remove:
+                    self.assertIsNone(self.record())
+                else:
+                    self.assertEqual(self.record()[1:], ("concurrent", "agent.example", 8443, self.link))
+
+    def test_duplicate_registered_during_verification_does_not_overwrite_either_server(self):
+        original = self.record()
+        other_link = "exitflow://other:password@new.example:9443?psk=other-psk"
+
+        def verify(payload):
+            db = storage.connect_database()
+            try:
+                with db:
+                    db.execute("INSERT INTO server_agents (label, host, port, link) VALUES (?, ?, ?, ?)",
+                               ("other", "new.example", 9443, other_link))
+            finally:
+                db.close()
+            return self.info
+
+        self.agent_call.side_effect = verify
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            self.update(host="new.example", port=9443)
+        self.assertEqual(self.record(), original)
+        self.assertEqual(len(agent_registry.dispatch("GET", {})["servers"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

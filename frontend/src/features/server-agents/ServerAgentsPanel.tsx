@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { AgentSummary } from './types';
+import type { AgentServer, AgentSummary } from './types';
+import { ServerEditDialog } from './ServerEditDialog';
 
 export function ServerAgentsPanel() {
   const bridge = window.exitflowServers;
@@ -8,6 +9,7 @@ export function ServerAgentsPanel() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
+  const [editing, setEditing] = useState<AgentServer | null>(null);
   const busyRef = useRef(false);
   const request = useRef(0);
   const link = useRef<HTMLInputElement>(null);
@@ -53,7 +55,7 @@ export function ServerAgentsPanel() {
     }, true);
   }
 
-  return <section className="card">
+  return <section className="card" aria-busy={busy}>
     <div className="relay-board-head"><h2>مدیریت سرورها</h2><button type="button" id="agentBackToLogin" className="compact" onClick={bridge.backToLogin}>بازگشت به اتصال MikroTik</button></div>
     <form className="agent-enrollment" onSubmit={register} onInput={() => setError('')}>
       <div className="agent-enrollment-fields">
@@ -65,16 +67,24 @@ export function ServerAgentsPanel() {
       <div className="agent-enrollment-actions"><button type="submit" className="success compact" disabled={busy}>افزودن سرور</button></div>
     </form>
     <div className="agent-registered">
-      <label className="agent-server-select">سرور ثبت‌شده <select disabled={busy || !servers.length} value={selected} onChange={(event) => {
-        const id = event.currentTarget.value;
-        setSelected(id); bridge.select(id);
-        void run(async () => summary(await bridge.refresh(id)));
-      }}>{servers.map((server) => <option key={server.id} value={server.id}>{server.label + ' · ' + server.host}</option>)}</select></label>
-      <div className="agent-server-actions">
-        <button type="button" className="info compact" disabled={busy || !servers.length} onClick={() => void run(async () => summary(await bridge.refresh(selected)))}>به‌روزرسانی</button>
-        <button type="button" className="compact" disabled={busy || !servers.length} onClick={() => void run(async () => { await bridge.forget(selected); return 'سرور از فهرست این داشبورد برداشته شد.'; })}>برداشتن از فهرست</button>
-      </div>
+      <h3>سرورهای ثبت‌شده</h3>
+      <div className="client-cards agent-server-cards">{servers.map(server => <article className={`client-card agent-server-card${server.id === selected ? ' is-selected' : ''}`} key={server.id}>
+        <header className="client-card-header"><strong>{server.label}</strong>{server.id === selected && <span className="badge">انتخاب‌شده</span>}</header>
+        <dl className="agent-server-endpoint"><div><dt>آدرس</dt><dd dir="ltr">{server.host}</dd></div><div><dt>پورت</dt><dd dir="ltr">{server.port}</dd></div></dl>
+        <footer className="agent-server-actions">
+          <button type="button" className="info compact" aria-pressed={server.id === selected} disabled={busy} onClick={() => {
+            setSelected(server.id);
+            bridge.select(server.id);
+            void run(async () => summary(await bridge.refresh(server.id)));
+          }}>انتخاب سرور</button>
+          <button type="button" className="compact" disabled={busy} onClick={() => setEditing(server)}>ویرایش</button>
+          <button type="button" className="compact" disabled={busy} onClick={() => void run(async () => summary(await bridge.refresh(server.id)))}>به‌روزرسانی</button>
+          <button type="button" className="compact" disabled={busy} onClick={() => void run(async () => { await bridge.forget(server.id); return 'سرور از فهرست این داشبورد برداشته شد.'; })}>برداشتن از فهرست</button>
+        </footer>
+      </article>)}</div>
+      {!servers.length && <p className="empty">هنوز سروری ثبت نشده است.</p>}
     </div>
+    {editing && <ServerEditDialog key={editing.id} server={editing} close={() => setEditing(null)} saved={info => { setEditing(null); setStatus('اطلاعات سرور ذخیره شد. ' + summary(info)); }} />}
     <p role="status">{status}</p>
   </section>;
 }

@@ -290,6 +290,47 @@ test('server registry registration, refresh and forget use the production bridge
     assert.equal(calls.at(-1).id, 2, 'Selected IDs retain their numeric backend contract');
 });
 
+test('server edits keep public IDs and selection stable and send numeric backend IDs', async () => {
+    const calls = [];
+    let servers = [{ id: 1, label: 'Server', host: 'old.example', port: 8443 }];
+    let fail = false;
+    const registry = createServerRegistry({ showTab() {}, localDashboard: async (path, body) => {
+        if (!body) return { servers };
+        calls.push(body);
+        if (fail) throw new Error('Connection failed');
+        servers = [{ ...servers[0], label: body.label, host: body.host || 'link.example', port: body.port || 9443 }];
+        return { id: 1, info: { host: servers[0].host, exits: [] } };
+    } });
+    await registry.read();
+    assert.equal(registry.bridge.getServers()[0].id, registry.bridge.getSelected());
+    const manual = { label: 'Renamed', host: 'new.example', port: 443 };
+    assert.deepEqual(await registry.bridge.update('1', manual), { host: 'new.example', count: 0 });
+    assert.deepEqual(calls[0], { ...manual, action: 'update', id: 1 });
+    assert.equal(registry.bridge.getSelected(), '1');
+    assert.equal(registry.bridge.getServers()[0].host, 'new.example');
+    const link = { label: 'Link', link: 'exitflow://replacement' };
+    await registry.bridge.update('1', link);
+    assert.deepEqual(calls[1], { ...link, action: 'update', id: 1 });
+    fail = true;
+    await assert.rejects(registry.bridge.update('1', manual), /Connection failed/);
+    assert.equal(registry.bridge.getServers()[0].host, 'link.example');
+    await assert.rejects(registry.bridge.update('missing', manual), /not found/);
+    assert.equal(calls.length, 3);
+});
+
+test('server links survive endpoint changes through their stable registration ID', async () => {
+    const calls = [];
+    const servers = [{ id: 1, host: 'new.example', port: 9443 }, { id: 2, host: 'old.example', port: 8443 }];
+    const registry = createServerRegistry({ showTab() {}, localDashboard: async (path, body) => {
+        if (!body) return { servers };
+        calls.push(body);
+        return { exits: [{ id: 'ef12345678', protocol: 'sstp' }] };
+    } });
+    const plan = await registry.removalPlan({ protocol: 'sstp', serverExit: { serverId: 1, host: 'old.example', port: 8443, id: 'ef12345678' } });
+    assert.equal(plan[0].server.id, 1);
+    assert.equal(calls[0].id, 1);
+});
+
 test('server links survive registration ID changes and unrelated exits remain', async () => {
     const calls = [];
     const servers = [{ id: 99, host: 'server.example', port: 8443 }];
@@ -301,7 +342,7 @@ test('server links survive registration ID changes and unrelated exits remain', 
         }, showTab() {},
     });
     await registry.read();
-    const plan = await registry.removalPlan({ protocol: 'sstp', name: 'sstp-1', serverExit: { serverId: 99, host: 'server.example', port: 8443, id: 'ef12345678' } });
+    const plan = await registry.removalPlan({ protocol: 'sstp', name: 'sstp-1', serverExit: { serverId: 1, host: 'server.example', port: 8443, id: 'ef12345678' } });
     assert.deepEqual(plan.map(item => item.id), ['ef12345678']);
     assert.equal(calls[0].action, 'list');
 });

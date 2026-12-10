@@ -99,7 +99,7 @@ export function createTunnelProvisioning(context) {
             getState: () => ({ locked: Boolean(draft.createRequest), nodeId: draft.node?.id || '' }),
             addresses: id => loadTunnelAddresses(draft, id),
             async paths() {
-                if (protocol !== 'sstp' || serverNode) return { uplinks: [], choices: [] };
+                if (protocol !== 'sstp' || serverNode || draft.targetKind === 'agent-interface') return { uplinks: [], choices: [] };
                 const [capabilities, routes, addresses] = await Promise.all([
                     sstpCapabilities(session),
                     sstpList(session, '/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled,distance'),
@@ -152,6 +152,11 @@ export function createTunnelProvisioning(context) {
                     if (dns.length > 2 || dns.some(value => !isIpv4(value))) throw new Error('یک یا دو IPv4 معتبر برای DNS وارد کنید.');
                 }
                 if (draft.protocol === 'sstp' && !serverInterface) {
+                    const managed = draft.targetKind === 'agent-interface';
+                    if (managed) {
+                        Object.assign(values, await context.sstpPeerModem(draft.session, ''), { modem: '' });
+                        draft.capabilities = await sstpCapabilities(draft.session);
+                    }
                     const validation = new Map(Object.entries({ ...values, name: draft.name, endpoint: values.endpoint || draft.parent?.endpoint || address.address,
                         user: 'generated', password: 'generated', auth: 'mschap2', verify: true, port: values.endpoint_port || values.port || String(draft.parent?.endpoint_port || draft.parent?.port || 443),
                         mtu: values.mtu || '1460', mru: values.mtu || '1460', keepalive: values.keepalive || String(draft.parent?.keepalive ?? 60), dns: values.dns || '1.1.1.1' }));
@@ -279,10 +284,10 @@ export function createTunnelProvisioning(context) {
         let current = node;
         if (action !== 'attach' && action !== 'route') current = await agentCall({ action, id: peerId }, connection);
         if ((attached || action === 'attach') && action !== 'stop') {
-            if (!current.active) throw new Error('ابتدا Peer را روی سرور روشن کنید.');
+            if (!current.active && action !== 'route') throw new Error('ابتدا Peer را روی سرور روشن کنید.');
             const result = await agentCall({ action: 'export', id: peerId }, connection);
             await connectProvisionedTunnel({ protocol: 'sstp', targetKind: 'agent-interface', targetId: parentId,
-                node: current, connection, session, values: path || {} }, result);
+                node: current, connection, session, keepDisabled: action === 'route', values: path || {} }, result);
         }
         await refreshSstp(true);
     }

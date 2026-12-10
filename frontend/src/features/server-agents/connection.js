@@ -150,6 +150,9 @@ export function createTunnelConnection(context) {
             const capabilities = await sstpCapabilities(session, previous);
             const ca = result.ca ? await importTunnelCa(session, result.ca, fingerprint, target) : '';
             if (ca && !capabilities.cas.some(row => row.name === ca)) capabilities.cas.push({ name: ca });
+            const modem = draft.values?.modem ?? previous?.modem;
+            const path = managed && (modem !== undefined || (!previous && !draft.values?.uplink))
+                ? await context.sstpPeerModem(session, modem || '') : null;
             const data = new Map(Object.entries({
                 name: previous?.row.name || (managed ? 'sstp-' + draft.node.id : draft.name),
                 alias: draft.values?.name || draft.node.label, endpoint: profile.endpoint,
@@ -157,21 +160,24 @@ export function createTunnelConnection(context) {
                 auth: 'mschap2', ca, verify: true, mtu: String(profile.mtu || draft.values?.mtu || 1460),
                 mru: String(profile.mtu || draft.values?.mtu || 1460), keepalive: String(profile.keepalive ?? 60),
                 dns: draft.values?.dns || previous?.dns || '1.1.1.1',
-                gateway: draft.values?.gateway || previous?.gateway, uplink: draft.values?.uplink || previous?.uplink,
+                gateway: path?.gateway || draft.values?.gateway || previous?.gateway,
+                uplink: path?.uplink || draft.values?.uplink || previous?.uplink,
                 lan: previous?.lan.join(', ') || '', notes: previous?.notes || ''
             }));
             if (previous?.fallback) data.set('fallback', true);
             const { config, fields, password } = parseSstpForm(data, previous, { ...capabilities, managedPeer: managed });
             config.id = previous?.id || (draft.sstpId ||= config.id);
             config.serverExit = { ...provisionedServerExit(draft), ...(managed ? { parent_id: draft.targetId } : {}) };
+            if (path) config.modem = modem || '';
             if (fingerprint) config.caSha256 = fingerprint;
             fields.comment = SSTP_OWN + JSON.stringify(config);
             await sstpTransaction(async undo => {
                 if (!previous) return createSstpRouter(session, config, fields, password, undo);
                 const path = sstpRowPath('/interface/sstp-client', previous.row);
+                undo.push(() => sstpApi(session, path, 'PATCH', { disabled: isTrue(previous.row.disabled) ? 'yes' : 'no' }));
                 await sstpApi(session, path, 'PATCH', { disabled: 'yes' });
                 await sstpEnsurePath(session, config, undo, false, fields.name);
-                await sstpApi(session, path, 'PATCH', { ...fields, password, disabled: 'no' });
+                await sstpApi(session, path, 'PATCH', { ...fields, password, disabled: draft.keepDisabled && isTrue(previous.row.disabled) ? 'yes' : 'no' });
             });
         }
     }

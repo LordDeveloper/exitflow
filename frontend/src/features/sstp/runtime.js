@@ -43,10 +43,11 @@ export function createSstpRuntime(context) {
                 ]) : [[], []];
                 if (!sstpSessionCurrent(session) || live.sstpReading !== pending) return false;
                 for (const [id, config] of interfaces) {
-                    const running = isTrue(config.row.running);
                     const counter = counters.find(row => row.name === config.row.name);
                     const address = addresses.find(row => row.interface === config.row.name
                         && isTrue(row.dynamic) && !isTrue(row.disabled));
+                    const running = !isTrue(config.row.disabled)
+                        && (isTrue(config.row.running) || isTrue(counter?.running) || Boolean(address));
                     const previous = live.sstpLive.get(id);
                     const elapsed = (now - (previous?.sampled || 0)) / 1000;
                     const count = key => counter?.[key] != null && Number.isFinite(Number(counter[key])) ? Number(counter[key]) : null;
@@ -124,7 +125,8 @@ export function createSstpRuntime(context) {
             const metric = (key, rate) => stats[key] == null ? '—' : formatBytes(stats[key]) + (rate ? '/s' : '');
             const assigned = clientsForPeer(id).length;
             return {
-                id, disabled, local: stats.local, serverExit: config.serverExit, name: config.alias ? config.alias + ' · ' + config.row.name : config.row.name,
+                id, disabled, local: stats.local, modem: config.modem ?? (config.gateway + '%' + config.uplink),
+                publicIp: context.publicIp?.(config.row.name), serverExit: config.serverExit, name: config.alias ? config.alias + ' · ' + config.row.name : config.row.name,
                 state: disabled ? 'غیرفعال' : stats.running ? 'متصل' : 'در انتظار اتصال',
                 connection: (config.host ? config.host + ' · ' : '') + config.endpoint + ':' + config.port
                     + ' · Local ' + (stats.local || '—') + ' · Peer ' + (stats.remote || '—'),
@@ -146,6 +148,27 @@ export function createSstpRuntime(context) {
             setBusy(true);
             try { return await context.manageSstpPeer(...args); }
             finally { if (sstpSessionCurrent(session)) setBusy(false); paintSstp(); }
+        },
+        async testPeer(id, action) {
+            if (!live.monitoring || live.busy) throw new Error('ابتدا به CHR وصل شوید یا منتظر پایان عملیات جاری بمانید.');
+            const session = sstpSession();
+            setBusy(true);
+            try {
+                const config = (await readSstp(session)).get(id);
+                if (!config) throw new Error('Peer نود SSTP پیدا نشد.');
+                if (action === 'publicIp') {
+                    const measured = await context.testPublicIp(config.row.name);
+                    return measured && context.publicIp(config.row.name) || 'IP خروجی قابل دریافت نبود.';
+                }
+                if (action === 'traffic') {
+                    const before = await context.readTraffic(config.row.name);
+                    const result = await context.sstpProbe(session, config, 'tunnel', '1.1.1.1', '', '1200');
+                    const after = await context.readTraffic(config.row.name);
+                    return result + ' · RX ' + formatBytes(Math.max(0, after.rx - before.rx))
+                        + ' · TX ' + formatBytes(Math.max(0, after.tx - before.tx));
+                }
+                return await context.sstpProbe(session, config, 'tunnel', '1.1.1.1');
+            } finally { if (sstpSessionCurrent(session)) setBusy(false); paintSstp(); }
         },
         async mullvad(id) {
             if (!live.monitoring || live.busy) throw new Error('ابتدا به CHR وصل شوید یا منتظر پایان عملیات جاری بمانید.');

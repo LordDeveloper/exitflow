@@ -12,7 +12,6 @@ import { ChrBackup } from '../features/chr-backup/ChrBackup';
 import { CredentialsPanel } from '../features/credentials/CredentialsPanel';
 import { DiagnosticsModals } from '../features/diagnostics/DiagnosticsModals';
 import { ChrDhcpPanel, ModemsPanel } from '../features/network/NetworkPanels';
-import { InterfacesPanel } from '../features/interfaces/InterfacesPanel';
 import { RelaysPanel } from '../features/relays/RelaysPanel';
 import { NodeManagement } from '../features/server-agents/NodeManagement';
 import { ServerAgentsPanel } from '../features/server-agents/ServerAgentsPanel';
@@ -20,7 +19,7 @@ import { TunnelCreateDialog } from '../features/server-agents/TunnelCreateDialog
 import { SharedFeedback } from '../shared/feedback/SharedFeedback';
 
 const panels: Record<TabId, ReactNode> = {
-  clients: <Devices />, wireguard: <RelaysPanel />, interfaces: <InterfacesPanel />,
+  clients: <Devices />, wireguard: <RelaysPanel />,
   nodes: <NodeManagement />, serverAgents: <ServerAgentsPanel />, modems: <ModemsPanel />,
   chr: <ChrDhcpPanel />, credentials: <CredentialsPanel />,
   backup: <section className="card"><BrowserBackup /><ChrBackup /></section>,

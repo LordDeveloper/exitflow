@@ -93,6 +93,41 @@ test('device reassignment moves between WireGuard, two SSTP exits, and direct', 
     assert.equal(get(v6).length, 0);
 });
 
+test('managed SSTP defaults to the current main WAN and pins only an explicitly selected modem', async () => {
+    const { ctx, get } = fixture();
+    get(route).push({ 'dst-address': '0.0.0.0/0', 'routing-table': 'main', active: 'true',
+        gateway: '192.168.1.1%ether1', distance: '1' });
+    const session = ctx.sstpSession();
+    const defaults = await ctx.sstpPeerModem(session, '');
+    assert.equal(defaults.gateway, '192.168.1.1');
+    assert.equal(defaults.uplink, 'ether1');
+    const configWithModem = { ...config(), ...defaults, modem: '' };
+    await ctx.sstpTransaction(undo => ctx.sstpEnsurePath(session, configWithModem, undo, true));
+    const endpoint = () => get(mangle).find(row => row.comment.endsWith(id + ' endpoint'));
+    assert.equal(endpoint().disabled, 'yes');
+    const modem = '192.168.2.1%ether2';
+    const explicit = await ctx.sstpPeerModem(session, modem);
+    await ctx.sstpTransaction(undo => ctx.sstpEnsurePath(session, { ...configWithModem, ...explicit, modem }, undo));
+    assert.equal(endpoint().disabled, 'no');
+    assert.ok(get(route).some(row => row.gateway === modem && row['routing-table'] === id + '-wan'));
+});
+
+test('SSTP tunnel ping uses the negotiated PPP address when running is absent from the SSTP row', async () => {
+    const saved = config();
+    const { service, get, calls } = fixture({ interfaces: [saved] });
+    delete get(path)[0].running;
+    get('/ip/address').push({ interface: saved.row.name, address: '10.22.0.2/32', network: '10.22.0.1', dynamic: 'true' });
+    get(route).push({ 'dst-address': '0.0.0.0/0', 'routing-table': id + '-probe', active: 'true', gateway: saved.row.name });
+    await service.bridge.testPeer(id, 'ping');
+    const request = calls.find(([method, url]) => method === 'POST' && url === '/ping');
+    assert.equal(request[2]['src-address'], '10.22.0.2');
+    assert.equal(request[2]['routing-table'], id + '-probe');
+    get('/ip/address').pop();
+    get('/interface').find(row => row.name === saved.row.name).running = 'false';
+    await assert.rejects(service.bridge.testPeer(id, 'ping'), /PPP هنوز برقرار نشده است/);
+    assert.equal(calls.filter(([method, url]) => method === 'POST' && url === '/ping').length, 1);
+});
+
 test('assignment failure preserves existing WireGuard row and removes the IPv6 guard', async () => {
     const { ctx, get } = fixture({ interfaces: [config()], fail: (method, url) => method === 'DELETE' && url === list + '/' + wg['.id'] });
     await assert.rejects(ctx.sstpChangeAssignment(ip, id, 'console'));

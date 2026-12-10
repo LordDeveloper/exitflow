@@ -14,7 +14,7 @@ export interface SstpEditorData {
 }
 export interface SstpCard {
   id: string; serverExit?: { id: string; parent_id?: string; host?: string; port?: number; serverId?: string | number }; name: string; disabled: boolean; state: string;
-  local?: string; connection: string; traffic: string; probe: string; detail: string;
+  local?: string; modem: string; publicIp?: string; connection: string; traffic: string; probe: string; detail: string;
 }
 export interface SstpSnapshot { monitoring: boolean; busy: boolean; cards: SstpCard[] }
 export interface SstpSession {
@@ -33,7 +33,8 @@ declare global {
       refresh: () => Promise<boolean>;
       create: () => Promise<void>;
       managePeer: (server: AgentServer, parentId: string, peerId: string,
-        action: 'attach' | 'route' | 'start' | 'stop' | 'restart' | 'remove', path?: { uplink: string; gateway: string }) => Promise<void>;
+        action: 'attach' | 'route' | 'start' | 'stop' | 'restart' | 'remove', path?: { modem: string }) => Promise<void>;
+      testPeer: (id: string, action: 'ping' | 'publicIp' | 'traffic') => Promise<string>;
       mullvad: (id: string) => Promise<void>;
       clients: () => void;
       addClient: (id: string) => void;

@@ -219,5 +219,25 @@ export function createSstpCore(context) {
         return unique.size === 1 ? [...unique.values()][0] : null;
     }
 
-    return { sstpConfig, sstpOwns, sstpSession, sstpSessionCurrent, sstpApi, sstpList, sstpRowPath, readSstp, sstpPrefix, sstpPublicIp, sstpHasSni, parseSstpForm, sstpCapabilities, sstpTables, sstpMembership, sstpPathChoices, sstpPreferredPath };
+    async function sstpPeerModem(session, mode) {
+        if (mode === 'smart') {
+            const modem = await context.selectSmartModem(session);
+            if (modem) return { gateway: modem.gateway, uplink: modem.iface };
+        } else if (mode) {
+            const modem = context.parseModemKey(mode);
+            if (!modem) throw new Error('مودم خروجی نامعتبر است.');
+            return { gateway: modem.gateway, uplink: modem.iface };
+        }
+        const [routes, addresses, interfaces] = await Promise.all([
+            sstpList(session, '/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled,distance'),
+            sstpList(session, '/ip/address?.proplist=address,interface,disabled'),
+            sstpList(session, '/interface?.proplist=name,type,disabled')
+        ]);
+        const choice = sstpPreferredPath(sstpPathChoices(routes, addresses,
+            interfaces.filter(row => sstpUplinkTypes.has(row.type) && !isTrue(row.disabled))));
+        if (!choice) throw new Error('مسیر فعال مودم پیش‌فرض CHR پیدا نشد.');
+        return choice;
+    }
+
+    return { sstpConfig, sstpOwns, sstpSession, sstpSessionCurrent, sstpApi, sstpList, sstpRowPath, readSstp, sstpPrefix, sstpPublicIp, sstpHasSni, parseSstpForm, sstpCapabilities, sstpTables, sstpMembership, sstpPathChoices, sstpPreferredPath, sstpPeerModem };
 }

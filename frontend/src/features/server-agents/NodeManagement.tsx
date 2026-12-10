@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { SstpPanel } from '../sstp/SstpPanel';
-import { preferredPath } from '../sstp/SstpEditor';
-import { SstpTools } from '../sstp/SstpTools';
-import type { SstpEditorData, SstpSession, SstpSnapshot, SstpCard } from '../sstp/types';
+import type { SstpSnapshot, SstpCard } from '../sstp/types';
 import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
 import { InterfaceIcon } from '../interfaces/InterfaceIcon';
@@ -53,8 +51,6 @@ export function NodeManagement() {
   const refreshRequest = useRef(0);
   const mounted = useRef(true);
   const [sstp, setSstp] = useState<SstpSnapshot>(() => window.exitflowSstp?.getSnapshot() ?? { cards: [], monitoring: false, busy: false });
-  const [sstpForm, setSstpForm] = useState<{ data: SstpEditorData; session: SstpSession; node: NodeRecord; peer: AgentPeer } | null>(null);
-  const [sstpTool, setSstpTool] = useState<{ id: string; name: string; session: SstpSession } | null>(null);
   const [snapshot, setSnapshot] = useState<InterfacesSnapshot>(() => window.exitflowInterfaces?.snapshot() ?? emptySnapshot);
 
   async function refresh() {
@@ -151,8 +147,10 @@ export function NodeManagement() {
     const read = async () => {
       if (!routerConnected) { setRouterRead('unavailable'); return; }
       try {
-        const loaded = managedProtocol === 'sstp' ? await window.exitflowSstp.refresh()
-          : await window.exitflowInterfaces.refresh(routerSession);
+        const refreshInterfaces = window.exitflowInterfaces.refresh(routerSession);
+        const loaded = managedProtocol === 'sstp'
+          ? (await Promise.all([window.exitflowSstp.refresh(), refreshInterfaces]))[0]
+          : await refreshInterfaces;
         if (current) setRouterRead(loaded ? 'ready' : 'unavailable');
       } catch {
         if (current) setRouterRead('unavailable');
@@ -193,25 +191,22 @@ export function NodeManagement() {
     finally { setBusy(false); }
   }
 
-  async function performSstpAction(node: NodeRecord, peer: AgentPeer, action: SstpPeerAction) {
+  async function performSstpAction(node: NodeRecord, peer: AgentPeer, action: PeerAction, value?: string) {
     if (node.unavailable || busy) return;
     if (action === 'edit') { setPeerEditing({ node, peer }); return; }
     const card = sstpCard(sstp.cards, node, peer);
-    if (action === 'clients' && card) { window.exitflowSstp.addClient(card.id); setManaging(null); return; }
     setStatus('');
     setBusy(true);
     try {
-      if (action === 'attach' || action === 'route' || action === 'ping') {
-        const session = window.exitflowSstp.startSession();
-        if (action === 'ping' && card) {
-          setSstpTool({ id: card.id, name: card.name, session });
-        } else {
-          const data = await session.editor(action === 'attach' ? '' : card!.id);
-          if (session.isCurrent()) setSstpForm({ data, session, node, peer });
-        }
-      } else if (action === 'mullvad' && card) {
+      if (action === 'install') {
+        await window.exitflowSstp.managePeer(node.server, node.id, peer.id, 'attach');
+      } else if (action === 'modem' && card) {
+        await window.exitflowSstp.managePeer(node.server, node.id, peer.id, 'route', { modem: value ?? '' });
+      } else if (action === 'route' && card) {
         await window.exitflowSstp.mullvad(card.id);
         setStatus('مسیر پیش‌فرض Mullvad روی این Peer تنظیم شد.');
+      } else if ((action === 'ping' || action === 'publicIp' || action === 'traffic') && card) {
+        setStatus(await window.exitflowSstp.testPeer(card.id, action));
       } else if (action === 'restart' || action === 'power' || action === 'remove') {
         if (action === 'remove' && !card && !await confirmRemoval(`Peer «${label(peer)}» از سرور حذف شود؟`)) return;
         await window.exitflowSstp.managePeer(node.server, node.id, peer.id,
@@ -271,22 +266,10 @@ export function NodeManagement() {
     {editing && <NameEditDialog node={editing} serverId={editing.server.id} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} routerRead={routerRead} busy={busy || Boolean(managing.unavailable) || routerRead === 'pending'}
       status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)}
-      sstp={sstp} sstpAction={(kind, peer) => void performSstpAction(managing, peer, kind)}
+      sstp={sstp} sstpAction={(kind, peer, value) => void performSstpAction(managing, peer, kind, value)}
       action={(kind, peer, value) => void peerAction(managing, peer, kind, value)} />}
     {peerEditing && <NameEditDialog node={peerEditing.peer} serverId={peerEditing.node.server.id}
       close={() => setPeerEditing(null)} saved={() => { setPeerEditing(null); void refresh(); }} />}
-    {sstpForm && <SstpAttachDialog data={sstpForm.data} busy={busy} status={status} close={() => setSstpForm(null)}
-      save={async path => {
-        if (!sstpForm.session.isCurrent()) { setStatus('اتصال CHR تغییر کرده است.'); return; }
-        setBusy(true);
-        try {
-          await window.exitflowSstp.managePeer(sstpForm.node.server, sstpForm.node.id, sstpForm.peer.id,
-            sstpForm.data.id ? 'route' : 'attach', path);
-          setSstpForm(null);
-        } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
-        finally { setBusy(false); }
-      }} />}
-    {sstpTool && <SstpTools {...sstpTool} open close={() => setSstpTool(null)} />}
     {inventoryError && <p role="alert">{inventoryError} <button type="button" className="compact"
       disabled={busy} onClick={() => void readServers()}>تلاش دوباره برای دریافت نودها</button></p>}
     <p role="status">{status}</p>
@@ -298,13 +281,12 @@ const routerActions = [
 ] as const;
 type PeerAction = (typeof routerActions)[number][0] | 'install' | 'modem' | 'edit' | 'power' | 'restart' | 'remove';
 
-type SstpPeerAction = 'mullvad' | 'route' | 'ping' | 'clients' | 'attach' | 'edit' | 'power' | 'restart' | 'remove';
 
 function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, addPeer, action, sstp, sstpAction }: {
   node: NodeRecord; snapshot: InterfacesSnapshot; routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; status: string; close(): void; addPeer(): void;
   action(action: PeerAction, peer: AgentPeer, value?: string): void;
   sstp: SstpSnapshot;
-  sstpAction(action: SstpPeerAction, peer: AgentPeer): void;
+  sstpAction(action: PeerAction, peer: AgentPeer, value?: string): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -322,25 +304,28 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
       {node.peers.map(peer => {
         if (peer.protocol === 'sstp') {
           const card = sstpCard(sstp.cards, node, peer);
-          const actions: [SstpPeerAction, string, boolean][] = [
+          const actions: [PeerAction, string, boolean][] = [
             ['edit', 'ویرایش Peer', false], ['power', peer.enabled && !card?.disabled ? 'توقف' : 'شروع', !snapshot.connected || (!card && routerRead !== 'ready')],
             ['restart', 'ریستارت', !snapshot.connected || !peer.active || (!card && routerRead !== 'ready')], ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
           ];
-          if (card) actions.unshift(['route', 'ویرایش مسیر CHR', !snapshot.connected], ['mullvad', 'انتخاب مسیر Mullvad', !snapshot.connected || card.disabled], ['ping', 'پینگ و عیب‌یابی', !snapshot.connected],
-            ['clients', 'افزودن دستگاه', !snapshot.connected || card.disabled]);
-          else actions.unshift(['attach', 'اتصال به CHR', routerRead !== 'ready' || !peer.active]);
+          if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
+            [kind, title, !snapshot.connected || card.disabled]));
+          else actions.unshift(['install', 'اتصال به روتر', routerRead !== 'ready' || !peer.active]);
           return <article className="client-card" key={peer.id}>
             <header className="client-card-header"><div><strong>{label(peer)}</strong><small dir="ltr">{peer.address} · TCP {peer.endpoint_port}</small></div>
               <span className="badge">{card?.state || (peer.active ? 'آمادهٔ اتصال' : 'متوقف')}</span></header>
             <div className="relay-metrics"><div><strong dir="ltr">{card?.local || peer.remote}</strong><span>IPv4 تونل CHR</span></div>
               <div><strong dir="ltr">{card?.probe || '—'}</strong><span>آخرین پینگ</span></div>
+              <div><strong dir="ltr">{card?.publicIp || '—'}</strong><span>IP خروجی</span></div>
               <div className="relay-metric-wide"><strong dir="ltr">{card?.traffic || '—'}</strong><span>ترافیک SSTP</span></div></div>
             {!card && <p className="muted">{linkMessage}</p>}
+            {card && <PeerModem name={label(peer)} modem={card.modem} snapshot={snapshot}
+              disabled={busy || sstp.busy} change={value => sstpAction('modem', peer, value)} />}
             <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
               <button type="button" className="relay-icon" key={kind} title={title} aria-label={`${title} ${label(peer)}`}
-                data-icon={kind === 'attach' ? 'install' : kind === 'clients' ? 'peers' : kind === 'mullvad' ? 'route' : kind}
+                data-icon={kind}
                 disabled={busy || sstp.busy || disabled} onClick={() => sstpAction(kind, peer)}>
-                <InterfaceIcon name={kind === 'attach' ? 'install' : kind === 'clients' ? 'peers' : kind === 'mullvad' ? 'route' : kind} /></button>)}</footer>
+                <InterfaceIcon name={kind} /></button>)}</footer>
           </article>;
         }
         const card = peerCard(snapshot.cards, node, peer);
@@ -359,16 +344,8 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
           {peer.remote && <div className="relay-meta">آدرس تونلی CHR <bdi>{peer.remote}/32</bdi></div>}
           {card?.test && <div className="relay-meta">{card.test}</div>}
           {!card && <p className="muted">{linkMessage}</p>}
-          {card && <div className="uplink-modem">مودم خروجی CHR
-            <DialogPicker label={`مودم خروجی ${label(peer)}`} value={card.modem}
-              disabled={busy || !snapshot.connected || snapshot.busy} onChange={value => action('modem', peer, value)}
-              options={[
-                { value: '', label: 'مودم پیش‌فرض' }, { value: 'smart', label: 'انتخاب هوشمند' },
-                ...snapshot.modems,
-                ...(card.modem && card.modem !== 'smart' && !snapshot.modems.some(modem => modem.value === card.modem)
-                  ? [{ value: card.modem, label: card.modem + ' (در دسترس نیست)' }] : []),
-              ]} /><small>{card.modemNote}</small>
-          </div>}
+          {card && <PeerModem name={label(peer)} modem={card.modem} note={card.modemNote} snapshot={snapshot}
+            disabled={busy} change={value => action('modem', peer, value)} />}
           <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
             <button type="button" key={kind} className="relay-icon" data-icon={kind} title={title}
               aria-label={`${title} ${label(peer)}`} disabled={busy || disabled}
@@ -470,38 +447,18 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
   </dialog>;
 }
 
-function SstpAttachDialog({ data, busy, status, close, save }: {
-  data: SstpEditorData; busy: boolean; status: string; close(): void;
-  save(path: { uplink: string; gateway: string }): void;
+function PeerModem({ name, modem, note, snapshot, disabled, change }: {
+  name: string; modem: string; note?: string; snapshot: InterfacesSnapshot;
+  disabled: boolean; change(value: string): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const preferred = preferredPath(data.choices);
-  const [uplink, setUplink] = useState(String(data.values.uplink || preferred?.uplink || ''));
-  const [gateway, setGateway] = useState(String(data.values.gateway || preferred?.gateway || ''));
-  useEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
-  }, []);
-  return <dialog ref={dialog} className="interface-tool-dialog" aria-labelledby="sstpAttachTitle"
-    onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
-    <form onSubmit={event => { event.preventDefault(); save({ uplink, gateway }); }}>
-      <header><h2 id="sstpAttachTitle">{data.id ? 'ویرایش مسیر CHR' : 'اتصال Peer SSTP به CHR'}</h2></header>
-      <div className="interface-edit-body">
-        <div>اینترنت خروجی
-          <DialogPicker label="اینترنت خروجی SSTP" placeholder="انتخاب مسیر" disabled={busy} value={uplink} searchable
-            options={data.uplinks.map(name => ({ value: name, label: name }))} onChange={value => {
-              setUplink(value);
-              setGateway(preferredPath(data.choices, value)?.gateway || '');
-            }} />
-        </div>
-        <label>Gateway<input required dir="ltr" disabled={busy} value={gateway} onChange={event => setGateway(event.target.value)} /></label>
-        <p role="status">{status}</p>
-      </div>
-      <footer className="interface-edit-footer"><div className="interface-edit-actions">
-        <button type="submit" className="success" disabled={busy || !uplink}>{data.id ? 'ذخیره' : 'اتصال'}</button>
-        <button type="button" disabled={busy} onClick={close}>انصراف</button>
-      </div></footer>
-    </form>
-  </dialog>;
+  return <div className="uplink-modem">مودم خروجی CHR
+    <DialogPicker label={`مودم خروجی ${name}`} value={modem} searchable
+      disabled={disabled || !snapshot.connected || snapshot.busy} onChange={change}
+      options={[
+        { value: '', label: 'مودم پیش‌فرض' }, { value: 'smart', label: 'انتخاب هوشمند' },
+        ...snapshot.modems,
+        ...(modem && modem !== 'smart' && !snapshot.modems.some(item => item.value === modem)
+          ? [{ value: modem, label: modem + ' (در دسترس نیست)' }] : []),
+      ]} />{note && <small>{note}</small>}
+  </div>;
 }

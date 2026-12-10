@@ -5,7 +5,6 @@ runtime.showTab = function showTab(name) {
     runtime.publishNavigation({ tab: name });
     window.dispatchEvent(new CustomEvent('exitflow:tabchange', { detail: { tab: name } }));
     const loaders = {
-        interfaces: ['tabInterfaces', runtime.loadInterfacePanel],
         modems: ['tabModems', runtime.loadModemPanel],
         chr: ['tabChr', () => runtime.runChrDhcpAction()],
         wireguard: ['tabWireguard', runtime.loadRelayPanel],

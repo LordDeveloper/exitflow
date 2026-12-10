@@ -43,6 +43,9 @@ export function createSstpFixture({ interfaces = [], memberships = [], fail = ()
     const apiFetch = async (url, method = 'GET', body = null) => {
         calls.push([method, url, body]);
         const resource = url.split('?')[0];
+        if (resource === '/ping') {
+            return [{ sent: body.count, received: body.count, 'avg-rtt': '3ms' }];
+        }
         if (resource === '/file/remove') {
             failRequest(method, resource, body);
             const files = get('/file');
@@ -134,12 +137,16 @@ export function createSstpFixture({ interfaces = [], memberships = [], fail = ()
         makeLeaseStatic: async () => {}, ipOnly, safeComment, localDashboard,
         serverExitsForRemoval: serverExitsForRemoval || (async () => []),
         removeServerExits: removeServerExits || (async () => []), clientsForPeer: () => [],
-        formatBytes: value => String(value), formatAge: value => String(value), summarizePing: () => '',
+        formatBytes: value => String(value), formatAge: value => String(value), summarizePing: ([row]) => ({ sent: Number(row.sent), received: Number(row.received), avg: row['avg-rtt'] }),
         pingMilliseconds: () => null, showTab() {}, openAddClientModal() {}, setBusy() {},
         showRelayToast() {}, showWireguardGroup() {}, loadInterfacePanel: async () => {},
         parseExitConfig: () => ({ addresses: [], peer: {}, settings: {} }),
         isNewWireguardInterface: () => false, applyExitConfig: async () => {}, parseWireGuardAddress: () => null,
         validateInterfaceName: name => name,
+        parseModemKey: value => {
+            const [gateway, iface] = value.split('%');
+            return isIpv4(gateway) && iface ? { gateway, iface } : null;
+        },
     };
     const service = createSstpService({ live: shared, hooks, registry });
     const ctx = { ...service, ...hooks, live: service.state, registry, get, calls };

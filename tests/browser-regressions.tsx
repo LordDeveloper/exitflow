@@ -235,6 +235,14 @@ async function tunnelCreation() {
       'SSTP node creation does not allocate a peer IP or select a CHR route');
     await act(async () => sstpNode.requestSubmit());
     check(!Object.hasOwn(submissions.at(-1)!, 'address'), 'SSTP node form submits without an IP allocation');
+    await act(async () => [...sstpNode.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
+    current = true;
+    await act(async () => window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', {
+      detail: { ...controller, protocol: 'sstp', serverNode: false, targetKind: 'agent-interface', targetId: 'ef12345678' },
+    })));
+    const sstpPeer = document.getElementById('tunnelCreateForm') as HTMLFormElement;
+    check(sstpPeer.elements.namedItem('address') && !sstpPeer.elements.namedItem('gateway') && !sstpPeer.elements.namedItem('uplink'),
+      'Managed SSTP peer form leaves modem selection to the peer card');
     results.push('Server interface creation without egress allocation and persistent per-peer IP selection');
   } finally {
     await act(async () => root.render(null));

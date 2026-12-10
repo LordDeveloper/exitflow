@@ -144,11 +144,12 @@ export function createSstpPolicy(context) {
         const early = chain => rule => rule.chain === chain && !String(rule.comment || '').startsWith(SSTP_OWN);
         await ensure(SSTP_MANGLE, 'endpoint', {
             chain: 'output', action: 'mark-routing', protocol: 'tcp', 'dst-port': port,
-            'dst-address': endpoint + '/32', 'new-routing-mark': tables.uplink, passthrough: 'no'
+            'dst-address': endpoint + '/32', 'new-routing-mark': tables.uplink, passthrough: 'no',
+            disabled: config.modem === '' ? 'yes' : 'no'
         }, early('output'));
         await ensure(SSTP_NAT, 'endpoint nat', {
             chain: 'srcnat', action: 'masquerade', protocol: 'tcp', 'dst-port': port,
-            'dst-address': endpoint + '/32', 'out-interface': uplink
+            'dst-address': endpoint + '/32', 'out-interface': uplink, disabled: config.modem === '' ? 'yes' : 'no'
         }, early('srcnat'));
 
         const [addresses, interfaces] = await Promise.all([

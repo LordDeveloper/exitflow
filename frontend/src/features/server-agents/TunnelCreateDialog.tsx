@@ -136,7 +136,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
         </div>}
         {target && controller.targetKind !== 'agent-interface'  && input('allowed_address', 'مقصدهای این peer (Allowed IPs)', { defaultValue: '0.0.0.0/0', required: true })}
       </div>
-      {sstp && !serverInterface && <div className="tunnel-router-path"><div className="tunnel-fields">
+      {sstp && !serverInterface && !managedPeer && <div className="tunnel-router-path"><div className="tunnel-fields">
         <div>مسیر اینترنت مستقیم
           <DialogPicker label="اینترنت خروجی CHR" name="uplink" placeholder="انتخاب مسیر" disabled={busy} value={uplink}
             options={paths.uplinks.map(name => ({ value: name, label: name }))} searchable
@@ -161,7 +161,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
         {sstp && !serverInterface && input('password', 'رمز عبور (اختیاری)', { type: 'password', maxLength: 256, autoComplete: 'new-password', placeholder: 'ساخت خودکار' })}
       </div></details></div>
       <footer className="interface-edit-footer"><p id="tunnelCreateStatus" role="status" aria-live="polite">{status}</p><div className="interface-edit-actions">
-        <button type="submit" className="success" disabled={busy || loading || !ready || !server || (sstp && !serverInterface && !uplink) || (!locked && !serverInterface && !address)}>{state.nodeId ? 'تلاش مجدد اتصال روتر' : locked ? serverInterface ? 'تلاش مجدد ساخت اینترفیس' : 'تلاش مجدد ساخت و اتصال' : target ? 'افزودن peer' : serverInterface ? 'ساخت اینترفیس روی سرور' : 'ساخت روی سرور و اتصال روتر'}</button>
+        <button type="submit" className="success" disabled={busy || loading || !ready || !server || (sstp && !serverInterface && !managedPeer && !uplink) || (!locked && !serverInterface && !address)}>{state.nodeId ? 'تلاش مجدد اتصال روتر' : locked ? serverInterface ? 'تلاش مجدد ساخت اینترفیس' : 'تلاش مجدد ساخت و اتصال' : target ? 'افزودن peer' : serverInterface ? 'ساخت اینترفیس روی سرور' : 'ساخت روی سرور و اتصال روتر'}</button>
         <button type="button" disabled={busy} onClick={dismiss}>بستن</button>
         {locked && <button type="button" disabled={busy} onClick={() => { controller.abandon(); close(true); }}>صرف‌نظر از اتصال روتر</button>}
       </div></footer>

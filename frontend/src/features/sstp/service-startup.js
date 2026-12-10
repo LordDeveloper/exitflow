@@ -58,6 +58,11 @@ runtime.sstpService = createSstpService({
           validateInterfaceName: (...args) => runtime.validateInterfaceName(...args),
           showWireguardGroup: (...args) => runtime.showWireguardGroup(...args),
           loadInterfacePanel: (...args) => runtime.loadInterfacePanel(...args),
+          parseModemKey: value => runtime.parseModemKey(value),
+          selectSmartModem: session => runtime.chooseSmartIfaceModem(session.base, new Set(), session),
+          testPublicIp: name => runtime.testUplinkPublicIp(name),
+          readTraffic: name => runtime.readPeerTraffic(name),
+          publicIp: name => runtime.interfacePublicIps.get(name),
           saveMullvadUpstream: (...args) => runtime.saveMullvadUpstream(...args),
           showRelayToast: (...args) => runtime.showRelayToast(...args)
       }

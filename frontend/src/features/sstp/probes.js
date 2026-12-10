@@ -53,17 +53,28 @@ export function createSstpProbes(context) {
 
     async function sstpProbe(session, config, kind, destination, wg, size) {
         const tables = sstpTables(config.id);
-        const running = isTrue(config.row.running);
         let table;
         let iface;
         if (kind === 'peer' || kind === 'tunnel') {
-            if (!running) throw new Error('تونل SSTP متصل نیست.');
-            table = tables.probe;
             iface = config.row.name;
-            if (kind === 'peer') {
-                const addresses = await sstpList(session, '/ip/address?.proplist=interface,network,dynamic,disabled');
-                destination = addresses.find(row => row.interface === iface && isTrue(row.dynamic) && !isTrue(row.disabled))?.network;
+            table = tables.probe;
+            const addresses = await sstpList(session, '/ip/address?.proplist=address,interface,network,dynamic,disabled,invalid');
+            const ppp = addresses.find(row => row.interface === iface && isTrue(row.dynamic)
+                && !isTrue(row.disabled) && !isTrue(row.invalid) && isIpv4(ipOnly(row.address)));
+            if (isTrue(config.row.disabled)) throw new Error('Peer SSTP غیرفعال است.');
+            if (!isTrue(config.row.running) && !ppp) {
+                const interfaces = await sstpList(session, '/interface?.proplist=name,running,disabled');
+                if (!interfaces.some(row => row.name === iface && isTrue(row.running) && !isTrue(row.disabled))) {
+                    const logs = await sstpList(session, '/log?.proplist=topics,message').catch(() => []);
+                    const latest = [...logs].reverse().find(row => String(row.topics).includes('sstp')
+                        && String(row.message).startsWith(iface + ':') && /fail|error|terminat|timeout/i.test(row.message));
+                    const reason = /certificat|tls/i.test(latest?.message || '') ? 'گواهی TLS'
+                        : /auth|password/i.test(latest?.message || '') ? 'احراز هویت'
+                        : /timeout/i.test(latest?.message || '') ? 'مهلت اتصال' : 'PPP هنوز برقرار نشده است';
+                    throw new Error(`پینگ SSTP انجام نشد · ${reason} · ${config.endpoint}:${config.port}`);
+                }
             }
+            if (kind === 'peer') destination = ppp?.network;
         } else if (kind === 'wireguard') {
             if (!live.wgCatalog.some(row => row.name === wg && !row.disabled)) throw new Error('اینترفیس WireGuard را انتخاب کنید.');
             iface = wg;
@@ -141,9 +152,9 @@ export function createSstpProbes(context) {
                 + ' · peer: ' + (monitor['remote-address'] || live.sstpLive.get(id)?.remote || '—'),
             'Uptime: ' + (monitor.uptime || '—') + ' · MTU/MRU: ' + (monitor.mtu || config.row['max-mtu'] || '—')
                 + '/' + (monitor.mru || config.row['max-mru'] || '—'),
-            'Endpoint route: ' + yes(active(endpointRoute) && parseRouteGateway(endpointRoute)?.iface === config.uplink
+            'Endpoint route: ' + (config.modem === '' ? 'مودم پیش‌فرض CHR' : yes(active(endpointRoute) && parseRouteGateway(endpointRoute)?.iface === config.uplink
                 && endpointRule?.['new-routing-mark'] === tables.uplink
-                && String(endpointRule?.['dst-port']) === config.port && sameIp(endpointRule?.['dst-address'], config.endpoint)),
+                && String(endpointRule?.['dst-port']) === config.port && sameIp(endpointRule?.['dst-address'], config.endpoint))),
             'Tunnel route: ' + yes(active(owned(routes, 'tunnel')) && owned(routes, 'tunnel')?.gateway === config.row.name),
             'Lookup / no main default: ' + yes(Object.values(tables).every(table =>
                 owned(rules, 'lookup ' + table)?.action === 'lookup-only-in-table') && !isTrue(config.row['add-default-route'])),

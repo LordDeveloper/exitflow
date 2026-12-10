@@ -54,9 +54,9 @@ class ComponentArtifactsTests(unittest.TestCase):
 
     def receipt(self, component="agent-amd64", data=b"validated payload"):
         return {
-            "schema": 1, "component": component, "identity": self.keys[component],
+            "schema": artifacts.SCHEMA, "component": component, "identity": self.keys[component],
             "target": artifacts.target(component), "version": "2.0.21",
-            "validated": True, "commit": "a" * 40, "run_id": "123",
+            "validated": True, "status": "success", "commit": "a" * 40, "run_id": "123",
             "payload": {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
         }
 
@@ -70,28 +70,31 @@ class ComponentArtifactsTests(unittest.TestCase):
 
     def write_plan(self, components):
         artifacts.write_json(".ci/plan.json", {
-            "schema": 1, "commit": "a" * 40, "version": "2.0.22",
+            "schema": artifacts.SCHEMA, "commit": "a" * 40, "version": "2.0.22",
             "identities": self.keys,
             "components": {name: {"identity": self.keys[name], "build": True,
-                                   "version": "2.0.22"} for name in components},
+                                   "version": "2.0.21"} for name in components},
         })
 
     def test_valid_receipt_requires_exact_contract(self):
         receipt = self.receipt()
         self.assertTrue(artifacts.valid_receipt(receipt, "agent-amd64", self.keys["agent-amd64"]))
         for field, values in {
-            "schema": [0, 2, None],
+            "schema": [0, 1, None],
             "identity": ["different", self.keys["agent-amd64"] + "0", None],
             "component": ["agent-arm64", "backend-linux", None],
             "target": [artifacts.target("agent-arm64"), artifacts.target("backend-windows"), None],
             "version": ["v2.0.21", "2.0", "2.0.21-dev", "2.0.21\n", ""],
             "validated": [False, 1, "true", None],
+            "status": ["failure", "cancelled", None],
+            "commit": ["unknown", None],
+            "run_id": ["", "0", None],
         }.items():
             for value in values:
                 with self.subTest(field=field, value=value):
                     invalid = {**receipt, field: value}
                     self.assertFalse(artifacts.valid_receipt(invalid, "agent-amd64", self.keys["agent-amd64"]))
-        for field in ("schema", "identity", "component", "target", "version", "validated"):
+        for field in ("schema", "identity", "component", "target", "version", "validated", "status", "commit", "run_id"):
             with self.subTest(missing=field):
                 invalid = receipt.copy()
                 del invalid[field]
@@ -266,16 +269,34 @@ class ComponentArtifactsTests(unittest.TestCase):
                     opening.assert_not_called()
 
     def run_agent_plan(self, candidates, fetch, **options):
+        classification = options.pop("classification", {"agent": True})
+        dashboard_changed = options.pop("dashboard_changed", False)
         args = SimpleNamespace(version="2.0.22", release=False, full=False, cold=False, base="c" * 40)
         for key, value in options.items():
             setattr(args, key, value)
         with ExitStack() as stack:
-            stack.enter_context(mock.patch.object(artifacts, "classify", return_value=self.classification(agent=True)))
+            existing = {name: self.receipt(name) for name in artifacts.BUILD_COMPONENTS if not name.startswith("agent-")}
+            existing["dashboard"]["validation"] = "validated-dashboard-inputs"
+            if dashboard_changed:
+                existing["dashboard"]["identity"] = "previous-dashboard"
+            stack.enter_context(mock.patch.object(artifacts, "dashboard_validation", return_value="validated-dashboard-inputs"))
+            if os.environ["GITHUB_EVENT_NAME"] != "pull_request" and not args.cold and not args.full:
+                candidates = [({"components": existing}, {"kind": "run", "unaffected": True, "artifacts": {"component-reused": {"id": 22}}}), *candidates]
+            stack.enter_context(mock.patch.object(artifacts.urllib.request, "urlopen"))
+            artifacts.urllib.request.urlopen.return_value.__enter__.return_value.read.return_value = b"MZ bootstrap"
+            stack.enter_context(mock.patch.object(artifacts, "classify", return_value=self.classification(
+                **classification)))
             stack.enter_context(mock.patch.object(artifacts, "tracked_files", return_value=[]))
             stack.enter_context(mock.patch.object(artifacts, "identities", return_value=self.keys.copy()))
             stack.enter_context(mock.patch.object(artifacts.subprocess, "check_output", return_value="agent/exitflow_agent.py\n"))
             candidates_mock = stack.enter_context(mock.patch.object(artifacts, "candidate_inventories", return_value=iter(candidates)))
-            fetch_mock = stack.enter_context(mock.patch.object(artifacts, "fetch_payload", side_effect=fetch))
+            # The bootstrapper contributes its content hash to the Windows installer key.
+            existing["installer-windows"]["identity"] = artifacts.sha(
+                (self.keys["installer-windows"] + artifacts.sha(b"MZ bootstrap")).encode())
+            fetch_mock = mock.Mock(side_effect=fetch)
+            stack.enter_context(mock.patch.object(artifacts, "fetch_payload",
+                                                  side_effect=lambda c, r, s: b"validated payload"
+                                                  if s.get("unaffected") else fetch_mock(c, r, s)))
             emitted = stack.enter_context(mock.patch.object(artifacts, "emit"))
             stack.enter_context(redirect_stdout(io.StringIO()))
             artifacts.plan(args)
@@ -290,7 +311,7 @@ class ComponentArtifactsTests(unittest.TestCase):
             return b"validated payload"
 
         plan, outputs, _, _ = self.run_agent_plan([({"components": receipts}, {"kind": "run"})], fetch)
-        self.assertEqual(set(plan["components"]), set(receipts))
+        self.assertEqual(set(plan["components"]), RELEASE_COMPONENTS)
         self.assertTrue(plan["components"]["agent-amd64"]["build"])
         self.assertEqual(plan["components"]["agent-amd64"]["version"], "2.0.22")
         self.assertFalse(plan["components"]["agent-arm64"]["build"])
@@ -303,6 +324,43 @@ class ComponentArtifactsTests(unittest.TestCase):
         ])
         self.assertEqual(Path("components/agent-arm64/payload.tar.gz").read_bytes(), b"validated payload")
         self.assertFalse(Path("components/agent-amd64").exists())
+
+    def test_dashboard_only_push_recovers_unbuilt_agent_changes(self):
+        receipts = {name: self.receipt(name) for name in ("agent-amd64", "agent-arm64")}
+        receipts["agent-amd64"]["identity"] = "before-cancelled-agent-change"
+        plan, outputs, _, _ = self.run_agent_plan(
+            [({"components": receipts}, {"kind": "run"})], lambda *args: b"validated payload",
+            classification={"frontend": True, "frontend_tests": True}, base="",
+        )
+        self.assertEqual(set(plan["components"]), RELEASE_COMPONENTS)
+        self.assertEqual({component for component, entry in plan["components"].items() if entry["build"]},
+                         {"agent-amd64"})
+        self.assertTrue(outputs["agent"])
+
+    def test_quick_plan_builds_only_missing_core_components_without_downloading_unchanged_payloads(self):
+        source = {"kind": "run", "artifacts": {"component-agent-arm64": {"id": 23}}}
+        receipts = {name: self.receipt(name) for name in ("agent-amd64", "agent-arm64")}
+        plan, outputs, _, fetch = self.run_agent_plan(
+            [({"components": receipts}, source)], lambda *args: b"validated payload",
+            quick=True, classification={"frontend": True}, base="",
+        )
+        self.assertEqual(set(plan["components"]), {"agent-amd64"})
+        self.assertTrue(outputs["agent_amd64"])
+        self.assertFalse(outputs["agent_arm64"])
+        self.assertFalse(outputs["installer_linux"] or outputs["installer_windows"] or outputs["update"])
+        fetch.assert_not_called()
+
+    def test_quick_dashboard_edit_skips_unrelated_builds_and_backend_tests(self):
+        receipts = {name: self.receipt(name) for name in ("agent-amd64", "agent-arm64")}
+        source = {"kind": "run", "artifacts": {"component-reused": {"id": 24}}}
+        plan, outputs, _, fetch = self.run_agent_plan(
+            [({"components": receipts}, source)], lambda *args: b"validated payload",
+            quick=True, dashboard_changed=True, classification={"frontend": True}, base="",
+        )
+        self.assertEqual(set(plan["components"]), {"dashboard"})
+        self.assertTrue(outputs["dashboard_build"] and outputs["frontend_tests"])
+        self.assertFalse(outputs["agent"] or outputs["ping"] or outputs["desktop"] or outputs["python"])
+        fetch.assert_not_called()
 
     def test_plan_incompatible_receipt_never_fetches_payload(self):
         receipts = {name: self.receipt(name) for name in ("agent-amd64", "agent-arm64")}
@@ -365,6 +423,44 @@ class ComponentArtifactsTests(unittest.TestCase):
                 artifacts.fetch_payload("agent-amd64", receipt, {
                     "kind": "run", "artifacts": {"component-agent-amd64": {"id": 456}},
                 })
+
+    def test_tag_verification_checks_annotated_tag_commit(self):
+        ref = "refs/tags/v2.0.22"
+        with mock.patch.object(artifacts.subprocess, "check_output", return_value=(
+                f"{'b' * 40}\t{ref}\n{'a' * 40}\t{ref}^{{}}\n")):
+            artifacts.verify_release_tag("v2.0.22", "a" * 40)
+            with self.assertRaisesRegex(ValueError, "no longer resolves"):
+                artifacts.verify_release_tag("v2.0.22", "b" * 40)
+
+    def test_publish_only_verified_assets_and_leave_latest_ordering_to_github(self):
+        self.write_plan([])
+        Path("release-files").mkdir()
+        payload = Path("release-files/SHA256SUMS")
+        payload.write_bytes(b"checksums")
+        draft = {"id": 47, "assets": [{"name": payload.name, "size": len(b"checksums"),
+                                       "digest": "sha256:" + artifacts.sha(b"checksums")}]}
+        with mock.patch.object(artifacts, "verify_release_tag"), \
+                mock.patch.object(artifacts.subprocess, "run",
+                                  return_value=SimpleNamespace(returncode=0, stdout='{"isDraft":true}')), \
+                mock.patch.object(artifacts, "release_for_tag", return_value=draft), \
+                mock.patch.object(artifacts.subprocess, "check_call") as gh:
+            artifacts.publish()
+            self.assertEqual(gh.call_args.args[0][-4:], ["-F", "draft=false", "-f", "make_latest=legacy"])
+            draft["assets"][0]["digest"] = "sha256:wrong"
+            gh.reset_mock()
+            with self.assertRaisesRegex(ValueError, "asset verification failed"):
+                artifacts.publish()
+            gh.assert_called_once()  # Upload only. The release stays a draft.
+
+    def test_publish_refuses_to_overwrite_an_existing_release(self):
+        self.write_plan([])
+        with mock.patch.object(artifacts, "verify_release_tag"), \
+                mock.patch.object(artifacts.subprocess, "run",
+                                  return_value=SimpleNamespace(returncode=0, stdout='{"isDraft":false}')), \
+                mock.patch.object(artifacts.subprocess, "check_call") as gh:
+            with self.assertRaisesRegex(ValueError, "already published"):
+                artifacts.publish()
+            gh.assert_not_called()
 
     def test_workflow_inventory_and_release_gates_exclude_failed_required_jobs(self):
         source = (ROOT / ".github/workflows/mullvad-ping.yml").read_text(encoding="utf-8")

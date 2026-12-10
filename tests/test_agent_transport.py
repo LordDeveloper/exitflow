@@ -68,6 +68,15 @@ class AgentTransportLifecycleTests(unittest.TestCase):
         self.assertEqual(result["interfaces"], [address])
         self.assertTrue(result["editable"])
 
+    def test_legacy_agent_status_falls_back_to_authenticated_inventory(self):
+        result, https = self.dispatch([
+            response(404, {"error": "Route not found."}),
+            response(200, {"result": {"exits": []}}),
+        ], {"action": "agent-status"})
+        self.assertEqual(result, {"connection": "connected", "version": None, "can_update": False})
+        self.assertEqual([call.args[:2] for call in https.return_value.request.call_args_list],
+                         [("GET", "/api/health"), ("POST", "/v1/exits")])
+
     def test_slow_response_watchdog_is_started_and_cancelled(self):
         with patch.object(agent_transport.threading, "Timer") as timer:
             self.dispatch([response(200, {"result": {"id": "ef12345678"}})])

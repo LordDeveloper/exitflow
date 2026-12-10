@@ -16,9 +16,9 @@ import tempfile
 import urllib.request
 import zipfile
 
-from build_inputs import ROOT, classify, emit, fingerprint, identities, tracked_files
+from build_inputs import ROOT, TARGETS, classify, emit, fingerprint, identities, tracked_files
 
-SCHEMA = 1
+SCHEMA = 2
 REPOSITORY = "LordDeveloper/exitflow"
 WORKFLOW = ".github/workflows/mullvad-ping.yml"
 ASSETS = {
@@ -33,6 +33,7 @@ BUILD_COMPONENTS = (
     "dashboard", "backend-linux", "backend-windows", "agent-amd64", "agent-arm64",
     "ping-linux", "ping-windows", "desktop-windows", "installer-linux", "installer-windows", "update",
 )
+ASSEMBLIES = {"installer-linux", "installer-windows", "update"}
 WEBVIEW = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
 
@@ -86,6 +87,9 @@ def valid_receipt(receipt, component, identity):
             and receipt.get("schema") == SCHEMA and receipt.get("component") == component
             and receipt.get("identity") == identity and receipt.get("validated") is True
             and receipt.get("target") == target(component)
+            and receipt.get("status") == "success"
+            and re.fullmatch(r"[0-9a-f]{40}", str(receipt.get("commit", ""))) is not None
+            and re.fullmatch(r"[1-9][0-9]*", str(receipt.get("run_id", ""))) is not None
             and isinstance(receipt.get("version"), str)
             and bool(re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", receipt["version"])))
 
@@ -132,38 +136,50 @@ def candidate_inventories():
                 raise ValueError("Release inventory digest mismatch")
             inventory = json.loads(data)
             run = api(f"{prefix}/actions/runs/{inventory['run_id']}")
-            if trusted_run(run) and inventory.get("commit") == run["head_sha"]:
+            if (trusted_run(run) and inventory.get("schema") == SCHEMA
+                    and inventory.get("commit") == run["head_sha"]):
                 yield inventory, {"kind": "release", "assets": assets, "tag": release["tag_name"]}
     except (subprocess.CalledProcessError, ValueError, KeyError) as error:
         print(f"No compatible persistent release inventory: {error}")
-    runs = api(f"{prefix}/actions/workflows/mullvad-ping.yml/runs?status=success&per_page=15")["workflow_runs"]
+    try:
+        runs = api(f"{prefix}/actions/workflows/mullvad-ping.yml/runs?status=success&per_page=15")["workflow_runs"]
+    except (subprocess.CalledProcessError, ValueError, KeyError) as error:
+        print(f"No available workflow inventory: {error}")
+        return
     for run in runs:
         if not trusted_run(run):
             continue
-        artifacts = api(f"{prefix}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
-        available = {artifact["name"]: artifact for artifact in artifacts if not artifact["expired"]}
-        inventory_asset = available.get("component-inventory")
-        if not inventory_asset:
-            continue
         try:
+            artifacts = api(f"{prefix}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
+            available = {artifact["name"]: artifact for artifact in artifacts if not artifact["expired"]}
+            inventory_asset = available.get("component-inventory")
+            if not inventory_asset:
+                continue
             members = archive_members(api(f"{prefix}/actions/artifacts/{inventory_asset['id']}/zip", binary=True))
             inventory = json.loads(members["exitflow-components.json"])
-            if str(inventory["run_id"]) == str(run["id"]) and inventory.get("commit") == run["head_sha"]:
+            if (inventory.get("schema") == SCHEMA and str(inventory["run_id"]) == str(run["id"])
+                    and inventory.get("commit") == run["head_sha"]):
                 yield inventory, {"kind": "run", "run_id": run["id"], "artifacts": available}
         except (subprocess.CalledProcessError, ValueError, KeyError, zipfile.BadZipFile) as error:
             print(f"Ignoring unavailable inventory from run {run['id']}: {error}")
 
 
-def fetch_payload(component, receipt, source):
+def payload_location(component, receipt, source):
     if source["kind"] == "release":
         asset = source["assets"].get(f"exitflow-component-{component}.tar.gz")
-        if not asset or asset.get("digest") != "sha256:" + receipt["payload"]["sha256"]:
-            raise ValueError("Missing or incompatible release component archive")
+        if asset and asset.get("digest") == "sha256:" + receipt["payload"]["sha256"]:
+            return asset
+        return None
+    return source["artifacts"].get(f"component-{component}") or source["artifacts"].get("component-reused")
+
+
+def fetch_payload(component, receipt, source):
+    asset = payload_location(component, receipt, source)
+    if not asset:
+        raise ValueError("Missing, incompatible or expired component archive")
+    if source["kind"] == "release":
         data = subprocess.check_output(["gh", "api", "-H", "Accept: application/octet-stream", asset["url"]])
     else:
-        asset = source["artifacts"].get(f"component-{component}") or source["artifacts"].get("component-reused")
-        if not asset:
-            raise ValueError("Component artifact expired or unavailable")
         members = archive_members(api(f"repos/{REPOSITORY}/actions/artifacts/{asset['id']}/zip", binary=True))
         if json.loads(members[f"{component}/receipt.json"]) != receipt:
             raise ValueError("Artifact receipt differs from validated inventory")
@@ -193,30 +209,27 @@ def plan(args):
     version = args.version
     if args.release and subprocess.call(["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"]) != 0:
         raise ValueError("Production candidates must come from main")
-    if version == "0.0.0":
+    if version == "0.0.0" and not args.release:
         try:
             latest = api(f"repos/{REPOSITORY}/releases/latest")["tag_name"]
             major, minor, patch = map(int, latest.removeprefix("v").split("."))
             version = f"{major}.{minor}.{patch + 1}"
         except (subprocess.CalledProcessError, ValueError, KeyError):
             version = "0.0.1"
-    complete = args.release or args.full
-    if args.release:
-        try:
-            previous = api(f"repos/{REPOSITORY}/releases/latest")["tag_name"]
-            base = subprocess.check_output(["git", "rev-list", "-n", "1", previous], text=True).strip()
-        except (subprocess.CalledProcessError, KeyError):
-            base = ""
-    else:
-        base = args.base
+    # Production always reconciles every component. Diffs only scope development CI.
+    development = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    complete = not development or args.release or args.full
+    base = args.base
     unknown = not base or set(base) == {"0"}
     try:
         changed = subprocess.check_output(["git", "diff", "--name-only", base, "HEAD"], text=True).splitlines() if not unknown else []
     except subprocess.CalledProcessError:
         unknown, changed = True, []
-    classification = classify(changed, tracked_files(ROOT), full=args.full or unknown)
-    complete |= os.environ.get("GITHUB_REF") == "refs/heads/main" and classification.get("pipeline", False)
+    classification = classify(changed, tracked_files(ROOT), full=args.full or (development and unknown))
+    quick = getattr(args, "quick", False) and not (args.release or args.full)
     selected = selected_components(classification, complete)
+    if quick:
+        selected -= ASSEMBLIES
     keys = identities(ROOT, version)
     if "installer-windows" in selected:
         # The evergreen downloader is a packaging input, never a compiler cache key.
@@ -233,17 +246,32 @@ def plan(args):
     for component in selected:
         result["components"][component] = {"identity": keys[component], "build": True, "version": version}
     validated_pipeline = False
+    validation = pipeline_validation()
+    skipped = set()
+    frontend_validation = dashboard_validation()
+    current_version = tuple(map(int, version.split(".")))
     if not args.full and not args.cold and selected and os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
         for inventory, source in candidate_inventories():
-            validated_pipeline |= inventory.get("validation") == pipeline_validation()
+            validated_pipeline |= (inventory.get("validation") == validation
+                                   and (quick or set(inventory.get("components", {})) == set(BUILD_COMPONENTS)))
             for component in selected:
                 entry = result["components"][component]
                 receipt = inventory.get("components", {}).get(component, {})
-                if not entry["build"] or not valid_receipt(receipt, component, entry["identity"]):
+                if component in skipped or not entry["build"] or not valid_receipt(receipt, component, entry["identity"]):
                     continue
-                if tuple(map(int, receipt["version"].split("."))) > tuple(map(int, version.split("."))):
+                if tuple(map(int, receipt["version"].split("."))) > current_version:
+                    continue
+                # A speculative older version may already have shipped with different bytes.
+                if (args.release and component.startswith("agent-") and source["kind"] == "run"
+                        and receipt["version"] != version):
                     continue
                 try:
+                    # Routine CI has no consumer for an unchanged binary. The tagged
+                    # workflow downloads and verifies its bytes before assembling it.
+                    if quick and (component != "dashboard" or receipt.get("validation") == frontend_validation):
+                        if payload_location(component, receipt, source):
+                            skipped.add(component)
+                        continue
                     # Verify the bytes before deciding to skip a build runner.
                     data = fetch_payload(component, receipt, source)
                 except (subprocess.CalledProcessError, ValueError, KeyError, zipfile.BadZipFile) as error:
@@ -253,32 +281,45 @@ def plan(args):
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / "payload.tar.gz").write_bytes(data)
                 write_json(folder / "receipt.json", receipt)
-                entry.update(build=False, version=receipt["version"])
-            if all(not entry["build"] for entry in result["components"].values()):
+                entry.update(build=False, version=receipt["version"], reused=receipt)
+            if all(component in skipped or not entry["build"] for component, entry in result["components"].items()):
                 break
+    for component in skipped:
+        del result["components"][component]
+    selected -= skipped
+    # Always replace this artifact on rerun, including when nothing was reused.
+    write_json("components/reuse-plan.json", {"commit": result["commit"]})
     write_json(".ci/plan.json", result)
     values = {component.replace("-", "_"): component in selected and result["components"][component]["build"] for component in BUILD_COMPONENTS}
     values["dashboard_build"] = values["dashboard"]
     dashboard_receipt = Path("components/dashboard/receipt.json")
-    validate_frontend = values["dashboard_build"] or (classification["frontend_tests"] and (not dashboard_receipt.is_file()
-        or read_json(dashboard_receipt).get("validation") != dashboard_validation()))
+    validate_frontend = values["dashboard_build"] or ("dashboard" in selected and ((complete or classification["frontend_tests"]) and (not dashboard_receipt.is_file()
+        or read_json(dashboard_receipt).get("validation") != frontend_validation)))
     if validate_frontend and not values["dashboard"] and dashboard_receipt.is_file():
         shutil.move("components/dashboard", ".ci/revalidate-dashboard")
         values["dashboard"] = True
-    python_required = classification["python"] and (values["backend_linux"] or values["backend_windows"]
-        or (not args.release and any(name.startswith("tests/") and name.endswith(".py") for name in changed)))
-    values.update(pipeline=classification.get("pipeline", False) and not validated_pipeline, python=python_required,
+    agent_test_changes = any(Path(name).name.startswith(("test_agent", "test_server_agent", "test_terminal"))
+                             for name in changed if name.startswith("tests/"))
+    values["agent_test_only"] = agent_test_changes and not (values["agent_amd64"] or values["agent_arm64"])
+    values["backend_tests"] = values["backend_linux"] or values["backend_windows"] or (
+        complete and not quick and not validated_pipeline
+    ) or any(Path(name).name.startswith(("test_sstp_proxy", "test_desktop_update", "test_update_manifest"))
+             for name in changed if name.startswith("tests/"))
+    python_required = values["agent_test_only"] or values["backend_tests"]
+
+    values.update(pipeline=(complete or classification["pipeline"]) and not validated_pipeline, python=python_required,
                   frontend_tests=validate_frontend, any_components=bool(selected),
                   desktop=any(values[name] for name in ("backend_linux", "backend_windows", "desktop_windows", "installer_linux", "installer_windows")),
                   agent_version=version)
-    values["ping_matrix"] = json.dumps({"include": [row for row in [
-        {"component": "ping-linux", "runner": "ubuntu-22.04", "binary": "dist/mullvad-ping", "asset": ASSETS["ping-linux"]},
-        {"component": "ping-windows", "runner": "windows-2022", "binary": "dist/mullvad-ping.exe", "asset": ASSETS["ping-windows"]},
-    ] if values[row["component"].replace("-", "_")]]})
-    values["agent_matrix"] = json.dumps({"include": [row for row in [
-        {"component": "agent-amd64", "runner": "ubuntu-22.04", "arch": "amd64"},
-        {"component": "agent-arm64", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
-    ] if values[row["component"].replace("-", "_")]]})
+    for family in ("ping", "agent"):
+        rows = []
+        for component, target_inputs in TARGETS.items():
+            if component.startswith(family + "-") and values[component.replace("-", "_")]:
+                row = {"component": component, **target_inputs}
+                if family == "ping":
+                    row["asset"] = ASSETS[component]
+                rows.append(row)
+        values[family + "_matrix"] = json.dumps({"include": rows})
     values["ping"] = values["ping_linux"] or values["ping_windows"]
     values["agent"] = values["agent_amd64"] or values["agent_arm64"]
     emit(values)
@@ -286,7 +327,13 @@ def plan(args):
     for component, entry in sorted(result["components"].items()):
         summary += f"| {component} | {'build' if entry['build'] else 'reuse validated artifact'} | {entry['identity'][:16]} | {entry['version']} |\n"
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
-        handle.write(summary if selected else "No application build inputs changed.\n")
+        if skipped:
+            handle.write("Verified receipts with available archives, no build needed: "
+                         + ", ".join(sorted(skipped)) + ".\n\n")
+        if selected:
+            handle.write(summary)
+        elif not skipped:
+            handle.write("No application build inputs changed.\n")
 
 
 def seal(component, payload):
@@ -295,12 +342,19 @@ def seal(component, payload):
     folder = Path("components") / component
     folder.mkdir(parents=True, exist_ok=True)
     archive = folder / "payload.tar.gz"
+    if component == "dashboard" and not entry["build"]:
+        receipt = read_json(folder / "receipt.json")
+        if receipt != entry["reused"]:
+            raise ValueError("Dashboard revalidation must preserve the verified build receipt")
+        verify_payload(receipt, archive.read_bytes())
+        write_json(folder / "receipt.json", {**receipt, "validation": dashboard_validation()})
+        return
     with tarfile.open(archive, "w:gz", dereference=False) as bundle:
         for path in sorted(Path(payload).iterdir()):
             bundle.add(path, arcname=path.name)
     data = archive.read_bytes()
     receipt = {"schema": SCHEMA, "component": component, "identity": entry["identity"],
-               "target": target(component), "version": entry["version"], "validated": True,
+               "target": target(component), "version": entry["version"], "validated": True, "status": "success",
                "commit": plan_data["commit"], "run_id": os.environ["GITHUB_RUN_ID"],
                "payload": {"size": len(data), "sha256": sha(data)}}
     if component == "dashboard":
@@ -329,6 +383,17 @@ def inventory():
         receipt = read_json(folder / "receipt.json")
         if not valid_receipt(receipt, component, entry["identity"]):
             raise ValueError(f"Required component failed validation: {component}")
+        if "reused" in entry:
+            expected = entry["reused"]
+            actual = receipt
+            if component == "dashboard":
+                expected = {key: value for key, value in expected.items() if key != "validation"}
+                actual = {key: value for key, value in actual.items() if key != "validation"}
+            if actual != expected:
+                raise ValueError(f"Reused component receipt changed: {component}")
+        elif (receipt["commit"] != plan_data["commit"] or str(receipt["run_id"]) != os.environ["GITHUB_RUN_ID"]
+              or receipt["version"] != entry["version"]):
+            raise ValueError(f"Built component does not belong to this plan: {component}")
         verify_payload(receipt, (folder / "payload.tar.gz").read_bytes())
         components[component] = receipt
     result = {"schema": SCHEMA, "commit": plan_data["commit"], "version": plan_data["version"],
@@ -380,9 +445,20 @@ def assemble():
     (output / "SHA256SUMS").write_text("".join(f"{sha(path.read_bytes())}  {path.relative_to(output).as_posix()}\n" for path in paths), encoding="ascii")
 
 
+def verify_release_tag(tag, commit):
+    ref = f"refs/tags/{tag}"
+    peeled = ref + "^{}"
+    lines = subprocess.check_output(["git", "ls-remote", "origin", ref, peeled], text=True)
+    refs = {name: object_id for object_id, name in (line.split() for line in lines.splitlines())}
+    if refs.get(peeled, refs.get(ref)) != commit:
+        raise ValueError(f"Release tag {tag} no longer resolves to the validated commit")
+
+
 def publish():
-    version = read_json(".ci/plan.json")["version"]
+    plan_data = read_json(".ci/plan.json")
+    version = plan_data["version"]
     tag = "v" + version
+    verify_release_tag(tag, plan_data["commit"])
     result = subprocess.run(["gh", "release", "view", tag, "--json", "isDraft"], capture_output=True, text=True)
     if result.returncode == 0:
         if not json.loads(result.stdout)["isDraft"]:
@@ -394,13 +470,18 @@ def publish():
     subprocess.check_call(["gh", "release", "upload", tag, *files, "--clobber"])
     release = release_for_tag(tag)
     assets = {asset["name"]: asset for asset in release["assets"]}
+    if set(assets) != {Path(path).name for path in files}:
+        raise ValueError("Draft release contains an unexpected or missing asset")
     for path in files:
         file = Path(path)
         data = file.read_bytes()
         asset = assets.get(file.name, {})
         if asset.get("size") != len(data) or asset.get("digest") != "sha256:" + sha(data):
             raise ValueError(f"Published asset verification failed: {file.name}")
-    subprocess.check_call(["gh", "release", "edit", tag, "--draft=false", "--latest"])
+    verify_release_tag(tag, plan_data["commit"])
+    # Delegate latest selection to GitHub's release ordering. Concurrent tags can finish out of order.
+    subprocess.check_call(["gh", "api", "--method", "PATCH", f"repos/{REPOSITORY}/releases/{release['id']}",
+                           "-F", "draft=false", "-f", "make_latest=legacy"])
 
 
 def main():
@@ -413,6 +494,7 @@ def main():
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--cold", action="store_true")
+    parser.add_argument("--quick", action="store_true")
     args = parser.parse_args()
     if args.command == "plan":
         plan(args)

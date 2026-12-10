@@ -62,6 +62,7 @@ jobs:
           python packaging/component_artifacts.py seal --component backend-${{ matrix.target }} --path payload
       - uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: component-backend-${{ matrix.target }}
           path: components/
           if-no-files-found: error
@@ -80,6 +81,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.408'
+      - name: Cache Windows shell dependencies
+        if: ${{ !inputs.cold_cache }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-windows-x64-dotnet-8.0.408-${{ hashFiles('packaging/windows/Exitflow.csproj', '**/packages.lock.json', '**/NuGet.config', '**/Directory.Packages.props') }}
       - name: Compile independently versioned desktop shell
         shell: pwsh
         run: |
@@ -89,6 +96,7 @@ jobs:
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: component-desktop-windows
           path: components/
           if-no-files-found: error
@@ -166,6 +174,7 @@ jobs:
           python packaging/component_artifacts.py seal --component installer-${{ matrix.target }} --path payload
       - uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: component-installer-${{ matrix.target }}
           path: components/
           if-no-files-found: error

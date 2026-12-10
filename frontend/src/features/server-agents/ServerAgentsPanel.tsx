@@ -1,12 +1,25 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { AgentServer, AgentSummary } from './types';
+import type { AgentServer, AgentStatus, AgentSummary } from './types';
 import { ServerEditDialog } from './ServerEditDialog';
+
+const connectionLabels = {
+  connected: 'متصل',
+  offline: 'خاموش',
+  unreachable: 'عدم برقراری ارتباط',
+  checking: 'در حال بررسی…',
+};
+
+function serverKey(server: AgentServer) {
+  return JSON.stringify([server.id, server.host, server.port]);
+}
 
 export function ServerAgentsPanel() {
   const bridge = window.exitflowServers;
   const [servers, setServers] = useState(bridge.getServers);
   const [selected, setSelected] = useState(bridge.getSelected);
   const [busy, setBusy] = useState(false);
+  const [checks, setChecks] = useState<Record<string, AgentStatus>>({});
+  const [checkCycle, setCheckCycle] = useState(0);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<AgentServer | null>(null);
@@ -21,6 +34,33 @@ export function ServerAgentsPanel() {
     void bridge.read().catch((reason: unknown) => { if (active) setStatus(reason instanceof Error ? reason.message : 'خطا در سرور محلی'); });
     return () => { active = false; request.current++; window.removeEventListener('exitflow:servers-update', update); };
   }, [bridge]);
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      await Promise.all(servers.map(async server => {
+        const key = serverKey(server);
+        let info: AgentStatus;
+        try {
+          info = await bridge.status(server.id);
+        } catch {
+          info = { connection: 'unreachable' };
+        }
+        if (!active) return;
+        setChecks(previous => ({
+          ...previous,
+          [key]: {
+            ...info,
+            version: info.connection === 'connected' ? info.version : previous[key]?.version,
+          },
+        }));
+      }));
+      if (active && servers.length) timer = setTimeout(() => void check(), 10_000);
+    };
+    void check();
+    return () => { active = false; clearTimeout(timer); };
+  }, [bridge, servers, checkCycle]);
 
   async function run(action: () => Promise<string>, enrollment = false) {
     if (busyRef.current) return;
@@ -68,20 +108,47 @@ export function ServerAgentsPanel() {
     </form>
     <div className="agent-registered">
       <h3>سرورهای ثبت‌شده</h3>
-      <div className="client-cards agent-server-cards">{servers.map(server => <article className={`client-card agent-server-card${server.id === selected ? ' is-selected' : ''}`} key={server.id}>
-        <header className="client-card-header"><strong>{server.label}</strong>{server.id === selected && <span className="badge">انتخاب‌شده</span>}</header>
-        <dl className="agent-server-endpoint"><div><dt>آدرس</dt><dd dir="ltr">{server.host}</dd></div><div><dt>پورت</dt><dd dir="ltr">{server.port}</dd></div></dl>
-        <footer className="agent-server-actions">
-          <button type="button" className="info compact" aria-pressed={server.id === selected} disabled={busy} onClick={() => {
-            setSelected(server.id);
-            bridge.select(server.id);
-            void run(async () => summary(await bridge.refresh(server.id)));
-          }}>انتخاب سرور</button>
-          <button type="button" className="compact" disabled={busy} onClick={() => setEditing(server)}>ویرایش</button>
-          <button type="button" className="compact" disabled={busy} onClick={() => void run(async () => summary(await bridge.refresh(server.id)))}>به‌روزرسانی</button>
-          <button type="button" className="compact" disabled={busy} onClick={() => void run(async () => { await bridge.forget(server.id); return 'سرور از فهرست این داشبورد برداشته شد.'; })}>برداشتن از فهرست</button>
-        </footer>
-      </article>)}</div>
+      <div className="client-cards agent-server-cards">{servers.map(server => {
+        const info = checks[serverKey(server)];
+        const connection = info?.connection ?? 'checking';
+        return <article className={`client-card agent-server-card${server.id === selected ? ' is-selected' : ''}`} key={server.id}>
+          <header className="client-card-header">
+            <strong>{server.label}</strong>
+            <span className={`agent-connection is-${connection}`} title={info?.detail ?? (connection === 'offline' ? 'پورت ایجنت اتصال را رد کرد.' : undefined)}>
+              {connectionLabels[connection]}
+            </span>
+            {server.id === selected && <span className="badge">انتخاب‌شده</span>}
+          </header>
+          <dl className="agent-server-endpoint">
+            <div><dt>آدرس</dt><dd dir="ltr">{server.host}</dd></div>
+            <div><dt>پورت</dt><dd dir="ltr">{server.port}</dd></div>
+            <div>
+              <dt>{info?.version && connection !== 'connected' ? 'آخرین نسخهٔ گزارش‌شده' : 'نسخهٔ نصب‌شدهٔ ایجنت'}</dt>
+              <dd dir={info?.version ? 'ltr' : undefined}>{info?.version || 'نامشخص'}</dd>
+            </div>
+          </dl>
+          <footer className="agent-server-actions">
+            <button type="button" className="info compact" aria-pressed={server.id === selected} disabled={busy} onClick={() => {
+              setSelected(server.id);
+              bridge.select(server.id);
+              void run(async () => summary(await bridge.refresh(server.id)));
+            }}>انتخاب سرور</button>
+            <button type="button" className="compact" disabled={busy} onClick={() => setEditing(server)}>ویرایش</button>
+            <button type="button" className="compact" disabled={busy} onClick={() => {
+              setCheckCycle(cycle => cycle + 1);
+              void run(async () => summary(await bridge.refresh(server.id)));
+            }}>بررسی دوباره</button>
+            <button type="button" className="compact" disabled={busy || !info?.can_update}
+              title={connection === 'connected' && !info?.can_update ? 'برای فعال‌کردن این گزینه، ایجنت را یک‌بار از روی سرور به‌روزرسانی کنید.' : undefined}
+              onClick={() => void run(async () => {
+                await bridge.updateAgent(server.id);
+                setCheckCycle(cycle => cycle + 1);
+                return 'درخواست به‌روزرسانی ایجنت برای «' + server.label + '» ثبت شد. نسخه پس از برقراری ارتباط دوباره بررسی می‌شود.';
+              })}>به‌روزرسانی ایجنت</button>
+            <button type="button" className="compact" disabled={busy} onClick={() => void run(async () => { await bridge.forget(server.id); return 'سرور از فهرست این داشبورد برداشته شد.'; })}>برداشتن از فهرست</button>
+          </footer>
+        </article>;
+      })}</div>
       {!servers.length && <p className="empty">هنوز سروری ثبت نشده است.</p>}
     </div>
     {editing && <ServerEditDialog key={editing.id} server={editing} close={() => setEditing(null)} saved={info => { setEditing(null); setStatus('اطلاعات سرور ذخیره شد. ' + summary(info)); }} />}

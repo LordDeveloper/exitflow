@@ -21,7 +21,7 @@ OPERATION_ROUTE = re.compile(rb"/api/operations/([0-9a-f]{32})")
 class HTTPAccessLogger(AbstractAccessLogger):
     def log(self, request, response, time):
         path = request.path
-        if (path not in {"/v1/exits", "/health", "/api/health"}
+        if (path not in {"/v1/exits", "/health", "/api/health", "/api/agent/update"}
                 and not INTERFACE_ROUTE.fullmatch(path.encode("utf-8"))
                 and not OPERATION_ROUTE.fullmatch(path.encode("utf-8"))):
             path = "<unknown>"
@@ -60,11 +60,13 @@ def interface_operation(method, path, body):
 
 
 class AgentHTTP:
-    def __init__(self, config, operate, error_type):
+    def __init__(self, config, operate, error_type, *, version=None, start_update=None):
         self.authorization = auth_header(config["USER"], config["PASSWORD"], config["PSK"]).encode("ascii")
         self.operate = operate
         self.error_type = error_type
         self.connections = 0
+        self.version = version
+        self.start_update = start_update
         self.operations = Operations(operate, self.classify, config.get("_STATE_ROOT"))
 
     def classify(self, error):
@@ -157,7 +159,16 @@ class AgentHTTP:
             if path in {b"/health", b"/api/health"}:
                 if method != b"GET":
                     return 405, {"error": "Method not allowed.", "_allow": "GET"}
-                return 200, {"result": self.operations.health()}
+                return 200, {"result": {**self.operations.health(), "version": self.version,
+                                        "can_update": self.start_update is not None}}
+            if path == b"/api/agent/update" and self.start_update is not None:
+                if method != b"POST":
+                    return 405, {"error": "Method not allowed.", "_allow": "POST"}
+                try:
+                    await asyncio.to_thread(self.start_update)
+                except self.error_type:
+                    return 409, {"error": "Could not start the agent update. Check its systemd journal."}
+                return 200, {"result": {"started": True}}
             tracked = OPERATION_ROUTE.fullmatch(path)
             if tracked:
                 operation_id = tracked[1].decode("ascii")
@@ -179,7 +190,7 @@ class AgentHTTP:
         return self.operation_response(record, status, modern=not legacy)
 
 
-async def run(config, certificate, key, operate, error_type, ready):
+async def run(config, certificate, key, operate, error_type, ready, *, version=None, start_update=None):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(certificate, key)
@@ -195,7 +206,7 @@ async def run(config, certificate, key, operate, error_type, ready):
     execution_output = logging.StreamHandler()
     execution_output.setFormatter(logging.Formatter("EXEC %(message)s"))
     execution_logger.addHandler(execution_output)
-    handler = AgentHTTP(config, operate, error_type)
+    handler = AgentHTTP(config, operate, error_type, version=version, start_update=start_update)
     runner = web.AppRunner(application(handler), access_log=logger, access_log_class=HTTPAccessLogger,
                            keepalive_timeout=5, lingering_time=0)
     await runner.setup()

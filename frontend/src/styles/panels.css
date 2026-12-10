@@ -449,6 +449,12 @@
         .agent-server-card { min-width: 0; }
         .agent-server-card.is-selected { border-color: #43855b; }
         .agent-server-card .client-card-header strong { overflow-wrap: anywhere; }
+        .agent-server-card .client-card-header { flex-wrap: wrap; }
+        .agent-connection { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+        .agent-connection::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+        .agent-connection.is-connected::before { background: #28a761; }
+        .agent-connection.is-offline::before { background: #df4e53; }
+        .agent-connection.is-unreachable::before { background: #e0aa22; }
         .agent-server-endpoint { display: grid; gap: 12px; margin: 0; }
         .agent-server-endpoint div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
         .agent-server-endpoint dt { color: var(--muted); font-size: 12px; }

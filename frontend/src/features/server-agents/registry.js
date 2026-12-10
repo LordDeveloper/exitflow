@@ -106,6 +106,11 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
             peer_id: info.exits.find(node => node.protocol === protocol && node.address === address)?.id
         })));
     }
+    function request(id, payload) {
+        const connection = servers.find(server => String(server.id) === String(id));
+        if (!connection) throw new Error('Server was not found.');
+        return call(payload, connection);
+    }
     const bridge = {
         getServers: () => servers.map(({ id, label, host, port }) => ({ id: String(id), label, host, port })),
         getSelected: () => selected,
@@ -131,11 +136,9 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
             return { host: info.host, count: info.exits.length };
         },
         inventory,
-        request: (id, request) => {
-            const connection = servers.find(server => String(server.id) === String(id));
-            if (!connection) throw new Error('Server was not found.');
-            return call(request, connection);
-        },
+        request,
+        status: id => request(id, { action: 'agent-status' }),
+        async updateAgent(id) { await request(id, { action: 'agent-update' }); },
         openPeer(serverId, parent) {
             const connection = servers.find(server => String(server.id) === String(serverId));
             if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');

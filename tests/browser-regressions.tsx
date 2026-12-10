@@ -278,10 +278,15 @@ async function serverCards() {
   let rejectUpdate = false;
   const updates: { id: string; changes: AgentServerUpdate }[] = [];
   const refreshed: string[] = [];
+  const agentUpdates: string[] = [];
   const publish = () => window.dispatchEvent(new Event('exitflow:servers-update'));
   window.exitflowServers = { ...original,
     getServers: () => servers, getSelected: () => selected,
     read: async () => { publish(); }, select: id => { selected = id; publish(); },
+    status: async id => id === 'server-a'
+      ? { connection: 'connected', version: agentUpdates.length ? '1.2.4' : '1.2.3', can_update: true }
+      : { connection: servers.find(server => server.id === id)?.host === 'new.example' ? 'unreachable' : 'offline' },
+    updateAgent: async id => { agentUpdates.push(id); },
     refresh: async id => { refreshed.push(id); return { host: servers.find(server => server.id === id)!.host, count: 2 }; },
     update: async (id, changes) => {
       updates.push({ id, changes });
@@ -300,7 +305,14 @@ async function serverCards() {
     await act(async () => root.render(<ServerAgentsPanel />));
     check(document.querySelectorAll('.agent-server-card').length === 2, 'Every registered server has its own card');
     check(card('Server B').textContent?.includes('b.example') && card('Server B').textContent?.includes('9443'), 'Cards show address and port');
+    check(card('Server A').querySelector('.agent-connection.is-connected')?.textContent?.includes('متصل') &&
+      card('Server A').textContent?.includes('1.2.3'), 'Connected cards show the installed agent version');
+    check(card('Server B').querySelector('.agent-connection.is-offline')?.textContent?.includes('خاموش') &&
+      button(card('Server B'), 'به‌روزرسانی ایجنت').disabled, 'An offline agent cannot be updated');
     await act(async () => button(card('Server B'), 'انتخاب سرور').click());
+    await act(async () => button(card('Server A'), 'به‌روزرسانی ایجنت').click());
+    check(agentUpdates.join() === 'server-a' && card('Server A').textContent?.includes('1.2.4'), 'Updating targets that card and refreshes the reported version');
+
     check(selected === 'server-b' && refreshed.at(-1) === 'server-b' && card('Server B').classList.contains('is-selected'), 'Selection and refresh target the clicked card');
     await act(async () => button(card('Server A'), 'ویرایش').click());
     check(document.querySelector<HTMLDialogElement>('.agent-server-edit')?.matches(':modal'), 'Server editing uses a modal dialog');
@@ -327,6 +339,7 @@ async function serverCards() {
     await act(async () => editForm().requestSubmit());
     const linked = updates.at(-1)!;
     check(linked.id === 'server-b' && 'link' in linked.changes && linked.changes.link === secret.value && !('port' in linked.changes), 'Link replacement targets the same registered ID');
+    check(card('Server B').querySelector('.agent-connection.is-unreachable')?.textContent?.includes('عدم برقراری ارتباط'), 'An unreachable agent has a distinct status');
     check(card('Server B').textContent?.includes('new.example') && !container.textContent?.includes('psk=secret'), 'Updated cards expose no credentials');
     await act(async () => button(card('Renamed A'), 'ویرایش').click());
     const count = updates.length;

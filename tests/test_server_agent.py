@@ -1142,7 +1142,9 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                 if request["action"] == "list":
                     return {"interfaces": [{"address": "203.0.113.8", "interface": "eth0"}], "exits": []}
                 return {"id": "ef00000001"}
-            handler = AgentHTTP(config, operation, ValueError)
+            updates = []
+            handler = AgentHTTP(config, operation, ValueError, version="1.2.3",
+                                start_update=lambda: updates.append("started"))
             runner = web.AppRunner(application(handler), access_log=None)
             await runner.setup()
             try:
@@ -1173,6 +1175,17 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                     req = operation
                     self.assertEqual(await run(config["PSK"]), {"id": "ef00000001"})
                     self.assertEqual(calls[-1], operation)
+
+                req = {"action": "agent-status"}
+                self.assertEqual(await run(config["PSK"]), {
+                    "connection": "connected", "version": "1.2.3", "can_update": True,
+                })
+                req = {"action": "agent-update"}
+                with self.assertRaisesRegex(agent_transport.AgentTransportError, "authentication failed"):
+                    await run("wrong-password")
+                self.assertEqual(updates, [])
+                self.assertEqual(await run(config["PSK"]), {"started": True})
+                self.assertEqual(updates, ["started"])
             finally:
                 await runner.cleanup()
 

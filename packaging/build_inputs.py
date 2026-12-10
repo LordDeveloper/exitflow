@@ -224,17 +224,54 @@ def dependency_inputs(root: Path, seeds: set[str], target: str) -> str:
                       sort_keys=True, separators=(",", ":"))
 
 
+BUILD_JOBS = {
+    "dashboard": "frontend", "agent": "agent", "ping": "ping",
+    "backend": "runtime", "desktop": "native-windows", "installer": "installers",
+    "update": "dashboard-update", "metadata": "release",
+}
+DESKTOP_JOBS = {"runtime", "native-windows", "installers"}
+TARGETS = {
+    "agent-amd64": {"runner": "ubuntu-22.04", "arch": "amd64"},
+    "agent-arm64": {"runner": "ubuntu-24.04-arm", "arch": "arm64"},
+    "ping-linux": {"runner": "ubuntu-22.04", "binary": "dist/mullvad-ping"},
+    "ping-windows": {"runner": "windows-2022", "binary": "dist/mullvad-ping.exe"},
+}
+
+
+def workflow_inputs(root: Path) -> dict[str, str]:
+    """Fingerprint each build recipe independently, including shared env/defaults."""
+    recipes = {}
+    for workflow in ("mullvad-ping", "desktop-build"):
+        path = root / ".github" / "workflows" / (workflow + ".yml")
+        if not path.is_file():
+            continue
+        header, jobs = (re.split(r"^jobs:", path.read_text(encoding="utf-8"), maxsplit=1, flags=re.M) + [""])[:2]
+        shared = re.findall(r"^(?:env|defaults):[^\n]*(?:\n[ \t][^\n]*)*", header, re.M)
+        sections = re.split(r"^  ([\w-]+):[ \t]*(?:#[^\n]*)?$", jobs, flags=re.M)
+        for name, body in zip(sections[1::2], sections[2::2]):
+            recipes[workflow, name] = json.dumps([shared, body.strip()], separators=(",", ":"))
+    return {
+        family: recipes.get(("desktop-build" if job in DESKTOP_JOBS else "mullvad-ping", job), "")
+        for family, job in BUILD_JOBS.items()
+    }
+
+
 def identities(root: Path = ROOT, release_version: str = "0.0.0") -> dict[str, str]:
     """Return portable identities for independently reusable compilation outputs."""
     root = Path(root)
     available = set(tracked_files(root))
     result = {}
+    recipes = workflow_inputs(root)
 
     def identity(component, names=(), dependencies=(), **context):
+        family = component.split("-")[0]
+        if component == "metadata":
+            names = set(names) | {"packaging/component_artifacts.py"}
+
         result[component] = fingerprint(
             root, set(names) & available, component=component,
             dependencies=json.dumps({name: result[name] for name in dependencies}, sort_keys=True),
-            **context,
+            recipe=recipes[family], matrix=json.dumps(TARGETS.get(component, {}), sort_keys=True), **context,
         )
 
     identity("dashboard", inputs("frontend", list(available), root), node=NODE_VERSION,
@@ -267,19 +304,19 @@ def identities(root: Path = ROOT, release_version: str = "0.0.0") -> dict[str, s
     identity("desktop-windows", shell, dotnet=DOTNET_VERSION, framework="8.0.15", os="windows-2022", target="win-x64",
              contract=BUILD_CONTRACTS["desktop"])
     overlay = {n for n in available if n.startswith(("assets/", "fonts/", "public/"))}
-    manifests = {"packaging/update_manifest.py"}
+    manifests = local_imports(root, {"packaging/update_manifest.py"})
     compatibility = {n for n in available if n.startswith(("src/", "storage/")) or n in RUNTIME
                      or n == BUILD_LOCK or n.startswith("requirements") and n.endswith(".txt")}
     compatibility_key = fingerprint(root, compatibility, algorithm="runtime-v2", python="3.12")
-    identity("installer-linux", overlay | manifests | {"packaging/build_deb.sh"},
+    identity("installer-linux", overlay | manifests | local_imports(root, {"packaging/validate_desktop.py", "packaging/build_desktop.py"}) | {"packaging/build_deb.sh"},
               ("backend-linux", "dashboard"), version=release_version, os="ubuntu-22.04",
               compatibility=compatibility_key,
              contract=BUILD_CONTRACTS["installer-linux"])
-    identity("installer-windows", overlay | manifests | {"packaging/exitflow.iss", "packaging/MicrosoftEdgeWebview2Setup.exe"},
+    identity("installer-windows", overlay | manifests | local_imports(root, {"packaging/validate_desktop.py", "packaging/build_desktop.py"}) | {"packaging/exitflow.iss", "packaging/MicrosoftEdgeWebview2Setup.exe"},
               ("backend-windows", "dashboard", "desktop-windows"), version=release_version, os="windows-2022",
               compatibility=compatibility_key,
              inno=INNO_VERSION, contract=BUILD_CONTRACTS["installer-windows"])
-    identity("update", compatibility | manifests, ("dashboard",), version=release_version,
+    identity("update", compatibility | manifests | local_imports(root, {"packaging/validate_update.py"}), ("dashboard",), version=release_version,
              python=PYTHON_VERSION, contract=BUILD_CONTRACTS["update"])
     identity("metadata", {"packaging/install-exitflow-agent.sh"}, tuple(result), version=release_version,
              contract=BUILD_CONTRACTS["metadata"])

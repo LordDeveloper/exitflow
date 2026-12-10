@@ -5,6 +5,13 @@ export interface AgentServer {
   port: number;
 }
 
+export interface AgentStatus {
+  connection: 'connected' | 'offline' | 'unreachable';
+  version?: string | null;
+  can_update?: boolean;
+  detail?: string;
+}
+
 export interface AgentSummary { host: string; count: number }
 export type AgentServerUpdate = { label: string } & ({ host: string; port: number } | { link: string });
 export interface AgentParent { id: string; label: string; address: string; interface: string; endpoint: string; port: number; active: boolean; enabled: boolean; activation_pending?: boolean; kind: 'interface'; protocol: 'wireguard' }
@@ -20,6 +27,8 @@ declare global {
       read: () => Promise<void>;
       register: (label: string, link: string) => Promise<AgentSummary>;
       update: (id: string, changes: AgentServerUpdate) => Promise<AgentSummary>;
+      status: (id: string) => Promise<AgentStatus>;
+      updateAgent: (id: string) => Promise<void>;
       refresh: (id: string) => Promise<AgentSummary>;
       inventory: (id: string) => Promise<AgentInventory>;
       request: (id: string, request: Record<string, unknown>) => Promise<unknown>;

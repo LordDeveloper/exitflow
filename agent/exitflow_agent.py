@@ -1362,7 +1362,9 @@ def serve_http():
         management_firewall(port, True)
         command("systemd-notify", "--ready")
 
-    asyncio.run(http_service.run(config, ROOT / "https.pem", ROOT / "https.key", operation, AgentError, ready))
+    update = start_agent_update if BINARY.is_file() and Path(sys.executable).resolve() == BINARY else None
+    asyncio.run(http_service.run(config, ROOT / "https.pem", ROOT / "https.key", operation, AgentError, ready,
+                                 version=agent_version(), start_update=update))
 
 
 def stop_http():
@@ -1567,6 +1569,12 @@ def agent_version():
         return Path(__file__).with_name("agent-version.txt").read_text(encoding="ascii").strip()
     except FileNotFoundError:
         return "0.0.0"
+
+
+def start_agent_update():
+    # The transient unit must survive the management service restart.
+    command("systemd-run", "--unit=exitflow-agent-update", "--collect", "--no-block",
+            "--property=UMask=0077", str(BINARY), "update", timeout=5)
 
 
 def update_binary():
@@ -1778,7 +1786,7 @@ def tui():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "restart", "up", "down",
-                                                       "reset", "uninstall"),
+                                                       "reset", "uninstall", "update"),
                         help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
     parser.add_argument("--wireguard-only", action="store_true")
@@ -1790,6 +1798,8 @@ def main():
         action = args.command
         if action is None:
             tui()
+        elif action == "update":
+            update_binary()
         elif action == "install":
             wizard(args.wireguard_only)
         elif action == "serve":

@@ -76,5 +76,13 @@ def dispatch(method, payload):
             row = db.execute("SELECT link FROM server_agents WHERE id=?", (server_id,)).fetchone()
         if row is None:
             raise ValueError("Server registration was removed.")
-        return agent_transport.dispatch({"link": row[0], "request": payload.get("request")})
+        request = payload.get("request")
+        if isinstance(request, dict) and request.get("action") == "agent-status":
+            try:
+                return agent_transport.dispatch({"link": row[0], "request": request})
+            except agent_transport.AgentConnectionRefused:
+                return {"connection": "offline"}
+            except agent_transport.AgentTransportError as error:
+                return {"connection": "unreachable", "detail": str(error)}
+        return agent_transport.dispatch({"link": row[0], "request": request})
     raise ValueError("Unsupported agent operation.")

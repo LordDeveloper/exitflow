@@ -13,7 +13,7 @@ from secrets import compare_digest
 from urllib.parse import parse_qs, unquote, urlsplit
 
 LEGACY_ACTIONS = {"list", "create", "start", "stop", "restart", "remove", "export"}
-ACTIONS = LEGACY_ACTIONS | {"get", "update"}
+ACTIONS = LEGACY_ACTIONS | {"get", "update", "agent-status", "agent-update"}
 NODE_ID = re.compile(r"ef[0-9a-f]{8}")
 MAX_REQUEST = 8192
 MAX_RESPONSE = 2 * 1024 * 1024
@@ -22,6 +22,10 @@ OPERATION_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class AgentTransportError(Exception):
+    pass
+
+
+class AgentConnectionRefused(AgentTransportError):
     pass
 
 
@@ -66,6 +70,10 @@ def auth_header(user, password, psk):
 
 def interface_request(request):
     action = request["action"]
+    if action == "agent-status":
+        return "GET", "/api/health", None
+    if action == "agent-update":
+        return "POST", "/api/agent/update", None
     root = "/api/interfaces"
     fields = {key: value for key, value in request.items() if key not in {"action", "id"}}
     if action == "list":
@@ -101,7 +109,8 @@ def dispatch(payload):
         context.load_default_certs()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     authorization = auth_header(user, password, psk)
-    deadline = time.monotonic() + REQUEST_TIMEOUT
+    action = request["action"]
+    deadline = time.monotonic() + (8 if action == "agent-status" else REQUEST_TIMEOUT)
 
     def remaining():
         timeout = deadline - time.monotonic()
@@ -117,7 +126,12 @@ def dispatch(payload):
         connection = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
         watchdog = None
         try:
-            connection.connect()
+            try:
+                connection.connect()
+            except ConnectionRefusedError:
+                if action == "agent-status":
+                    raise AgentConnectionRefused("The agent port refused the connection.") from None
+                raise
             transport_socket = connection.sock
 
             def interrupt():
@@ -161,15 +175,19 @@ def dispatch(payload):
                 watchdog.cancel()
             connection.close()
 
-    action = request["action"]
     status, response = send(*interface_request(request))
     # Older agents respond with this exact validation error to any request outside /v1/exits.
     legacy = (status == 400 and response.get("error") == "Invalid request.") or (
         status == 404 and response.get("error") == "Route not found.")
     if legacy:
-        if action not in LEGACY_ACTIONS:
+        if action == "agent-status":
+            status, response = send("POST", "/v1/exits", {"action": "list"})
+        elif action == "agent-update":
+            raise AgentTransportError("این ایجنت از به‌روزرسانی راه دور پشتیبانی نمی‌کند.")
+        elif action not in LEGACY_ACTIONS:
             raise AgentTransportError("Update the server agent to edit a peer.")
-        status, response = send("POST", "/v1/exits", request)
+        else:
+            status, response = send("POST", "/v1/exits", request)
     operation_id = None
     while status == 202:
         operation = response.get("operation")
@@ -197,6 +215,9 @@ def dispatch(payload):
     result = response.get("result")
     if status not in (200, 201) or not isinstance(result, dict):
         raise AgentTransportError("Invalid agent response.")
+    if action == "agent-status":
+        return {"connection": "connected", "version": result.get("version"),
+                "can_update": result.get("can_update") is True}
     if action == "list" and not legacy:
         if not isinstance(result.get("interfaces"), list) or not isinstance(result.get("addresses"), list):
             raise AgentTransportError("Invalid agent inventory response.")

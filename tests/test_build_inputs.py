@@ -283,9 +283,17 @@ class BuildInputsTests(unittest.TestCase):
         self.assertFalse(self.changed_identities("VERSION", "9.0.0\n"))
 
     def test_workflow_identity_implementation_and_orchestration_are_not_compilation_inputs(self):
-        for name in (".github/workflows/mullvad-ping.yml", "packaging/build_inputs.py", "packaging/component_artifacts.py"):
+        for name in (".github/workflows/mullvad-ping.yml", "packaging/build_inputs.py"):
             with self.subTest(name=name):
                 self.assertFalse(self.changed_identities(name))
+        self.assertEqual(self.changed_identities("packaging/component_artifacts.py"), {"metadata"})
+
+    def test_workflow_build_steps_invalidate_only_affected_outputs(self):
+        workflow = ".github/workflows/mullvad-ping.yml"
+        self.changed_identities(workflow, "jobs:\n  agent:\n    steps: []\n  ping:\n    steps: []\n")
+        self.assertEqual(self.changed_identities(workflow, "jobs:\n  agent:\n    steps: []\n  ping:\n    steps: [changed]\n"), {
+            "ping-linux", "ping-windows", "metadata",
+        })
 
     def test_actual_build_scripts_only_invalidate_their_outputs_and_dependents(self):
         expected = {

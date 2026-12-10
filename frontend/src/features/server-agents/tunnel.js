@@ -289,7 +289,6 @@ export function createTunnelProvisioning(context) {
             await connectProvisionedTunnel({ protocol: 'sstp', targetKind: 'agent-interface', targetId: parentId,
                 node: current, connection, session, keepDisabled: action === 'route', values: path || {} }, result);
         }
-        await refreshSstp(true);
     }
 
     return { loadTunnelAddresses, openTunnelCreate, createTunnel, attachAgentPeer, manageSstpPeer };

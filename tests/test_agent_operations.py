@@ -174,6 +174,27 @@ class OperationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((Path(temp) / "operations.sqlite3").stat().st_mode & 0o777, 0o600)
             await recovered.close()
 
+    async def test_journal_timeout_names_the_blocked_stage(self):
+        runtime = await self.setup_runtime(lambda payload: self.fail("Mutation must not run"))
+        with patch("agent.operations.JOURNAL_TIMEOUT", 0.01), self.assertLogs("exitflow.operations") as logs:
+            async with runtime.journal_lock:
+                with self.assertRaises(OperationRejected) as rejected:
+                    await runtime.submit({"action": "stop", "id": "ef8068e8a0"})
+        self.assertEqual(rejected.exception.code, "JOURNAL_UNAVAILABLE")
+        self.assertIn("waiting for journal lock: timed out after 0.01s", logs.output[0])
+
+    async def test_inventory_remains_available_when_journal_blocks_mutations(self):
+        calls = []
+        runtime = await self.setup_runtime(lambda payload: calls.append(payload["action"]) or {"exits": []})
+        with patch.object(runtime, "_journal", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(OperationRejected) as rejected:
+                await runtime.submit({"action": "stop", "id": "ef8068e8a0"})
+            self.assertEqual(rejected.exception.code, "JOURNAL_UNAVAILABLE")
+            inventory = await runtime.submit({"action": "list"})
+            await runtime.wait(inventory)
+            self.assertEqual(inventory["result"], {"exits": []})
+            self.assertEqual(calls, ["list"])
+
     async def test_read_discovery_is_coalesced_and_invalidated_by_mutation(self):
         calls = []
         runtime = await self.setup_runtime(lambda payload: calls.append(payload["action"]) or {})

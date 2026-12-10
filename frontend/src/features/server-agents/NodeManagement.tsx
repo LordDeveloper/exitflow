@@ -209,9 +209,10 @@ export function NodeManagement() {
         setStatus(await window.exitflowSstp.testPeer(card.id, action));
       } else if (action === 'restart' || action === 'power' || action === 'remove') {
         if (action === 'remove' && !card && !await confirmRemoval(`Peer «${label(peer)}» از سرور حذف شود؟`)) return;
-        await window.exitflowSstp.managePeer(node.server, node.id, peer.id,
-          action === 'power' ? peer.enabled && !card?.disabled ? 'stop' : 'start' : action);
-        await refresh();
+        try {
+          await window.exitflowSstp.managePeer(node.server, node.id, peer.id,
+            action === 'power' ? peer.enabled && !card?.disabled ? 'stop' : 'start' : action);
+        } finally { await refresh(); }
       }
     } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
@@ -305,7 +306,7 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
         if (peer.protocol === 'sstp') {
           const card = sstpCard(sstp.cards, node, peer);
           const actions: [PeerAction, string, boolean][] = [
-            ['edit', 'ویرایش Peer', false], ['power', peer.enabled && !card?.disabled ? 'توقف' : 'شروع', !snapshot.connected || (!card && routerRead !== 'ready')],
+            ['edit', 'ویرایش Peer', false], ['power', peer.enabled && !card?.disabled ? 'غیرفعال‌کردن Peer' : 'فعال‌کردن Peer', !snapshot.connected || (!card && routerRead !== 'ready')],
             ['restart', 'ریستارت', !snapshot.connected || !peer.active || (!card && routerRead !== 'ready')], ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
           ];
           if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
@@ -323,15 +324,15 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
               disabled={busy || sstp.busy} change={value => sstpAction('modem', peer, value)} />}
             <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
               <button type="button" className="relay-icon" key={kind} title={title} aria-label={`${title} ${label(peer)}`}
-                data-icon={kind}
+                data-icon={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind}
                 disabled={busy || sstp.busy || disabled} onClick={() => sstpAction(kind, peer)}>
-                <InterfaceIcon name={kind} /></button>)}</footer>
+                <InterfaceIcon name={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} /></button>)}</footer>
           </article>;
         }
         const card = peerCard(snapshot.cards, node, peer);
         const actions: [PeerAction, string, boolean][] = [
           ['edit', 'ویرایش Peer', false],
-          ['power', peer.enabled && !card?.disabled ? 'توقف' : 'شروع', !snapshot.connected || (!card && routerRead !== 'ready')],
+          ['power', peer.enabled && !card?.disabled ? 'غیرفعال‌کردن Peer' : 'فعال‌کردن Peer', !snapshot.connected || (!card && routerRead !== 'ready')],
           ['restart', 'ریستارت', !snapshot.connected || !peer.active || (!card && routerRead !== 'ready')],
           ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
         ];
@@ -347,10 +348,10 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
           {card && <PeerModem name={label(peer)} modem={card.modem} note={card.modemNote} snapshot={snapshot}
             disabled={busy} change={value => action('modem', peer, value)} />}
           <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
-            <button type="button" key={kind} className="relay-icon" data-icon={kind} title={title}
+            <button type="button" key={kind} className="relay-icon" data-icon={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} title={title}
               aria-label={`${title} ${label(peer)}`} disabled={busy || disabled}
               aria-pressed={kind === 'route' ? card?.selected : kind === 'power' ? peer.enabled && !card?.disabled : undefined}
-              onClick={() => action(kind, peer)}><InterfaceIcon name={kind} /></button>)}</footer>
+              onClick={() => action(kind, peer)}><InterfaceIcon name={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} /></button>)}</footer>
         </article>;
       })}
       {!node.peers.length && <p className="empty">هنوز Peerای برای این نود ساخته نشده است.</p>}

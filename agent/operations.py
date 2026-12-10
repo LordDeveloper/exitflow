@@ -25,6 +25,7 @@ READ_ACTIONS = {"list", "get", "export"}
 DEADLINES = {"list": 20, "get": 15, "export": 15, "create": 60, "update": 60,
              "start": 45, "stop": 45, "restart": 60, "remove": 60}
 LOGGER = logging.getLogger("exitflow.operations")
+JOURNAL_TIMEOUT = 3
 
 
 class OperationRejected(Exception):
@@ -78,11 +79,20 @@ class Operations:
         return []
 
     async def _persist(self, record):
+        # Discovery must stay available when the write journal is degraded.
+        # Read operations are safe to repeat and require no restart recovery.
+        if record.get("action") in READ_ACTIONS and not record.get("request_id"):
+            return
+        stage = "waiting for journal lock"
         try:
-            async with asyncio.timeout(3), self.journal_lock:
+            async with asyncio.timeout(JOURNAL_TIMEOUT), self.journal_lock:
+                stage = "waiting for journal writer"
                 await asyncio.get_running_loop().run_in_executor(self.journal_pool, self._journal, dict(record))
         except (TimeoutError, sqlite3.Error, OSError) as error:
-            LOGGER.warning("Operation journal write failed: %s", error)
+            detail = (f"timed out after {JOURNAL_TIMEOUT:g}s" if isinstance(error, TimeoutError)
+                      else f"{type(error).__name__}: {error}")
+            LOGGER.warning("Operation journal write failed for %s (%s) at %s while %s: %s",
+                           record.get("action"), record["state"], self.path, stage, detail)
             raise OperationRejected(503, "JOURNAL_UNAVAILABLE",
                                     "Agent operation journal is unavailable. Refresh server state and inspect its storage.") from error
 

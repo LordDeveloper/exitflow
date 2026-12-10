@@ -147,7 +147,13 @@ export function createSstpRuntime(context) {
             const session = sstpSession();
             setBusy(true);
             try { return await context.manageSstpPeer(...args); }
-            finally { if (sstpSessionCurrent(session)) setBusy(false); paintSstp(); }
+            finally {
+                if (sstpSessionCurrent(session)) {
+                    await refreshSstp(true);
+                    if (sstpSessionCurrent(session)) setBusy(false);
+                }
+                paintSstp();
+            }
         },
         async testPeer(id, action) {
             if (!live.monitoring || live.busy) throw new Error('ابتدا به CHR وصل شوید یا منتظر پایان عملیات جاری بمانید.');

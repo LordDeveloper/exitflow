@@ -306,6 +306,13 @@ async function agentNodeLifecycle() {
     check(String(request?.action) === 'update' && request?.id === peer.id &&
       request.endpoint === 'tunnel.example' && request.endpoint_port === 51999 && request.allowed_mode === 'node',
       'Peer form saves its custom endpoint, port and allowed traffic');
+    peer.enabled = false;
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    const activate = peers.querySelector<HTMLButtonElement>('[data-icon="start"]');
+    check(activate?.querySelector('svg') && !activate.disabled, 'Stopped peer shows an enabled activation icon');
+    await act(async () => activate!.click());
+    check(String(request?.action) === 'start' && request?.id === peer.id, 'Activation icon starts the same peer');
+    peer.enabled = true;
     await act(async () => peers.querySelector<HTMLButtonElement>('footer.interface-edit-footer button:last-child')!.click());
     load = async id => { if (id === 'server-a') throw new Error('Server unavailable'); return inventory('Node B refreshed'); };
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));

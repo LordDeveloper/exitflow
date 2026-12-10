@@ -306,6 +306,7 @@
         }
         .relay-actions .relay-icon:hover { transform: translateY(-1px); }
         .relay-icon[data-icon="power"] { background: #3a3224; color: #ffe7c2; border-color: #6a5530; }
+        .relay-icon[data-icon="start"],
         .relay-icon[data-icon="add"] { background: #1e3328; color: #d8f3e4; border-color: #35664c; }
         #chrDhcpServers .relay-icon[data-icon="power"][aria-pressed="true"],
         #chrDhcpServers .relay-icon[data-icon="route"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }

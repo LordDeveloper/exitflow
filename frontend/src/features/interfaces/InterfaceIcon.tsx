@@ -2,6 +2,7 @@ const paths: Record<string, string> = {
   peers: 'M8 7a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM2 15v-2a6 6 0 0 1 12 0v2M17 7a3 3 0 0 1 0 6m1 2a5 5 0 0 1 4 5v2M5 20h8m-4-4v8',
   route: 'M4 17V7a3 3 0 0 1 3-3h10M13 1l4 3-4 3M4 17a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
   swap: 'M7 7h13l-3-3m3 3-3 3M17 17H4l3 3m-3-3 3-3',
+  start: 'M8 5v14l11-7z',
   power: 'M12 2v10M6 5a9 9 0 1 0 12 0',
   restart: 'M20 7v5h-5M20 12a8 8 0 1 0-2 6',
   ping: 'M2 12h4l3-8 6 16 3-8h4',

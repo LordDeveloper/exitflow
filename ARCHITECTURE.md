@@ -41,6 +41,8 @@ Captured connections include base URL, authorization and generation. Feature req
 
 ## Backend and Delivery
 
+- `agent/http_service.py` authenticates HTTPS requests and keeps the existing synchronous result contract; optional asynchronous responses expose `/api/operations/{id}` for progress/cancellation. `agent/operations.py` bounds read workers, serializes mutations, applies queue/execution deadlines, persists lifecycle records in private `operations.sqlite3`, and reconciles interrupted work on restart. Authenticated `/health` reports event-loop lag, workers, queue, resource usage and overdue execution without provisioning locks.
+- `agent/execution.py` propagates operation deadlines/cancellation to process groups and lock waits. Lock order is installation or operation serialization, then the short state lock/SQLite transaction. API reads bypass mutation serialization; prompts, package installation, network discovery and subprocesses run outside the shared state lock. Systemd VPN callbacks acquire only short metadata locks, so a parent waiting for systemctl cannot block its child on the same lock.
 - `/dashboard/*` remains the local JSON API; `/proxy/*` remains the RouterOS proxy. Existing `/flags/*` and `/fonts/*` routes remain available.
 - Vite proxies these routes to `EXITFLOW_BACKEND_URL`, defaulting to `http://127.0.0.1:8080`, with the backend-required Origin.
 - Python prefers `web-dist/index.html`; the source HTML is the Vite entry and requires the development server for its module graph.

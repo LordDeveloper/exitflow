@@ -24,12 +24,18 @@ export function createTunnelProvisioning(context) {
         const request = ++live.tunnelInventoryRequest;
         if (!sstpSessionCurrent(draft.session) || live.tunnelDraft !== draft || draft.createRequest) throw new Error('اتصال به روتر تغییر کرده است.');
         draft.connection = null;
-        const connection = live.agentServers.find(server => String(server.id) === serverId);
+        const connection = live.agentServers.find(server => String(server.id) === String(serverId));
         if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
         const inventory = await agentCall({ action: 'list' }, connection);
         if (request !== live.tunnelInventoryRequest || live.tunnelDraft !== draft || !sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
         if (!inventory.create_options?.includes('request_id')) {
             throw new Error('نسخهٔ ExitFlow سرور از فرم جدید پشتیبانی نمی‌کند؛ ابتدا از منوی Update روی سرور، آن را به‌روزرسانی کنید.');
+        }
+        if (draft.targetKind === 'agent-interface') {
+            const parent = (inventory.server_interfaces || inventory.exits || []).find(node => node.id === draft.targetId);
+            if (!parent || parent.activation_pending) {
+                throw new Error('The server node is unavailable or still being provisioned. Refresh before adding a peer.');
+            }
         }
         draft.connection = connection;
         draft.inventory = inventory;
@@ -78,7 +84,7 @@ export function createTunnelProvisioning(context) {
         draft.controller = {
              protocol, targetName: target?.label || target?.name || '', targetId: target?.['.id'] || target?.id || '',
              targetKind: target?.agentParent ? 'agent-interface' : target?.kind || (target ? 'interface' : undefined),
-             servers: context.publicServers ? context.publicServers() : [], selected: target?.serverId || live.selectedAgentId,
+              servers: context.publicServers ? context.publicServers() : [], selected: String(target?.serverId || live.selectedAgentId || ''),
             isCurrent: () => live.tunnelDraft === draft && sstpSessionCurrent(session),
             getState: () => ({ locked: Boolean(draft.createRequest), nodeId: draft.node?.id || '' }),
             addresses: id => loadTunnelAddresses(draft, id),
@@ -173,7 +179,12 @@ export function createTunnelProvisioning(context) {
             }
             if (!draft.node) {
                 progress('در حال ساخت یا بازیابی اینترفیس روی سرور…');
-                draft.node = await agentCall(draft.createRequest, draft.connection);
+                const node = await agentCall(draft.createRequest, draft.connection);
+                if (!/^ef[0-9a-f]{8}$/.test(node?.id || '') || node.activation_pending
+                    || (node.operation && node.operation.state !== 'completed')) {
+                    throw new Error('Server provisioning has not completed. Retry the same request before connecting the router.');
+                }
+                draft.node = node;
             }
             if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
             if (draft.protocol === 'wireguard' && !draft.target) {

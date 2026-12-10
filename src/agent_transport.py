@@ -5,7 +5,10 @@ import hashlib
 import http.client
 import json
 import re
+import socket
 import ssl
+import threading
+import time
 from secrets import compare_digest
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -14,6 +17,8 @@ ACTIONS = LEGACY_ACTIONS | {"get", "update"}
 NODE_ID = re.compile(r"ef[0-9a-f]{8}")
 MAX_REQUEST = 8192
 MAX_RESPONSE = 2 * 1024 * 1024
+REQUEST_TIMEOUT = 75
+OPERATION_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class AgentTransportError(Exception):
@@ -96,14 +101,35 @@ def dispatch(payload):
         context.load_default_certs()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     authorization = auth_header(user, password, psk)
+    deadline = time.monotonic() + REQUEST_TIMEOUT
+
+    def remaining():
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            raise AgentTransportError("Agent request timed out. Refresh the server state before retrying the same request.")
+        return timeout
 
     def send(method, path, body):
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         if data and len(data) > MAX_REQUEST:
             raise ValueError("Agent request is too large.")
-        connection = http.client.HTTPSConnection(host, port, timeout=70, context=context)
+        timeout = min(20 if method == "GET" else 70, remaining())
+        connection = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+        watchdog = None
         try:
             connection.connect()
+            transport_socket = connection.sock
+
+            def interrupt():
+                try:
+                    transport_socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            # Socket timeouts reset on incoming bytes; also bound slow response streams.
+            watchdog = threading.Timer(remaining(), interrupt)
+            watchdog.daemon = True
+            watchdog.start()
             if pin:
                 presented = hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest()
                 if not compare_digest(presented, pin):
@@ -112,8 +138,10 @@ def dispatch(payload):
             if data is not None:
                 headers["Content-Type"] = "application/json"
             connection.request(method, path, body=data, headers=headers)
+            connection.sock.settimeout(min(timeout, remaining()))
             result = connection.getresponse()
             raw = result.read(MAX_RESPONSE + 1)
+            remaining()
             if len(raw) > MAX_RESPONSE:
                 raise ValueError
             response = json.loads(raw)
@@ -121,10 +149,16 @@ def dispatch(payload):
                 raise ValueError
             return result.status, response
         except ssl.SSLError:
+            remaining()
             raise AgentTransportError("Could not verify the agent HTTPS certificate.") from None
+        except TimeoutError:
+            raise AgentTransportError("Agent request timed out. Refresh the server state before retrying the same request.") from None
         except (OSError, ValueError, http.client.HTTPException):
+            remaining()
             raise AgentTransportError("Could not complete the HTTPS agent request. Check the address and port.") from None
         finally:
+            if watchdog is not None:
+                watchdog.cancel()
             connection.close()
 
     action = request["action"]
@@ -136,12 +170,30 @@ def dispatch(payload):
         if action not in LEGACY_ACTIONS:
             raise AgentTransportError("Update the server agent to edit a peer.")
         status, response = send("POST", "/v1/exits", request)
+    operation_id = None
+    while status == 202:
+        operation = response.get("operation")
+        if (not isinstance(operation, dict) or not isinstance(operation.get("id"), str)
+                or not OPERATION_ID.fullmatch(operation["id"])
+                or operation.get("state") not in {"queued", "running"}
+                or operation_id is not None and operation["id"] != operation_id):
+            raise AgentTransportError("Invalid agent operation response.")
+        operation_id = operation["id"]
+        time.sleep(min(0.5, remaining()))
+        status, response = send("GET", f"/api/operations/{operation_id}", None)
     if status == 401:
         raise AgentTransportError("Agent authentication failed. Import its current connection link.")
     if status == 503:
-        raise AgentTransportError("Agent is busy. Refresh the server state before retrying.")
-    if status in (400, 404, 405, 409) and isinstance(response.get("error"), str):
+        message = response.get("error")
+        raise AgentTransportError(message[:500] if isinstance(message, str) and message
+                                  else "Agent is busy or unavailable. Refresh the server state before retrying.")
+    if 400 <= status <= 599 and isinstance(response.get("error"), str):
         raise AgentTransportError(response["error"][:500])
+    operation = response.get("operation")
+    if (operation is not None or operation_id is not None) and (
+            not isinstance(operation, dict) or operation.get("state") != "completed"
+            or operation_id is not None and operation.get("id") != operation_id):
+        raise AgentTransportError("Agent operation did not complete. Refresh the server state before retrying.")
     result = response.get("result")
     if status not in (200, 201) or not isinstance(result, dict):
         raise AgentTransportError("Invalid agent response.")

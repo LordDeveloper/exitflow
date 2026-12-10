@@ -284,9 +284,10 @@ test('server registry registration, refresh and forget use the production bridge
     const registered = await registry.bridge.register('Server', 'exitflow://test');
     assert.equal(registered.host, 'server.example');
     await registry.bridge.refresh(2);
-    await registry.bridge.forget(2);
+    await registry.bridge.forget('2');
     assert.deepEqual(registry.bridge.getServers(), []);
     assert.deepEqual(calls.map(call => call.action), ['register', 'request', 'forget']);
+    assert.equal(calls.at(-1).id, 2, 'Selected IDs retain their numeric backend contract');
 });
 
 test('server links survive registration ID changes and unrelated exits remain', async () => {
@@ -533,6 +534,44 @@ test('server interface creation ignores router listen ports and leaves the route
     assert.deepEqual(routerReads, []);
     assert.deepEqual(writes, []);
     assert.equal(context.live.tunnelDraft, null);
+});
+
+test('unfinished or malformed server creation never exports or changes RouterOS', async () => {
+    for (const result of [{ operation: { id: 'a'.repeat(32), state: 'running' } },
+        { id: 'ef00000001', operation: { state: 'running' } },
+        { id: 'ef00000001', activation_pending: true }, { id: 'invalid' }]) {
+        const { context, draft, values, writes } = provisioningFixture({ target: true });
+        const calls = [];
+        context.agentCall = async request => { calls.push(request); return result; };
+        context.connectProvisionedTunnel = async () => assert.fail('RouterOS must wait for completed creation');
+        await assert.rejects(context.createTunnel(draft, values, () => {}), /has not completed/);
+        assert.equal(draft.node, undefined);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].action, 'create');
+        assert.equal(writes.length, 0);
+        assert.ok(draft.createRequest.request_id, 'The same request remains available for recovery');
+        assert.equal(context.live.tunnelCreating, false);
+    }
+});
+
+test('agent registry deadlines release the caller when the local request never settles', async () => {
+    const registry = createServerRegistry({ requestTimeout: 5, showTab() {},
+        localDashboard: () => new Promise(() => {}) });
+    await assert.rejects(registry.read(), /timed out/);
+    assert.deepEqual(registry.bridge.getServers(), []);
+});
+
+test('late registry reads cannot restore servers removed by a newer read', async () => {
+    const pending = [];
+    const registry = createServerRegistry({ showTab() {},
+        localDashboard: () => new Promise(resolve => pending.push(resolve)) });
+    const older = registry.read();
+    const newer = registry.read();
+    pending[1]({ servers: [] });
+    await newer;
+    pending[0]({ servers: [{ id: 1, label: 'Forgotten server' }] });
+    await older;
+    assert.deepEqual(registry.bridge.getServers(), []);
 });
 
 function deletionFixture({ servers = [{ id: 1, host: 'server.example', port: 8443 }], exits = [], failRemove = false } = {}) {

@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 import time
 
+from agent import execution
+
 
 class LockTimeout(Exception):
     pass
@@ -47,6 +49,7 @@ def lock_owner(handle):
 
 @contextmanager
 def acquire(path, timeout=30, progress=False):
+    execution.check()
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     started = time.monotonic()
@@ -57,6 +60,7 @@ def acquire(path, timeout=30, progress=False):
         if progress:
             print(f"Acquiring lock {path} (timeout {timeout:g}s)...", file=sys.stderr, flush=True)
         while True:
+            execution.check()
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
@@ -64,6 +68,7 @@ def acquire(path, timeout=30, progress=False):
                 now = time.monotonic()
                 if now >= report_at or now >= deadline:
                     owner = lock_owner(handle)
+                    execution.report(f"Waiting for lock {path.name}: {owner}")
                     print(f"Waiting for lock {path}: {owner}; {now - started:.0f}s elapsed "
                           f"of {timeout:g}s.", file=sys.stderr, flush=True)
                     report_at = now + 5
@@ -75,8 +80,9 @@ def acquire(path, timeout=30, progress=False):
                         "and let it finish, or cancel it from its original terminal with Ctrl+C. "
                         "Retry after the holder exits. Do not delete the lock file or kill active services."
                     ) from None
-                time.sleep(min(0.2, deadline - now))
+                time.sleep(execution.remaining(min(0.2, deadline - now)))
         try:
+            execution.check()
             if progress:
                 print(f"Acquired lock {path}.", file=sys.stderr, flush=True)
             yield

@@ -7,6 +7,8 @@ import { SessionHeader } from '../frontend/src/features/session/SessionShell';
 import { getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
 import { TunnelCreateDialog } from '../frontend/src/features/server-agents/TunnelCreateDialog';
 import type { TunnelController } from '../frontend/src/features/server-agents/tunnel-types';
+import { NodeManagement } from '../frontend/src/features/server-agents/NodeManagement';
+import type { AgentInventory, AgentParent } from '../frontend/src/features/server-agents/types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const container = document.getElementById('test-root')!;
@@ -226,11 +228,51 @@ async function tunnelCreation() {
   }
 }
 
+async function agentNodeLifecycle() {
+  const originalServers = window.exitflowServers;
+  const originalInterfaces = window.exitflowInterfaces;
+  const servers = [
+    { id: 'server-a', label: 'Server A', host: 'a.example', port: 8443 },
+    { id: 'server-b', label: 'Server B', host: 'b.example', port: 8443 },
+  ];
+  const parent: AgentParent = { id: 'ef12345678', label: 'Node A', kind: 'interface', protocol: 'wireguard',
+    address: '', interface: 'ef12345678', endpoint: '203.0.113.1', port: 51820, enabled: true, active: true };
+  const inventory = (label: string): AgentInventory => ({ host: 'agent.example', exits: [{ ...parent, label }] });
+  let load: (id: string) => Promise<AgentInventory> = async id => inventory(id === 'server-a' ? 'Node A' : 'Node B');
+  window.exitflowServers = { ...originalServers, getServers: () => servers,
+    read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id) };
+  window.exitflowInterfaces = { ...originalInterfaces,
+    snapshot: () => ({ session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] }) };
+  try {
+    await act(async () => root.render(<NodeManagement />));
+    check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
+    load = async id => { if (id === 'server-a') throw new Error('Server unavailable'); return inventory('Node B refreshed'); };
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    const stale = [...document.querySelectorAll('.node-card')].find(card => card.textContent?.includes('Node A'))!;
+    check(stale.textContent?.includes('آخرین وضعیت'), 'Unavailable nodes visibly retain their last known status');
+    check(stale.querySelector<HTMLButtonElement>('[data-icon="remove"]')?.disabled, 'Unavailable cached nodes cannot be deleted');
+    check(container.textContent?.includes('Node B refreshed'), 'One unavailable server does not discard another server inventory');
+    const pending: ((value: AgentInventory) => void)[] = [];
+    load = () => new Promise(resolve => pending.push(resolve));
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    load = async () => inventory('Latest node');
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    await act(async () => { pending.forEach(resolve => resolve(inventory('Obsolete node'))); });
+    check(container.textContent?.includes('Latest node') && !container.textContent?.includes('Obsolete node'), 'Late refresh responses cannot overwrite current nodes');
+    results.push('Agent nodes preserve partial inventories, mark unavailable state and reject stale responses');
+  } finally {
+    await act(async () => root.render(null));
+    window.exitflowServers = originalServers;
+    window.exitflowInterfaces = originalInterfaces;
+  }
+}
+
 try {
   await interfaces();
   await sstp();
   await desktopUpdate();
   await tunnelCreation();
+  await agentNodeLifecycle();
   Object.assign(window, { regressionResult: { passed: results } });
 } catch (error) {
   Object.assign(window, { regressionResult: { error: error instanceof Error ? error.stack : String(error) } });

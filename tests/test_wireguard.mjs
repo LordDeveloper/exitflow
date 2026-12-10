@@ -337,7 +337,7 @@ test('creating a server node needs no outbound address, RouterOS queries or expo
 });
 
 test('each child peer requires its own selected outbound IP and retains the parent endpoint', async () => {
-  const server = { id: 'server-a' };
+  const server = { id: 1 };
   const parent = { id: 'efparent01', endpoint: '203.0.113.1' };
   const requests = [];
   for (const selected of ['', '0', '1']) {
@@ -345,7 +345,7 @@ test('each child peer requires its own selected outbound IP and retains the pare
     const live = { tunnelDraft: draft, tunnelCreating: false, tunnelInventoryRequest: 0, agentServers: [server] };
     const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
       agentCall: async request => {
-        if (request.action === 'list') return { create_options: ['request_id'], peer_slots: [
+        if (request.action === 'list') return { create_options: ['request_id'], server_interfaces: [parent], peer_slots: [
           { parent_id: parent.id, address: '203.0.113.9', available: true, uplinks: ['eth0'] },
           { parent_id: parent.id, address: '203.0.113.10', available: true, uplinks: ['eth1'] },
           { parent_id: parent.id, address: '203.0.113.11', available: false, uplinks: ['eth0'] },
@@ -400,6 +400,17 @@ test('peer retry resumes only its matching dedicated interface and preserves unr
   await assert.rejects(connect({ interfaces: [{ ...candidate, comment: '' }], peers: [], addresses: [] }), /نام اینترفیس/);
   await assert.rejects(connect({ interfaces: [candidate], peers: [{ interface: name, 'public-key': key }], addresses: [] }), /مطابقت ندارد/);
   assert.equal(applied.length, 1, 'Unrelated RouterOS resources are never repurposed');
+});
+
+test('pending server parents cannot offer outbound peer allocation', async () => {
+  const server = { id: 1 };
+  const parent = { id: 'ef12345678', activation_pending: true };
+  const draft = { protocol: 'wireguard', session: 1, target: parent, targetId: parent.id, targetKind: 'agent-interface' };
+  const live = { tunnelDraft: draft, tunnelInventoryRequest: 0, agentServers: [server] };
+  const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
+    agentCall: async () => ({ create_options: ['request_id'], server_interfaces: [parent], peer_slots: [] }) });
+  await assert.rejects(provisioning.loadTunnelAddresses(draft, server.id), /still being provisioned/);
+  assert.equal(draft.connection, null, 'Creation stays unavailable until its parent is provisioned');
 });
 
 test('interface snapshots expose persisted Agent node and peer identifiers', () => {

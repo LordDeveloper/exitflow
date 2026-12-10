@@ -1,12 +1,27 @@
-export function createServerRegistry({ localDashboard, showTab }) {
+export function createServerRegistry({ localDashboard, showTab, requestTimeout = 80000 }) {
     let servers = [];
     let selected = '';
+    let readRequest = 0;
+    async function dashboard(data) {
+        let timer;
+        try {
+            return await Promise.race([
+                localDashboard('server-agent', data),
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('Agent request timed out. Refresh the server state before retrying.')), requestTimeout);
+                })
+            ]);
+        } finally { clearTimeout(timer); }
+    }
     const publish = () => {
         if (!servers.some(server => String(server.id) === selected)) selected = String(servers[0]?.id || '');
         window.dispatchEvent(new Event('exitflow:servers-update'));
     };
     async function read() {
-        servers = (await localDashboard('server-agent')).servers;
+        const token = ++readRequest;
+        const result = await dashboard();
+        if (token !== readRequest) return;
+        servers = result.servers;
         publish();
     }
     async function inventory(id) {
@@ -16,7 +31,7 @@ export function createServerRegistry({ localDashboard, showTab }) {
     }
     async function call(request, connection = servers.find(server => String(server.id) === selected)) {
         if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
-        return localDashboard('server-agent', { action: 'request', id: connection.id, request });
+        return dashboard({ action: 'request', id: connection.id, request });
     }
     function peerServerExit(peer) {
         const comment = String(peer.comment || '');
@@ -27,7 +42,7 @@ export function createServerRegistry({ localDashboard, showTab }) {
     }
     async function removalPlan({ protocol, name, serverExit = null, peers = [], endpoint, port }) {
         const links = [serverExit, ...peers.map(peerServerExit)].filter(Boolean);
-        const { servers: registered } = await localDashboard('server-agent');
+        const { servers: registered } = await dashboard();
         const plan = [];
         const inventories = new Map();
         const inventory = async server => {
@@ -96,7 +111,7 @@ export function createServerRegistry({ localDashboard, showTab }) {
         getSelected: () => selected,
         select: id => { selected = String(id); }, read,
         async register(label, link) {
-            const registration = await localDashboard('server-agent', { action: 'register', label: label.trim(), link: link.trim() });
+            const registration = await dashboard({ action: 'register', label: label.trim(), link: link.trim() });
             await read();
             selected = String(registration.id);
             publish();
@@ -120,8 +135,9 @@ export function createServerRegistry({ localDashboard, showTab }) {
             window.dispatchEvent(new CustomEvent('exitflow:agent-peer-open', { detail: { connection, parent } }));
         },
         async forget(id) {
-            if (!servers.some(server => String(server.id) === String(id))) return;
-            await localDashboard('server-agent', { action: 'forget', id });
+            const connection = servers.find(server => String(server.id) === String(id));
+            if (!connection) return;
+            await dashboard({ action: 'forget', id: connection.id });
             await read();
         },
         backToLogin() { window.dispatchEvent(new Event('exitflow:session-login')); }

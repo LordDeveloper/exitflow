@@ -7,16 +7,20 @@ import re
 
 from peewee import DatabaseError, SqliteDatabase
 
+from agent import execution
+
 NODE_ID = re.compile(r"ef[0-9a-f]{8}")
 
 
 @contextmanager
 def database(root):
+    execution.check()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = root / "agent.sqlite3"
     os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
-    db = SqliteDatabase(path, timeout=10)
+    db = SqliteDatabase(path, timeout=execution.remaining(10))
     with db.connection_context(), db.atomic("IMMEDIATE"):
+        execution.check()
         if db.user_version == 0:
             db.execute_sql("""CREATE TABLE peers (
                 id TEXT PRIMARY KEY, protocol TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',

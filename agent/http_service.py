@@ -10,16 +10,20 @@ import ssl
 from aiohttp import web
 from aiohttp.abc import AbstractAccessLogger
 
+from agent.operations import Operations, OperationRejected, TERMINAL
 from src.agent_transport import MAX_REQUEST, auth_header
 
 
 INTERFACE_ROUTE = re.compile(rb"/api/interfaces(?:/(ef[0-9a-f]{8})(?:/(config|restart))?)?")
+OPERATION_ROUTE = re.compile(rb"/api/operations/([0-9a-f]{32})")
 
 
 class HTTPAccessLogger(AbstractAccessLogger):
     def log(self, request, response, time):
         path = request.path
-        if path != "/v1/exits" and not INTERFACE_ROUTE.fullmatch(path.encode("utf-8")):
+        if (path not in {"/v1/exits", "/health", "/api/health"}
+                and not INTERFACE_ROUTE.fullmatch(path.encode("utf-8"))
+                and not OPERATION_ROUTE.fullmatch(path.encode("utf-8"))):
             path = "<unknown>"
         method = request.method if request.method in {"GET", "POST", "PATCH", "DELETE", "PUT", "HEAD", "OPTIONS"} else "<unknown>"
         self.logger.info("%s %s %s %s %.3fs", request.remote or "-", method, path, response.status, time)
@@ -61,24 +65,58 @@ class AgentHTTP:
         self.operate = operate
         self.error_type = error_type
         self.connections = 0
-        self.waiting = 0
-        self.write_lock = asyncio.Lock()
+        self.operations = Operations(operate, self.classify, config.get("_STATE_ROOT"))
+
+    def classify(self, error):
+        if isinstance(error, OperationRejected):
+            return error.status, error.code, str(error)
+        if isinstance(error, InterfaceNotFound):
+            return 404, "INTERFACE_NOT_FOUND", str(error)
+        if isinstance(error, InterfaceConflict):
+            return 409, "INTERFACE_CONFLICT", str(error)
+        if isinstance(error, self.error_type):
+            return 400, "OPERATION_FAILED", str(error)
+        logging.getLogger("exitflow.operations").error("Unexpected operation failure", exc_info=error)
+        return 500, "OPERATION_FAILED", "The operation failed on the server. Inspect the Agent journal."
+
+    @staticmethod
+    def operation_response(record, success=200, modern=True):
+        response = {"operation": Operations.public(record)}
+        if record["state"] not in TERMINAL:
+            return 202, response
+        if record["state"] == "completed":
+            result = record["result"]
+            if modern and record["action"] == "list":
+                result = {**{key: value for key, value in result.items() if key != "exits"},
+                          "addresses": result["interfaces"], "interfaces": result["exits"]}
+            return success, {**response, "result": result}
+        return record["status"], {**response, "error": record["error"], "code": record["code"]}
 
     async def serve(self, request):
         self.connections += 1
         status, response = 400, {"error": "Invalid request."}
         try:
             if self.connections > 32:
-                status, response = 503, {}
+                status, response = 503, {"error": "Too many Agent connections.", "code": "CONNECTION_LIMIT"}
             else:
                 status, response = await self.route(request)
-        except (ValueError, TimeoutError, web.HTTPRequestEntityTooLarge, ConnectionError, OSError):
+        except OperationRejected as error:
+            status, response = error.status, {"error": str(error), "code": error.code}
+        except TimeoutError:
+            status, response = 408, {"error": "Request body deadline exceeded.", "code": "REQUEST_TIMEOUT"}
+        except (ValueError, web.HTTPRequestEntityTooLarge, ConnectionError, OSError):
             pass
+        except Exception:
+            logging.getLogger("exitflow.http").exception("Agent request failed")
+            status, response = 503, {"error": "Agent could not persist or execute the operation. Inspect its journal.",
+                                     "code": "AGENT_UNAVAILABLE"}
         finally:
             self.connections -= 1
         headers = {"Cache-Control": "no-store"}
         if status == 405:
             headers["Allow"] = response.pop("_allow")
+        elif status == 202:
+            headers["Location"] = "/api/operations/" + response["operation"]["id"]
         elif status == 201:
             node_id = response.get("result", {}).get("id", "")
             if isinstance(node_id, str) and re.fullmatch(r"ef[0-9a-f]{8}", node_id):
@@ -116,30 +154,29 @@ class AgentHTTP:
             body = json.loads(raw) if has_body else {}
             if not isinstance(body, dict):
                 raise ValueError
+            if path in {b"/health", b"/api/health"}:
+                if method != b"GET":
+                    return 405, {"error": "Method not allowed.", "_allow": "GET"}
+                return 200, {"result": self.operations.health()}
+            tracked = OPERATION_ROUTE.fullmatch(path)
+            if tracked:
+                operation_id = tracked[1].decode("ascii")
+                record = self.operations.records.get(operation_id)
+                if record is None:
+                    raise OperationRejected(404, "OPERATION_NOT_FOUND", "Operation not found.")
+                if method == b"DELETE":
+                    record = await self.operations.cancel(operation_id)
+                elif method != b"GET":
+                    return 405, {"error": "Method not allowed.", "_allow": "GET, DELETE"}
+                return self.operation_response(record)
             legacy = method == b"POST" and path == b"/v1/exits"
             status, operation = (200, body) if legacy else interface_operation(method, path, body)
             if status >= 400:
                 return status, operation
-        if self.waiting >= 4:
-            return 503, {}
-        self.waiting += 1
-        try:
-            async with self.write_lock:
-                result = await asyncio.to_thread(self.operate, operation)
-                if not legacy and operation["action"] == "list":
-                    result = {**result, "addresses": result["interfaces"], "interfaces": result["exits"]}
-                    del result["exits"]
-                return status, {"result": result}
-        except InterfaceNotFound as error:
-            return 404, {"error": str(error)}
-        except InterfaceConflict as error:
-            return 409, {"error": str(error)}
-        except self.error_type as error:
-            return 400, {"error": str(error)}
-        except (ValueError, OSError):
-            return 400, {"error": "The operation failed on the server."}
-        finally:
-            self.waiting -= 1
+        record = await self.operations.submit(operation)
+        if fields.get(b"prefer") != b"respond-async":
+            await self.operations.wait(record)
+        return self.operation_response(record, status, modern=not legacy)
 
 
 async def run(config, certificate, key, operate, error_type, ready):
@@ -152,6 +189,12 @@ async def run(config, certificate, key, operate, error_type, ready):
     output = logging.StreamHandler()
     output.setFormatter(logging.Formatter("HTTP %(message)s"))
     logger.addHandler(output)
+    execution_logger = logging.getLogger("exitflow.execution")
+    execution_logger.setLevel(logging.INFO)
+    execution_logger.propagate = False
+    execution_output = logging.StreamHandler()
+    execution_output.setFormatter(logging.Formatter("EXEC %(message)s"))
+    execution_logger.addHandler(execution_output)
     handler = AgentHTTP(config, operate, error_type)
     runner = web.AppRunner(application(handler), access_log=logger, access_log_class=HTTPAccessLogger,
                            keepalive_timeout=5, lingering_time=0)
@@ -160,12 +203,14 @@ async def run(config, certificate, key, operate, error_type, ready):
         site = web.TCPSite(runner, config["BIND"], int(config["PORT"]), ssl_context=tls, backlog=32)
         await site.start()
         logger.info("Listening on %s:%s (HTTPS)", config["BIND"], config["PORT"])
-        ready()
+        await asyncio.to_thread(ready)
         await asyncio.Event().wait()
     finally:
         await runner.cleanup()
         logger.removeHandler(output)
         output.close()
+        execution_logger.removeHandler(execution_output)
+        execution_output.close()
 
 
 def application(handler):
@@ -175,4 +220,12 @@ def application(handler):
         "auto_decompress": False,
     })
     app.router.add_route("*", "/{path:.*}", handler.serve)
+    async def startup(app):
+        await handler.operations.start()
+
+    async def shutdown(app):
+        await handler.operations.close()
+
+    app.on_startup.append(startup)
+    app.on_shutdown.append(shutdown)
     return app

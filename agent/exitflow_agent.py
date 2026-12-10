@@ -22,7 +22,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from agent import http_service, locking, release_metadata, state, terminal
+from agent import execution, http_service, locking, release_metadata, state, terminal
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import signal
@@ -55,19 +55,29 @@ class ExitConflict(AgentError, http_service.InterfaceConflict):
 
 def command(*args, data=None, check=True, live=False, timeout=90):
     env = {**os.environ, "PATH": PATH, "LC_ALL": "C"}
+    name = Path(args[0]).name
+    if timeout == 90:
+        timeout = 10 if name in {"ip", "ss", "wg", "systemd-notify"} else 60 if name == "systemctl" else 90
     if args[0] == "apt-get":
-        env["DEBIAN_FRONTEND"] = "noninteractive"
+        env.update(DEBIAN_FRONTEND="noninteractive", DEBIAN_PRIORITY="critical",
+                   APT_LISTCHANGES_FRONTEND="none", NEEDRESTART_MODE="l")
+        args = (args[0], "-o", "Acquire::Retries=1", "-o", "Acquire::http::Timeout=30",
+                "-o", "Acquire::https::Timeout=30", "-o", "DPkg::Lock::Timeout=60",
+                "-o", "Dpkg::Use-Pty=0", *args[1:])
     if getattr(sys, "frozen", False):
         env.pop("LD_LIBRARY_PATH", None)
         if "LD_LIBRARY_PATH_ORIG" in env:
             env["LD_LIBRARY_PATH"] = env.pop("LD_LIBRARY_PATH_ORIG")
     try:
-        result = subprocess.run(args, input=data, text=True, capture_output=not live,
-                                env=env, timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        raise AgentError(f"Could not run {Path(args[0]).name}.") from None
+        result = execution.run(args, data=data, live=live, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise AgentError(f"{name} timed out after {timeout:g}s; its process group was stopped.") from None
+    except TimeoutError:
+        raise
+    except OSError as exc:
+        raise AgentError(f"Could not run {name}: {exc.strerror or 'operating system error'}.") from None
     if check and result.returncode:
-        raise AgentError(f"{Path(args[0]).name} failed. Check service logs and existing host configuration.")
+        raise AgentError(f"{name} failed (exit {result.returncode}). Check service logs and existing host configuration.")
     return result
 
 
@@ -77,6 +87,7 @@ def require_root():
 
 
 def write(path, content, mode=0o600):
+    execution.check()
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
         temp = Path(handle.name)
@@ -161,8 +172,10 @@ def endpoint_address(value):
 @contextmanager
 def peer_database():
     try:
-        with state.database(ROOT) as db:
+        with locked(), state.database(ROOT) as db:
             yield db
+    except (TimeoutError, execution.OperationCancelled):
+        raise
     except (state.DatabaseError, KeyError, ValueError, OSError):
         raise AgentError("Could not read or update agent.sqlite3. Check agent storage and legacy peer metadata.") from None
 
@@ -378,6 +391,29 @@ def activate_node(node):
     save_node(node)
 
 
+def resume_node(node):
+    if node["protocol"] == "wireguard":
+        directory = node_dir(node)
+        changed = False
+        if node.get("kind") == "interface":
+            if not (directory / (node["id"] + ".conf")).is_file() or not node.get("public_key"):
+                configure_wireguard_parent(node)
+                changed = True
+        elif node.get("kind") == "peer":
+            if node.get("activation_pending") or not (directory / "client.conf").is_file():
+                configure_wireguard_peer(node)
+                parent = parent_for(node)
+                configure_wireguard_parent(parent)
+                save_node(parent)
+                changed = True
+        elif not all((directory / name).is_file() for name in (node["id"] + ".conf", "client.conf")):
+            configure_wireguard(node)
+            changed = True
+        if changed:
+            save_node(node)
+    activate_node(node)
+
+
 def parent_for(node):
     parent_id = node.get("parent_id")
     if not parent_id:
@@ -415,6 +451,7 @@ def configure_wireguard_parent(node):
     if not private:
         private = command("wg", "genkey").stdout.strip()
         node["private_key"] = private
+        save_node(node)
     public_key = node.get("public_key")
     if not public_key:
         public_key = command("wg", "pubkey", data=private + "\n").stdout.strip()
@@ -456,9 +493,7 @@ def create_server_interface(data):
         if previous.get("kind") != "interface":
             raise ExitConflict("This provisioning request ID belongs to a peer.")
         if previous.get("activation_pending"):
-            configure_wireguard_parent(previous)
-            save_node(previous)
-            activate_node(previous)
+            resume_node(previous)
         return public(previous)
     available = inventory()
     selected_address = data.get("address")
@@ -512,9 +547,7 @@ def create_server_peer(data):
         if previous.get("parent_id") != parent["id"] or previous.get("address") != address:
             raise ExitConflict("This provisioning request ID belongs to another peer.")
         if previous.get("activation_pending"):
-            configure_wireguard_peer(previous)
-            save_node(previous)
-            activate_node(previous)
+            resume_node(previous)
         return public(previous)
     if any(item.get("kind") == "peer" and item.get("parent_id") == parent["id"] and item.get("address") == address
            for item in current):
@@ -613,7 +646,7 @@ def create_node(data):
         if not matches:
             raise ExitConflict("This provisioning request ID belongs to another exit.")
         if previous.get("activation_pending"):
-            activate_node(previous)
+            resume_node(previous)
         return public(previous)
     if {"interface": egress, "address": address} not in inventory():
         raise AgentError("Assign the selected IPv4 to the host interface before registering it.")
@@ -648,13 +681,21 @@ def create_node(data):
     saved = False
     try:
         if proto == "wireguard":
+            save_node(node)
+            saved = True
             configure_wireguard(node)
         else:
             configure_sstp(node, {**data, **fields})
         save_node(node)
         saved = True
         activate_node(node)
+    except (TimeoutError, execution.OperationCancelled):
+        # The persisted pending node reserves allocations for recovery or removal.
+        raise
     except (AgentError, OSError, ValueError):
+        if saved and request_id:
+            # Keep the same identity and credentials for an explicit request retry.
+            raise
         if saved:
             result = service(node, "disable", "--now", check=False)
             if result.returncode:
@@ -667,11 +708,15 @@ def create_node(data):
 
 def configure_wireguard(node):
     directory = node_dir(node)
-    server_key = command("wg", "genkey").stdout.strip()
-    client_key = "" if node.get("client_public_key") else command("wg", "genkey").stdout.strip()
-    server_public = command("wg", "pubkey", data=server_key + "\n").stdout.strip()
+    server_key = node.get("private_key") or command("wg", "genkey").stdout.strip()
+    client_key = "" if node.get("client_public_key") else (
+        node.get("client_private_key") or command("wg", "genkey").stdout.strip())
+    server_public = node.get("public_key") or command("wg", "pubkey", data=server_key + "\n").stdout.strip()
     client_public = node.get("client_public_key") or command("wg", "pubkey", data=client_key + "\n").stdout.strip()
-    shared = command("wg", "genpsk").stdout.strip()
+    shared = node.get("preshared_key") or command("wg", "genpsk").stdout.strip()
+    node.update(private_key=server_key, client_private_key=client_key, public_key=server_public, preshared_key=shared)
+    if node.get("activation_pending"):
+        save_node(node)
     client_listen = f"ListenPort = {node['listen_port']}\n" if node.get("listen_port") else ""
     client_private = f"PrivateKey = {client_key}\n" if client_key else ""
     write(directory / (node["id"] + ".conf"), f"""[Interface]
@@ -911,18 +956,23 @@ def up(node):
         raise AgentError("ACCEL-PPP binary is missing.")
     env = dict(os.environ)
     env.pop("LD_LIBRARY_PATH", None)
-    with subprocess.Popen([str(daemon), "-c", str(directory / "sstp.conf")], env=env) as process:
+    process = subprocess.Popen([str(daemon), "-c", str(directory / "sstp.conf")], env=env, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10
         endpoint = f"{node['address']}:{node['port']}"
-        for _ in range(50):
+        while time.monotonic() < deadline:
+            execution.check()
             if process.poll() is not None:
                 raise AgentError("The SSTP daemon exited during startup.")
-            sockets = command("ss", "-Hlnpt").stdout.splitlines()
+            sockets = command("ss", "-Hlnpt", timeout=max(0.01, min(2, deadline - time.monotonic()))).stdout.splitlines()
             if any(endpoint in line.split() and f"pid={process.pid}," in line for line in sockets):
                 command("systemd-notify", "--ready")
                 return process.wait()
-            time.sleep(.2)
-        process.terminate()
+            time.sleep(max(0, min(.2, deadline - time.monotonic())))
         raise AgentError("The SSTP daemon did not open its configured listener.")
+    except BaseException:
+        execution.terminate(process)
+        raise
 
 
 def down(node):
@@ -990,9 +1040,12 @@ def update_node(node, settings):
         if "enabled" in settings:
             if len(settings) != 1 or type(settings["enabled"]) is not bool:
                 raise AgentError("Change enabled separately using a boolean value.")
-            service(node, "enable" if settings["enabled"] else "disable", "--now")
-            node["activation_pending"] = False
-            save_node(node)
+            if settings["enabled"]:
+                resume_node(node)
+            else:
+                service(node, "disable", "--now")
+                node["activation_pending"] = False
+                save_node(node)
             return public(node)
         updated = {**node}
         if "label" in settings:
@@ -1025,10 +1078,13 @@ def update_node(node, settings):
         if len(settings) != 1 or type(settings["enabled"]) is not bool:
             raise AgentError("Change enabled separately using a boolean value.")
         operation = "enable" if settings["enabled"] else "disable"
-        service(node, operation, "--now")
-        if node.get("activation_pending"):
-            node["activation_pending"] = False
-            save_node(node)
+        if settings["enabled"]:
+            resume_node(node)
+        else:
+            service(node, operation, "--now")
+            if node.get("activation_pending"):
+                node["activation_pending"] = False
+                save_node(node)
         return public(node)
 
     updated = {**node}
@@ -1072,6 +1128,8 @@ def update_node(node, settings):
         save_node(updated)
         if active:
             service(updated, "start")
+    except (TimeoutError, execution.OperationCancelled):
+        raise
     except (OSError, AgentError):
         try:
             for path, content in originals.items():
@@ -1113,7 +1171,7 @@ def operate(payload):
                    if node.get("client_public_key") else {}),
                 **({"ca": ca.read_text()} if ca.is_file() else {})}
     if action == "start":
-        service(node, "enable", "--now")
+        resume_node(node)
     elif action == "stop":
         service(node, "disable", "--now")
     elif action == "restart":
@@ -1288,11 +1346,14 @@ def management_firewall(port, add):
 
 def serve_http():
     config = load_config()
+    config["_STATE_ROOT"] = str(ROOT)
     with peer_database():
         pass
 
     def operation(request):
-        with locked():
+        if request.get("action") in {"list", "get", "export"}:
+            return operate(request)
+        with locked(ROOT / "operation.lock"):
             return operate(request)
 
     def ready():
@@ -1360,7 +1421,7 @@ def cleanup_installation(uninstall=False):
     # Stop management before taking its request lock, so shutdown cannot wait on this process.
     if uninstall and (SYSTEMD_DIR / "exitflow-agent.service") in units:
         command("systemctl", "disable", "--now", "exitflow-agent.service")
-    with locked():
+    with locked(ROOT / "operation.lock"):
         current = nodes()
         if current and (SYSTEMD_DIR / "exitflow-exit@.service") not in units:
             raise AgentError("The ExitFlow exit service template is missing. Restore it before cleanup.")
@@ -1408,14 +1469,27 @@ def wizard(wireguard_only=False):
         install_agent(wireguard_only)
 
 
+def missing_packages(packages):
+    result = command("dpkg-query", "-W", "-f=${binary:Package}\t${db:Status-Status}\n",
+                     *packages, check=False, timeout=30)
+    if result.returncode not in (0, 1):
+        raise AgentError("Could not inspect installed system packages.")
+    installed = {name.partition(":")[0] for line in (result.stdout or "").splitlines()
+                 for name, separator, status in [line.partition("\t")] if separator and status == "installed"}
+    return [package for package in packages if package not in installed]
+
+
 def install_agent(wireguard_only):
     print("ExitFlow server installation", flush=True)
     print("Install WireGuard tools, iproute2 and iptables, enable IPv4 forwarding and register systemd exit units.")
     if not wireguard_only:
         print("Build pinned ACCEL-PPP for SSTP. Existing services keep their own configuration.")
     packages = ["wireguard-tools", "iproute2", "iptables", "ca-certificates", "kmod", "openssl"]
+    build_accel = not wireguard_only and not accel_binary()
     if not wireguard_only:
-        packages += ["git", "cmake", "build-essential", "libssl-dev", "libpcre2-dev", "ppp"]
+        packages += ["ppp"]
+    if build_accel:
+        packages += ["git", "cmake", "build-essential", "libssl-dev", "libpcre2-dev"]
     print("Preparing configuration and waiting for exclusive access...", flush=True)
     migrate_configuration()
     with locked(progress=True):
@@ -1427,19 +1501,24 @@ def install_agent(wireguard_only):
             line.startswith(f"ExecStart={BINARY} ") for line in old_starts
         ):
             raise AgentError(f"{BINARY} already exists and is not owned by the ExitFlow server installer.")
-        print("Updating package lists and installing required packages...", flush=True)
+    missing = missing_packages(packages)
+    if missing:
+        print("Updating package lists and installing missing packages: " + ", ".join(missing), flush=True)
         command("apt-get", "update", live=True, timeout=600)
-        command("apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold", *packages, live=True, timeout=1200)
-        if not wireguard_only:
-            print("Preparing pinned ACCEL-PPP for SSTP...", flush=True)
-            setup_accel()
-        print("Configuring kernel modules and installing the agent binary...", flush=True)
-        command("modprobe", "wireguard")
-        if not wireguard_only:
-            command("modprobe", "ppp_generic")
-            command("modprobe", "ppp_async")
-            if not Path("/dev/ppp").exists():
-                raise AgentError("The host must provide /dev/ppp for ACCEL-PPP.")
+        command("apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold", *missing, live=True, timeout=1200)
+    else:
+        print("Required packages are already installed; skipping APT.", flush=True)
+    if build_accel:
+        print("Preparing pinned ACCEL-PPP for SSTP...", flush=True)
+        setup_accel()
+    print("Configuring kernel modules and installing the agent binary...", flush=True)
+    command("modprobe", "wireguard")
+    if not wireguard_only:
+        command("modprobe", "ppp_generic")
+        command("modprobe", "ppp_async")
+        if not Path("/dev/ppp").exists():
+            raise AgentError("The host must provide /dev/ppp for ACCEL-PPP.")
+    with locked(progress=True):
         if Path(sys.executable).resolve() != BINARY:
             temporary = BINARY.with_name(".exitflow-" + secrets.token_hex(6))
             try:
@@ -1449,7 +1528,6 @@ def install_agent(wireguard_only):
             finally:
                 temporary.unlink(missing_ok=True)
         write(SYSCTL, "net.ipv4.ip_forward = 1\n", 0o644)
-        command("sysctl", "-p", str(SYSCTL))
         write(SYSTEMD_DIR / "exitflow-exit@.service", f"""[Unit]
 Description=ExitFlow VPN exit %i
 Wants=network-online.target
@@ -1467,11 +1545,13 @@ TimeoutStopSec=30
 [Install]
 WantedBy=multi-user.target
 """, 0o644)
-        print("Configuring HTTPS management and systemd units...", flush=True)
-        configure_http()
-        command("systemctl", "daemon-reload")
+    command("sysctl", "-p", str(SYSCTL))
+    print("Configuring HTTPS management and systemd units...", flush=True)
+    configure_http()
+    command("systemctl", "daemon-reload")
+    with locked(progress=True):
         write(ROOT / "installed", "1\n")
-        command("systemctl", "enable", "exitflow-agent.service")
+    command("systemctl", "enable", "exitflow-agent.service")
     # Shutdown may wait for an HTTP worker taking ROOT/lock. Keep only the
     # installation lock across restart so concurrent installers still serialize.
     print("Starting ExitFlow Agent service...", flush=True)
@@ -1605,8 +1685,7 @@ def service_menu(info):
 def tui():
     selected = "1"
     while True:
-        with locked():
-            info = operate({"action": "list"})
+        info = operate({"action": "list"})
         interactive = terminal.interactive() and os.environ.get("TERM", "dumb") != "dumb"
         if interactive:
             info["wireguard"] = shutil.which("wg", path=PATH) is not None
@@ -1673,8 +1752,11 @@ def tui():
                     continue
             else:
                 continue
-            with locked():
+            if fields["action"] in {"get", "export", "list"}:
                 result = operate(fields)
+            else:
+                with locked(ROOT / "operation.lock"):
+                    result = operate(fields)
             if fields["action"] == "export":
                 destination = Path(input("Write client config to file: ").strip())
                 with open(destination, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:

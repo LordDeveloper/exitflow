@@ -193,6 +193,8 @@ jobs:
       - run: python -m pip install -c packaging/requirements-build.lock -r requirements-agent.txt
       - name: Validate backend and installed update contracts
         run: |
+          python -m unittest discover -s tests -p 'test_agent*.py'
+          python -m unittest discover -s tests -p test_server_agent.py
           python -m unittest discover -s tests -p test_sstp_proxy.py
           python -m unittest discover -s tests -p 'test_desktop_update*.py'
           python -m unittest discover -s tests -p test_update_manifest.py
@@ -258,9 +260,7 @@ jobs:
         shell: bash
         run: |
           python -m unittest discover -s tests -p test_server_agent.py
-          python -m unittest discover -s tests -p test_agent_release_metadata.py
-          python -m unittest discover -s tests -p test_agent_modules.py
-          python -m unittest discover -s tests -p test_agent_locking.py
+          python -m unittest discover -s tests -p 'test_agent*.py'
           python -m unittest discover -s tests -p test_terminal.py
           version=$(python -c 'import json; print(json.load(open(".ci/plan.json"))["components"]["${{ matrix.component }}"]["version"])')
           python packaging/build_agent.py "$version"

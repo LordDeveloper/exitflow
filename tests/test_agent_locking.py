@@ -15,6 +15,7 @@ from unittest.mock import patch
 if sys.platform == "linux":
     import fcntl
     from agent import locking
+    from agent import execution
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux flock semantics")
@@ -138,6 +139,30 @@ class LockTests(unittest.TestCase):
         with locking.acquire(self.root / "install.lock"):
             with locking.acquire(self.path, timeout=0):
                 pass
+
+    def test_operation_deadline_bounds_lock_wait_and_preserves_holder(self):
+        process = self.holder()
+        token = execution.current.set(execution.Context(time.monotonic() + 0.05))
+        try:
+            with redirect_stderr(io.StringIO()), self.assertRaises(TimeoutError):
+                with locking.acquire(self.path, timeout=30):
+                    self.fail("Expired operation must not acquire the lock")
+        finally:
+            execution.current.reset(token)
+        self.assertIsNone(process.poll())
+
+    def test_cancelled_waiter_never_releases_holder_lock(self):
+        process = self.holder()
+        context = execution.Context(time.monotonic() + 30)
+        token = execution.current.set(context)
+        try:
+            with patch.object(locking.time, "sleep", side_effect=lambda _: context.cancelled.set()), \
+                    redirect_stderr(io.StringIO()), self.assertRaises(execution.OperationCancelled):
+                with locking.acquire(self.path):
+                    self.fail("Cancelled waiter must not enter its critical section")
+        finally:
+            execution.current.reset(token)
+        self.assertIsNone(process.poll())
 
 
 if __name__ == "__main__":

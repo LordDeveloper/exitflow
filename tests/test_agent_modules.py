@@ -35,7 +35,7 @@ class HTTPModuleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 401)
         self.assertEqual(self.calls, [])
         response = await self.client.get("/api/interfaces", headers=self.headers)
-        self.assertEqual(await response.json(), {"result": {"interfaces": [], "addresses": []}})
+        self.assertEqual((await response.json())["result"], {"interfaces": [], "addresses": []})
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         response = await self.client.post("/api/interfaces", json={"label": "test"}, headers=self.headers)
         self.assertEqual(response.status, 201)
@@ -54,12 +54,12 @@ class HTTPModuleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
 
     async def test_queue_limit_and_legacy_endpoint(self):
-        self.handler.waiting = 4
+        self.handler.operations.records = {str(i): {"state": "queued"} for i in range(8)}
         response = await self.client.get("/api/interfaces", headers=self.headers)
         self.assertEqual(response.status, 503)
-        self.handler.waiting = 0
+        self.handler.operations.records.clear()
         response = await self.client.post("/v1/exits", json={"action": "list"}, headers=self.headers)
-        self.assertEqual(await response.json(), {"result": {"interfaces": [], "exits": []}})
+        self.assertEqual((await response.json())["result"], {"interfaces": [], "exits": []})
 
     async def test_parser_rejects_excessive_headers_before_authentication(self):
         response = await self.client.get("/api/interfaces", headers={f"X-Test-{i}": "x" * 1000

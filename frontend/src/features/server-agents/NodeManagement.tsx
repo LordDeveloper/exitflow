@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { InterfaceIcon } from '../interfaces/InterfaceIcon';
 import type { InterfacesSnapshot } from '../interfaces/types';
 import type { AgentInventory, AgentParent, AgentPeer, AgentServer } from './types';
 
-type NodeRecord = AgentParent & { server: AgentServer; peers: AgentPeer[]; capacity: number };
+type NodeRecord = AgentParent & { server: AgentServer; peers: AgentPeer[]; capacity: number; unavailable?: boolean };
 const emptySnapshot: InterfacesSnapshot = { session: 0, connected: false, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
 
 function isParent(value: AgentInventory['exits'][number]): value is AgentParent {
@@ -24,14 +24,28 @@ export function NodeManagement() {
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<NodeRecord | null>(null);
   const [managing, setManaging] = useState<NodeRecord | null>(null);
+  const refreshRequest = useRef(0);
+  const mounted = useRef(true);
   const [snapshot, setSnapshot] = useState<InterfacesSnapshot>(() => window.exitflowInterfaces?.snapshot() ?? emptySnapshot);
 
   async function refresh() {
+    const token = ++refreshRequest.current;
     setBusy(true);
     try {
       const result: NodeRecord[] = [];
-      for (const server of bridge.getServers()) {
-        const inventory = await bridge.inventory(server.id);
+      const registered = bridge.getServers();
+      const inventories = await Promise.allSettled(registered.map(server => bridge.inventory(server.id)));
+      if (!mounted.current || token !== refreshRequest.current) return;
+      const failures: string[] = [];
+      const unavailable = new Set<string>();
+      for (const [index, response] of inventories.entries()) {
+        const server = registered[index]!;
+        if (response.status === 'rejected') {
+          unavailable.add(server.id);
+          failures.push(server.label + ': ' + (response.reason instanceof Error ? response.reason.message : String(response.reason)));
+          continue;
+        }
+        const inventory = response.value;
         const parents = inventory.server_interfaces?.length
           ? inventory.server_interfaces.filter(isParent)
           : inventory.exits.filter(isParent);
@@ -41,22 +55,29 @@ export function NodeManagement() {
           result.push({ ...node, server, peers: children, capacity: slots });
         }
       }
-      setNodes(result);
-      setManaging(current => current ? result.find(node => node.id === current.id) || null : null);
-      setStatus('');
+      setNodes(current => [...result, ...current.filter(node => unavailable.has(node.server.id))
+        .map(node => ({ ...node, unavailable: true }))]);
+      setManaging(current => current ? result.find(node => node.id === current.id && node.server.id === current.server.id)
+        || (unavailable.has(current.server.id) ? { ...current, unavailable: true } : null) : null);
+      setEditing(current => current ? result.find(node => node.id === current.id && node.server.id === current.server.id)
+        || (unavailable.has(current.server.id) ? { ...current, unavailable: true } : null) : null);
+      setStatus(failures.join(' · '));
       return result;
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
-    } finally { setBusy(false); }
+      if (mounted.current && token === refreshRequest.current) setStatus(error instanceof Error ? error.message : String(error));
+    } finally { if (mounted.current && token === refreshRequest.current) setBusy(false); }
   }
 
   useEffect(() => {
+    mounted.current = true;
     const update = () => { void refresh(); };
     const interfaces = (event: WindowEventMap['exitflow:interfaces']) => setSnapshot(event.detail);
     window.addEventListener('exitflow:servers-update', update);
     window.addEventListener('exitflow:interfaces', interfaces);
-    void bridge.read().then(() => refresh());
+    void bridge.read().catch(error => { if (mounted.current) setStatus(error instanceof Error ? error.message : String(error)); });
     return () => {
+      mounted.current = false;
+      refreshRequest.current++;
       window.removeEventListener('exitflow:servers-update', update);
       window.removeEventListener('exitflow:interfaces', interfaces);
     };
@@ -73,12 +94,14 @@ export function NodeManagement() {
   }
 
   function addPeer(node: NodeRecord) {
+    if (node.unavailable || node.activation_pending) return;
     void window.exitflowInterfaces.openTunnelCreate(snapshot.session, 'wireguard', {
       ...node, agentParent: true, serverId: node.server.id
     }).catch(error => setStatus(error instanceof Error ? error.message : String(error)));
   }
 
   async function remove(node: NodeRecord) {
+    if (node.unavailable) return;
     if (!window.confirm(`Node «${label(node)}» و peerهای وابسته حذف شوند؟`)) return;
     setBusy(true);
     try {
@@ -100,16 +123,16 @@ export function NodeManagement() {
   }
 
   return <section className="card node-management" aria-busy={busy}>
-    <div className="relay-board-head"><div><h2>Node Management</h2><p className="muted">مدیریت nodeهای WireGuard سرور و peerهای خروجی آن‌ها.</p></div><button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={() => { void window.exitflowInterfaces.action('createTunnel', snapshot.session); }}>ایجاد WireGuard node</button></div>
+    <div className="relay-board-head"><div><h2>Node Management</h2><p className="muted">مدیریت nodeهای WireGuard سرور و peerهای خروجی آن‌ها.</p></div><button type="button" className="compact" disabled={busy} onClick={() => { void refresh(); }}>به‌روزرسانی</button><button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={() => { void window.exitflowInterfaces.action('createTunnel', snapshot.session); }}>ایجاد WireGuard node</button></div>
     <div className="wireguard-subtabs" role="tablist" aria-label="Node Management"><button type="button" role="tab" aria-selected={tab === 'wireguard'} onClick={() => setTab('wireguard')}>WireGuard</button><button type="button" role="tab" aria-selected={tab === 'sstp'} onClick={() => setTab('sstp')}>SSTP</button></div>
-    {tab === 'sstp' ? <div className="empty" role="tabpanel"><h3>SSTP</h3><p>مدیریت SSTP در نسخهٔ آینده در دسترس خواهد بود.</p></div> : <div role="tabpanel" className="client-cards">{nodes.map(node => <article className="client-card node-card" key={node.id}>
-      <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active ? '' : ' is-offline'}`}>{node.active ? 'فعال' : 'متوقف'}</span></header>
+    {tab === 'sstp' ? <div className="empty" role="tabpanel"><h3>SSTP</h3><p>مدیریت SSTP در نسخهٔ آینده در دسترس خواهد بود.</p></div> : <div role="tabpanel" className="client-cards">{nodes.map(node => <article className="client-card node-card" key={node.server.id + ':' + node.id}>
+      <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active && !node.unavailable && !node.activation_pending ? '' : ' is-offline'}`}>{node.unavailable ? 'سرور در دسترس نیست؛ آخرین وضعیت' : node.activation_pending ? 'در انتظار تکمیل ساخت' : node.active ? 'فعال' : 'متوقف'}</span></header>
       <div className="relay-meta" dir="ltr">{node.interface} · UDP {node.port}</div>
       <div className="relay-metrics"><div><strong>{node.peers.length}</strong><span>Peer</span></div><div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div><div className="relay-metric-wide"><strong>{node.enabled ? 'Provisioned' : 'Disabled'}</strong><span>وضعیت سرویس</span></div></div>
-      <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(node)}><InterfaceIcon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy} onClick={() => setEditing(node)}><InterfaceIcon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy} onClick={() => { void remove(node); }}><InterfaceIcon name="remove" /></button></footer>
+      <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(node)}><InterfaceIcon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><InterfaceIcon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><InterfaceIcon name="remove" /></button></footer>
     </article>)}{!nodes.length && <p className="empty">WireGuard nodeای وجود ندارد.</p>}</div>}
     {editing && <NodeEditDialog node={editing} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
-    {managing && <PeerEgressDialog node={managing} snapshot={snapshot} busy={busy} close={() => setManaging(null)} addPeer={() => addPeer(managing)} action={peerAction} />}
+    {managing && <PeerEgressDialog node={managing} snapshot={snapshot} busy={busy || Boolean(managing.unavailable)} close={() => setManaging(null)} addPeer={() => addPeer(managing)} action={peerAction} />}
     <p role="status">{status}</p>
   </section>;
 }
@@ -134,7 +157,7 @@ function PeerEgressDialog({ node, snapshot, busy, close, addPeer, action }: {
       })}
       {!node.peers.length && <p className="empty">هنوز peerای برای این node ساخته نشده است.</p>}
     </div></div>
-    <footer className="interface-edit-footer"><div className="interface-edit-actions"><button type="button" className="success" disabled={busy || !snapshot.connected} onClick={addPeer}>افزودن peer و خروجی</button><button type="button" onClick={close}>بستن</button></div></footer>
+    <footer className="interface-edit-footer"><div className="interface-edit-actions"><button type="button" className="success" disabled={busy || !snapshot.connected || node.activation_pending} onClick={addPeer}>افزودن peer و خروجی</button><button type="button" onClick={close}>بستن</button></div></footer>
   </dialog>;
 }
 
@@ -143,10 +166,12 @@ function NodeEditDialog({ node, close, saved }: { node: NodeRecord; close(): voi
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent) {
-    event.preventDefault(); setBusy(true);
+    event.preventDefault();
+    if (busy || node.unavailable) return;
+    setBusy(true);
     try { await window.exitflowServers.request(node.server.id, { action: 'update', id: node.id, label: value.trim() }); saved(); }
     catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   }
-  return <dialog open className="interface-tool-dialog" aria-labelledby="nodeEditTitle"><form onSubmit={submit}><header><h2 id="nodeEditTitle">ویرایش نام node</h2></header><div className="interface-edit-body"><label>نام نمایشی node<input autoFocus required maxLength={60} value={value} onChange={event => setValue(event.target.value)} /></label><p role="status">{status}</p></div><footer className="interface-edit-footer"><div className="interface-edit-actions"><button type="submit" className="success" disabled={busy}>ذخیره</button><button type="button" disabled={busy} onClick={close}>بستن</button></div></footer></form></dialog>;
+  return <dialog open className="interface-tool-dialog" aria-labelledby="nodeEditTitle"><form onSubmit={submit}><header><h2 id="nodeEditTitle">ویرایش نام node</h2></header><div className="interface-edit-body"><label>نام نمایشی node<input autoFocus required maxLength={60} value={value} onChange={event => setValue(event.target.value)} /></label><p role="status">{node.unavailable ? 'Server is unavailable. Refresh before saving.' : status}</p></div><footer className="interface-edit-footer"><div className="interface-edit-actions"><button type="submit" className="success" disabled={busy || node.unavailable}>ذخیره</button><button type="button" disabled={busy} onClick={close}>بستن</button></div></footer></form></dialog>;
 }

@@ -438,29 +438,19 @@
         .agent-enrollment-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px; }
         .agent-enrollment-fields label, .agent-server-edit-fields label { display: grid; gap: 8px; min-width: 0; }
         .agent-enrollment-fields input, .agent-server-edit-fields :is(input, select) { width: 100%; min-width: 0; }
-        .agent-enrollment-actions, .agent-server-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+        .agent-enrollment-actions { display: flex; flex-wrap: wrap; gap: 12px; }
         .agent-enrollment-actions { margin-top: 6px; }
         .agent-enrollment .muted, .agent-enrollment-error { margin: 0; }
         .agent-enrollment-error { color: #fca5a5; }
         .agent-enrollment-error:empty { display: none; }
         .agent-registered { border-top: 1px solid var(--border); padding-top: 18px; display: grid; gap: 16px; }
         .agent-registered h3 { margin: 0; }
-        .agent-server-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
-        .agent-server-card { min-width: 0; }
         .agent-server-card.is-selected { border-color: #43855b; }
-        .agent-server-card .client-card-header strong { overflow-wrap: anywhere; }
-        .agent-server-card .client-card-header { flex-wrap: wrap; }
         .agent-connection { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
         .agent-connection::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
         .agent-connection.is-connected::before { background: #28a761; }
         .agent-connection.is-offline::before { background: #df4e53; }
         .agent-connection.is-unreachable::before { background: #e0aa22; }
-        .agent-server-endpoint { display: grid; gap: 12px; margin: 0; }
-        .agent-server-endpoint div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
-        .agent-server-endpoint dt { color: var(--muted); font-size: 12px; }
-        .agent-server-endpoint dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-        .agent-server-card .agent-server-actions { margin-top: auto; gap: 8px; }
-        .agent-server-card .agent-server-actions button { flex: 1 1 auto; min-height: 44px; }
         .interface-tool-dialog.agent-server-edit { width: min(560px, calc(100% - 24px)); }
         .agent-server-edit-fields { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
         .agent-server-edit-fields :is(input, select) { min-height: 44px; }

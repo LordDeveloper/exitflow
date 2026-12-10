@@ -10,6 +10,7 @@ const paths: Record<string, string> = {
   mtu: 'M3 7h18v10H3ZM7 7v4m4-4v6m4-6v4m4-4v6',
   game: 'M8 8h8l4 3 1 8-4-3H7l-4 3 1-8 4-3ZM6 12h4m-2-2v4m7-2h.01m3 2h.01',
   edit: 'm15 3 6 6-12 12H3v-6L15 3ZM12 6l6 6',
+  install: 'M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5',
   remove: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
 };
 export function InterfaceIcon({ name }: { name: string }) {

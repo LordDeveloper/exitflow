@@ -299,7 +299,7 @@ async function serverCards() {
     forget: async id => { servers = servers.filter(server => server.id !== id); publish(); },
   };
   const card = (name: string) => [...document.querySelectorAll<HTMLElement>('.agent-server-card')].find(item => item.querySelector('strong')?.textContent === name)!;
-  const button = (element: Element, text: string) => [...element.querySelectorAll('button')].find(item => item.textContent === text)!;
+  const button = (element: Element, text: string) => [...element.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === text)!;
   const editForm = () => document.querySelector<HTMLFormElement>('.agent-server-edit form')!;
   try {
     await act(async () => root.render(<ServerAgentsPanel />));

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AgentServer, AgentStatus, AgentSummary } from './types';
+import { InterfaceIcon } from '../interfaces/InterfaceIcon';
 import { ServerEditDialog } from './ServerEditDialog';
 
 const connectionLabels = {
@@ -108,44 +109,49 @@ export function ServerAgentsPanel() {
     </form>
     <div className="agent-registered">
       <h3>سرورهای ثبت‌شده</h3>
-      <div className="client-cards agent-server-cards">{servers.map(server => {
+      <div className="client-cards">{servers.map(server => {
         const info = checks[serverKey(server)];
         const connection = info?.connection ?? 'checking';
         return <article className={`client-card agent-server-card${server.id === selected ? ' is-selected' : ''}`} key={server.id}>
           <header className="client-card-header">
-            <strong>{server.label}</strong>
+            <div><strong dir="auto">{server.label}</strong></div>
             <span className={`agent-connection is-${connection}`} title={info?.detail ?? (connection === 'offline' ? 'پورت ایجنت اتصال را رد کرد.' : undefined)}>
               {connectionLabels[connection]}
             </span>
             {server.id === selected && <span className="badge">انتخاب‌شده</span>}
           </header>
-          <dl className="agent-server-endpoint">
-            <div><dt>آدرس</dt><dd dir="ltr">{server.host}</dd></div>
-            <div><dt>پورت</dt><dd dir="ltr">{server.port}</dd></div>
+          <div className="relay-metrics">
+            <div className="relay-metric-wide"><strong dir="ltr">{server.host}</strong><span>آدرس</span></div>
+            <div><strong dir="ltr">{server.port}</strong><span>پورت</span></div>
             <div>
-              <dt>{info?.version && connection !== 'connected' ? 'آخرین نسخهٔ گزارش‌شده' : 'نسخهٔ نصب‌شدهٔ ایجنت'}</dt>
-              <dd dir={info?.version ? 'ltr' : undefined}>{info?.version || 'نامشخص'}</dd>
+              <strong dir={info?.version ? 'ltr' : undefined}>{info?.version || 'نامشخص'}</strong>
+              <span>{info?.version && connection !== 'connected' ? 'آخرین نسخهٔ گزارش‌شده' : 'نسخهٔ نصب‌شدهٔ ایجنت'}</span>
             </div>
-          </dl>
-          <footer className="agent-server-actions">
-            <button type="button" className="info compact" aria-pressed={server.id === selected} disabled={busy} onClick={() => {
-              setSelected(server.id);
-              bridge.select(server.id);
-              void run(async () => summary(await bridge.refresh(server.id)));
-            }}>انتخاب سرور</button>
-            <button type="button" className="compact" disabled={busy} onClick={() => setEditing(server)}>ویرایش</button>
-            <button type="button" className="compact" disabled={busy} onClick={() => {
-              setCheckCycle(cycle => cycle + 1);
-              void run(async () => summary(await bridge.refresh(server.id)));
-            }}>بررسی دوباره</button>
-            <button type="button" className="compact" disabled={busy || !info?.can_update}
-              title={connection === 'connected' && !info?.can_update ? 'برای فعال‌کردن این گزینه، ایجنت را یک‌بار از روی سرور به‌روزرسانی کنید.' : undefined}
+          </div>
+          <footer className="relay-actions">
+            <button type="button" className="relay-icon" data-icon="route" aria-label="انتخاب سرور" title="انتخاب سرور"
+              aria-pressed={server.id === selected} disabled={busy} onClick={() => {
+                setSelected(server.id);
+                bridge.select(server.id);
+                void run(async () => summary(await bridge.refresh(server.id)));
+              }}><InterfaceIcon name="route" /></button>
+            <button type="button" className="relay-icon" data-icon="edit" aria-label="ویرایش" title="ویرایش"
+              disabled={busy} onClick={() => setEditing(server)}><InterfaceIcon name="edit" /></button>
+            <button type="button" className="relay-icon" data-icon="restart" aria-label="بررسی دوباره" title="بررسی دوباره"
+              disabled={busy} onClick={() => {
+                setCheckCycle(cycle => cycle + 1);
+                void run(async () => summary(await bridge.refresh(server.id)));
+              }}><InterfaceIcon name="restart" /></button>
+            <button type="button" className="relay-icon" data-icon="install" aria-label="به‌روزرسانی ایجنت"
+              disabled={busy || !info?.can_update}
+              title={connection === 'connected' && !info?.can_update ? 'برای فعال‌کردن این گزینه، ایجنت را یک‌بار از روی سرور به‌روزرسانی کنید.' : 'به‌روزرسانی ایجنت'}
               onClick={() => void run(async () => {
                 await bridge.updateAgent(server.id);
                 setCheckCycle(cycle => cycle + 1);
                 return 'درخواست به‌روزرسانی ایجنت برای «' + server.label + '» ثبت شد. نسخه پس از برقراری ارتباط دوباره بررسی می‌شود.';
-              })}>به‌روزرسانی ایجنت</button>
-            <button type="button" className="compact" disabled={busy} onClick={() => void run(async () => { await bridge.forget(server.id); return 'سرور از فهرست این داشبورد برداشته شد.'; })}>برداشتن از فهرست</button>
+              })}><InterfaceIcon name="install" /></button>
+            <button type="button" className="relay-icon" data-icon="remove" aria-label="برداشتن از فهرست" title="برداشتن از فهرست"
+              disabled={busy} onClick={() => void run(async () => { await bridge.forget(server.id); return 'سرور از فهرست این داشبورد برداشته شد.'; })}><InterfaceIcon name="remove" /></button>
           </footer>
         </article>;
       })}</div>

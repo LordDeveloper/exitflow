@@ -80,7 +80,7 @@ export async function clientPing(session: DiagnosticSession, signal: AbortSignal
     } catch { assertCurrent(session, signal); }
   } else {
     const route = session.clientRoute(ip);
-    if (route.sstp) throw new Error('برای سنجش مسیر SSTP از پینگ مقصد در Node Management > SSTP استفاده کنید.');
+    if (route.sstp) throw new Error('برای سنجش مسیر SSTP از پینگ مقصد در مدیریت نودها > SSTP استفاده کنید.');
     payload['src-address'] = ip;
     if (route.peer) payload.interface = route.peer;
     description = `پینگ از طرف ${ip} به ${destination} (${route.peer || 'اینترنت عادی'})`;

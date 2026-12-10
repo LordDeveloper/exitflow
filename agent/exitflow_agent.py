@@ -110,7 +110,22 @@ def inventory():
     return [{"interface": row["ifname"], "address": item["local"]}
             for row in rows if row["ifname"] != "lo" and not re.fullmatch(r"ef[0-9a-f]{8}[0-9]*", row["ifname"])
             for item in row.get("addr_info", []) if item.get("scope") == "global"
-            and re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", row["ifname"])]
+            and re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", row["ifname"])
+            and eligible_public_ipv4(item.get("local"))]
+
+
+def eligible_public_ipv4(value):
+    try:
+        address = ipaddress.IPv4Address(str(value))
+    except ValueError:
+        return False
+    # Keep documentation ranges usable in test and lab deployments while
+    # excluding addresses that can never be public egress sources.
+    private = ipaddress.IPv4Network("10.0.0.0/8")
+    private2 = ipaddress.IPv4Network("172.16.0.0/12")
+    private3 = ipaddress.IPv4Network("192.168.0.0/16")
+    return not (address.is_loopback or address.is_multicast or address.is_unspecified
+                or address.is_link_local or address in private or address in private2 or address in private3)
 
 
 def ipv4(value):
@@ -121,6 +136,25 @@ def ipv4(value):
     if address.is_loopback or address.is_multicast or address.is_unspecified or address.is_link_local:
         raise AgentError("Use a routable, non-loopback IPv4 address.")
     return str(address)
+
+
+def public_ipv4(value):
+    address = ipv4(value)
+    if not eligible_public_ipv4(address):
+        raise AgentError("Use an eligible public IPv4 address.")
+    return address
+
+
+def endpoint_address(value):
+    value = str(value or "").strip()
+    if not value or len(value) > 253 or any(char.isspace() for char in value):
+        raise AgentError("Enter a valid WireGuard endpoint address.")
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", value):
+            raise AgentError("Enter a valid WireGuard endpoint address.") from None
+        return value
 
 
 @contextmanager
@@ -135,6 +169,10 @@ def peer_database():
 def nodes():
     with peer_database() as db:
         return [json.loads(row[0]) for row in db.execute_sql("SELECT config FROM peers ORDER BY id")]
+
+
+def child_nodes(parent_id):
+    return [node for node in nodes() if node.get("parent_id") == parent_id]
 
 
 def read_node(node_id):
@@ -191,6 +229,23 @@ def select_pool(current, client_address=None):
         if not any(pool.overlaps(item) for item in used):
             return pool
     raise AgentError("No unused pool in 10.245.0.0/16.")
+
+
+def select_interface_pool(current):
+    routes = json.loads(command("ip", "-j", "-4", "route", "show", "table", "all").stdout)
+    used = [ipaddress.ip_network(row["pool"]) for row in current if row.get("pool")]
+    for route in routes:
+        destination = route.get("dst", "default")
+        try:
+            prefix = ipaddress.IPv4Network(destination, strict=False)
+        except ValueError:
+            continue
+        if prefix.prefixlen:
+            used.append(prefix)
+    for pool in ipaddress.IPv4Network("10.245.0.0/16").subnets(new_prefix=24):
+        if not any(pool.overlaps(item) for item in used):
+            return pool
+    raise AgentError("No unused WireGuard tunnel subnet in 10.245.0.0/16.")
 
 
 def exit_label(value):
@@ -299,10 +354,17 @@ def select_port(current, proto, address, endpoint, value):
 
 
 def check_exit_conflict(current, proto, address, endpoint, port, exclude=None):
-    if any(item["id"] != exclude and item["protocol"] == proto and (item["address"] == address or (
-        item["port"] == port and (proto == "wireguard" or item["endpoint"] == endpoint)
-    )) for item in current):
+    if any(item["id"] != exclude and item["protocol"] == proto and (
+        (item["address"] == address or item["port"] == port) if proto == "wireguard" else
+        item["port"] == port and (item["address"] == address or item["endpoint"] == endpoint)
+    ) for item in current):
         raise ExitConflict("An exit already uses that IP or port for this protocol.")
+
+
+def check_server_interface_conflict(current, address, port):
+    if any(item.get("id") is not None and item.get("protocol") == "wireguard"
+           and item.get("address") == address and item.get("port") == port for item in current):
+        raise ExitConflict("A WireGuard server interface already uses that address and port.")
 
 
 def provisioning_fingerprint(values):
@@ -315,6 +377,206 @@ def activate_node(node):
     save_node(node)
 
 
+def parent_for(node):
+    parent_id = node.get("parent_id")
+    if not parent_id:
+        raise AgentError("This operation requires a server WireGuard interface.")
+    parent = read_node(parent_id)
+    if parent.get("kind") != "interface" or parent.get("protocol") != "wireguard":
+        raise AgentError("The server WireGuard interface no longer exists.")
+    return parent
+
+
+def parent_peer_address(parent, requested, current):
+    pool = ipaddress.IPv4Network(parent["pool"])
+    if requested:
+        try:
+            interface = ipaddress.IPv4Interface(str(requested))
+        except ValueError:
+            raise AgentError("Enter a valid tunnel IPv4 address.") from None
+        if interface.ip not in pool or interface.ip in (pool.network_address, pool.broadcast_address):
+            raise ExitConflict("The tunnel address must belong to the server interface subnet.")
+        address = str(interface.ip)
+    else:
+        used = {item.get("remote") for item in current}
+        address = next((str(host) for host in pool.hosts()
+                        if str(host) != parent["local"] and str(host) not in used), None)
+        if not address:
+            raise AgentError("No unused tunnel address remains on this server interface.")
+    if any(item.get("remote") == address for item in current):
+        raise ExitConflict("The tunnel address is already assigned to this server interface.")
+    return address
+
+
+def configure_wireguard_parent(node):
+    directory = node_dir(node)
+    private = node.get("private_key")
+    if not private:
+        private = command("wg", "genkey").stdout.strip()
+        node["private_key"] = private
+    public_key = node.get("public_key")
+    if not public_key:
+        public_key = command("wg", "pubkey", data=private + "\n").stdout.strip()
+        node["public_key"] = public_key
+    lines = ["[Interface]", f"Address = {node['local']}/{ipaddress.IPv4Network(node['pool']).prefixlen}",
+             f"ListenPort = {node['port']}", f"MTU = {node.get('mtu', 1420)}", f"PrivateKey = {private}", "Table = off", ""]
+    for peer in child_nodes(node["id"]):
+        lines.extend(["[Peer]", f"PublicKey = {peer['client_public_key']}",
+                      f"PresharedKey = {peer['preshared_key']}", f"AllowedIPs = {peer['remote']}/32", ""])
+    write(directory / (node["id"] + ".conf"), "\n".join(lines))
+
+
+def sync_wireguard_peer(parent, peer, remove=False):
+    if not public(parent)["active"]:
+        return
+    args = ["wg", "set", parent["id"], "peer", peer["client_public_key"]]
+    if remove:
+        args.append("remove")
+    else:
+        args += ["preshared-key", "/dev/stdin", "allowed-ips", peer["remote"] + "/32"]
+    command(*args, data=(peer.get("preshared_key", "") + "\n") if not remove else None)
+
+
+def create_server_interface(data):
+    if not (ROOT / "installed").exists():
+        raise AgentError("Run the installation wizard on the server first.")
+    label = exit_label(data.get("label"))
+    if data.get("protocol") != "wireguard":
+        raise AgentError("Only WireGuard server interfaces support peer egresses.")
+    fields = provisioning_fields(data, "wireguard")
+    if fields.get("client_public_key"):
+        raise AgentError("A server WireGuard interface cannot contain a client peer key.")
+    request_id = data.get("request_id")
+    if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+        raise AgentError("Invalid provisioning request ID.")
+    current = nodes()
+    previous = next((item for item in current if request_id and item.get("request_id") == request_id), None)
+    if previous:
+        if previous.get("kind") != "interface":
+            raise ExitConflict("This provisioning request ID belongs to a peer.")
+        if previous.get("activation_pending"):
+            configure_wireguard_parent(previous)
+            save_node(previous)
+            activate_node(previous)
+        return public(previous)
+    available = inventory()
+    selected_address = data.get("address")
+    if selected_address:
+        selected_address = public_ipv4(selected_address)
+    selected = next((row for row in available if (not selected_address or row["address"] == selected_address)
+                     and (not data.get("interface") or row["interface"] == data.get("interface"))), None)
+    if not selected:
+        raise AgentError("Select an eligible public IPv4 address and host interface for the server interface.")
+    endpoint = endpoint_address(data.get("endpoint") or selected["address"])
+    port = select_port(current, "wireguard", selected["address"], endpoint, data.get("port"))
+    check_server_interface_conflict(current, selected["address"], port)
+    pool = select_interface_pool(current)
+    node_id = "ef" + secrets.token_hex(4)
+    while any(node["id"] == node_id for node in current):
+        node_id = "ef" + secrets.token_hex(4)
+    hosts = list(pool.hosts())
+    node = {"id": node_id, "kind": "interface", "label": label, "protocol": "wireguard",
+            "address": selected["address"], "interface": selected["interface"], "endpoint": endpoint,
+            "port": port, "pool": str(pool), "local": str(hosts[0]), "mtu": fields["mtu"],
+            "activation_pending": True}
+    if request_id:
+        node["request_id"] = request_id
+    directory = node_dir(node)
+    directory.mkdir(mode=0o700, parents=True)
+    save_node(node)
+    try:
+        configure_wireguard_parent(node)
+        save_node(node)
+        activate_node(node)
+    except (AgentError, OSError, ValueError):
+        # Keep the identity and generated configuration for a same-request retry.
+        save_node(node)
+        raise
+    return public(node)
+
+
+def create_server_peer(data):
+    parent = parent_for({"parent_id": data.get("parent_id")})
+    label = exit_label(data.get("label"))
+    address = public_ipv4(data.get("address"))
+    host = next((row for row in inventory() if row["address"] == address), None)
+    if not host:
+        raise AgentError("Assign the selected public IPv4 to the host before creating a peer.")
+    request_id = data.get("request_id")
+    if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+        raise AgentError("Invalid provisioning request ID.")
+    current = nodes()
+    previous = next((item for item in current if request_id and item.get("request_id") == request_id), None)
+    if previous:
+        if previous.get("parent_id") != parent["id"] or previous.get("address") != address:
+            raise ExitConflict("This provisioning request ID belongs to another peer.")
+        if previous.get("activation_pending"):
+            configure_wireguard_peer(previous)
+            save_node(previous)
+            activate_node(previous)
+        return public(previous)
+    if any(item.get("kind") == "peer" and item.get("parent_id") == parent["id"] and item.get("address") == address
+           for item in current):
+        raise ExitConflict("That public IPv4 is already assigned to this server interface.")
+    if data.get("interface") and data["interface"] != host["interface"]:
+        raise AgentError("The selected IPv4 is not assigned to the selected host interface.")
+    route = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", address).stdout)
+    if not route or route[0].get("dev") != host["interface"]:
+        raise AgentError("Configure provider source routing for this address and interface first.")
+    fields = provisioning_fields(data, "wireguard")
+    remote = parent_peer_address(parent, data.get("client_address"),
+                                 [item for item in current if item.get("parent_id") == parent["id"]])
+    node_id = "ef" + secrets.token_hex(4)
+    while any(node["id"] == node_id for node in current):
+        node_id = "ef" + secrets.token_hex(4)
+    table = 10000
+    while any(item.get("table") == table for item in current):
+        table += 1
+    client_private = command("wg", "genkey").stdout.strip()
+    client_public = data.get("client_public_key") or command("wg", "pubkey", data=client_private + "\n").stdout.strip()
+    preshared = command("wg", "genpsk").stdout.strip()
+    endpoint = endpoint_address(data.get("endpoint") or parent["endpoint"])
+    endpoint_port = exit_port(data.get("endpoint_port") or data.get("port") or parent["port"])
+    node = {"id": node_id, "kind": "peer", "parent_id": parent["id"], "label": label, "protocol": "wireguard",
+            "address": address, "interface": host["interface"], "endpoint": endpoint, "endpoint_port": endpoint_port,
+            "port": parent["port"], "pool": parent["pool"], "local": parent["local"], "remote": remote,
+            "gateway": route[0].get("gateway", ""), "table": table, "client_public_key": client_public,
+            "client_private_key": client_private, "preshared_key": preshared, "mtu": fields["mtu"],
+            "activation_pending": True}
+    if request_id:
+        node["request_id"] = request_id
+    directory = node_dir(node)
+    directory.mkdir(mode=0o700, parents=True)
+    save_node(node)
+    try:
+        configure_wireguard_peer(node)
+        configure_wireguard_parent(parent)
+        save_node(parent)
+        save_node(node)
+        activate_node(node)
+    except (AgentError, OSError, ValueError):
+        save_node(node)
+        raise
+    return public(node)
+
+
+def configure_wireguard_peer(node):
+    directory = node_dir(node)
+    write(directory / "client.conf", f"""[Interface]
+PrivateKey = {node['client_private_key']}
+Address = {node['remote']}/32
+DNS = {node.get('dns', '1.1.1.1')}
+MTU = {node.get('mtu', 1420)}
+
+[Peer]
+PublicKey = {parent_for(node).get('public_key', '')}
+PresharedKey = {node['preshared_key']}
+Endpoint = {node['endpoint']}:{node['endpoint_port']}
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = {node.get('keepalive', 25)}
+""")
+    parent = parent_for(node)
+    sync_wireguard_peer(parent, node)
 def create_node(data):
     if not (ROOT / "installed").exists():
         raise AgentError("Run the installation wizard on the server first.")
@@ -569,15 +831,31 @@ def policy(node, add):
 
 def firewall(node, add):
     node_id = node["id"]
+    if node.get("kind") == "interface":
+        tag = ["-m", "comment", "--comment", "ExitFlow Agent " + node_id]
+        rules = [("filter", "INPUT", ["-d", node["address"], "-p", "udp", "--dport", str(node["port"])] + tag + ["-j", "ACCEPT"])]
+        failed = False
+        for table, chain, fields in rules:
+            args = ["iptables", "-w", "5", "-t", table]
+            exists = command(*args, "-C", chain, *fields, check=False).returncode == 0
+            if add and not exists:
+                command(*args, "-I", chain, "1", *fields)
+            if not add and exists:
+                failed |= command(*args, "-D", chain, *fields, check=False).returncode != 0
+        if failed:
+            raise AgentError("Could not remove all ExitFlow firewall rules.")
+        return
     # A trailing plus in an iptables interface matches the managed SSTP PPP prefix.
-    tunnel = node_id if node["protocol"] == "wireguard" else node_id + "+"
+    tunnel = (node.get("parent_id") if node.get("kind") == "peer" else
+              node_id if node["protocol"] == "wireguard" else node_id + "+")
     proto = "udp" if node["protocol"] == "wireguard" else "tcp"
     wan, remote, address = node["interface"], node["remote"] + "/32", node["address"]
     tag = ["-m", "comment", "--comment", "ExitFlow Agent " + node_id]
-    rules = [
+    rules = ([] if node.get("kind") == "peer" else [
         ("filter", "INPUT", ["-d", address, "-p", proto, "--dport", str(node["port"])] + tag + ["-j", "ACCEPT"]),
         ("filter", "INPUT", ["-i", tunnel] + tag + ["-j", "DROP"]),
         ("filter", "FORWARD", ["-i", tunnel] + tag + ["-j", "DROP"]),
+    ]) + [
         ("filter", "FORWARD", ["-i", tunnel, "-o", wan, "-s", remote] + tag + ["-j", "ACCEPT"]),
         ("filter", "FORWARD", ["-i", wan, "-o", tunnel, "-d", remote, "-m", "conntrack",
                                "--ctstate", "ESTABLISHED,RELATED"] + tag + ["-j", "ACCEPT"]),
@@ -597,6 +875,18 @@ def firewall(node, add):
 
 def up(node):
     directory = node_dir(node)
+    if node.get("kind") == "interface":
+        firewall(node, True)
+        command("wg-quick", "up", str(directory / (node["id"] + ".conf")))
+        try:
+            command("ip", "link", "set", "dev", node["id"], "alias", "ExitFlow Agent " + node["id"])
+        except AgentError:
+            command("wg-quick", "down", str(directory / (node["id"] + ".conf")), check=False)
+            firewall(node, False)
+            raise
+        command("systemd-notify", "--ready")
+        while True:
+            signal.pause()
     policy(node, True)
     try:
         write(directory / "policy-owned", "1\n")
@@ -605,12 +895,13 @@ def up(node):
         raise
     firewall(node, True)
     if node["protocol"] == "wireguard":
-        command("wg-quick", "up", str(directory / (node["id"] + ".conf")))
-        try:
-            command("ip", "link", "set", "dev", node["id"], "alias", "ExitFlow Agent " + node["id"])
-        except AgentError:
-            command("wg-quick", "down", str(directory / (node["id"] + ".conf")), check=False)
-            raise
+        if node.get("kind") != "peer":
+            command("wg-quick", "up", str(directory / (node["id"] + ".conf")))
+            try:
+                command("ip", "link", "set", "dev", node["id"], "alias", "ExitFlow Agent " + node["id"])
+            except AgentError:
+                command("wg-quick", "down", str(directory / (node["id"] + ".conf")), check=False)
+                raise
         command("systemd-notify", "--ready")
         while True:
             signal.pause()
@@ -636,7 +927,7 @@ def up(node):
 def down(node):
     directory = node_dir(node)
     try:
-        if node["protocol"] == "wireguard":
+        if node["protocol"] == "wireguard" and node.get("kind") != "peer":
             result = command("ip", "-j", "link", "show", "dev", node["id"], check=False)
             links = json.loads(result.stdout) if result.returncode == 0 else []
             if any(row.get("ifalias") == "ExitFlow Agent " + node["id"] for row in links):
@@ -652,10 +943,16 @@ def down(node):
 
 
 def public(node):
-    out = {**node, "active": service(node, "is-active", check=False).returncode == 0,
-           "enabled": service(node, "is-enabled", check=False).returncode == 0}
+    out = {key: value for key, value in node.items()
+           if key not in {"private_key", "client_private_key", "preshared_key"}}
+    if not str(out.get("label", "")).strip():
+        out["label"] = "WireGuard node " + str(node.get("id", ""))[-4:]
+    out.update({"active": service(node, "is-active", check=False).returncode == 0,
+                "enabled": service(node, "is-enabled", check=False).returncode == 0})
     if node.get("client_public_key"):
         out["client_private_key_required"] = True
+    if node.get("preshared_key"):
+        out["preshared_key_configured"] = True
     return out
 
 
@@ -663,7 +960,8 @@ def list_interfaces():
     addresses = inventory()
     exits = [public(node) for node in nodes()]
     sstp = bool(accel_binary())
-    occupied = {(node["protocol"], node["address"]): node["id"] for node in exits}
+    occupied = {(node["protocol"], node["address"]): node["id"] for node in exits
+                if node.get("kind", "legacy") == "legacy"}
     # Several Linux interfaces can report the same address; a peer occupies one IP slot per protocol.
     by_address = {}
     for address in addresses:
@@ -671,12 +969,55 @@ def list_interfaces():
     slots = [{"protocol": proto, "address": address, "uplinks": uplinks,
               "peer_id": occupied.get((proto, address)), "available": proto == "wireguard" or sstp}
              for proto in ("wireguard", "sstp") for address, uplinks in by_address.items()]
-    return {"interfaces": addresses, "exits": exits, "slots": slots,
+    return {"interfaces": addresses, "exits": exits,
+            "server_interfaces": [node for node in exits if node.get("kind") == "interface"],
+            "peer_slots": [{"parent_id": node["id"], "address": address, "uplinks": uplinks,
+                            "available": not any(peer.get("parent_id") == node["id"] and peer.get("address") == address
+                                                  for peer in exits if peer.get("kind") == "peer")}
+                           for node in exits if node.get("kind") == "interface"
+                           for address in by_address for uplinks in [by_address[address]]],
+            "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
+            "create_options": ["server_interface", "parent_id", "endpoint_port", "keepalive", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
 
 
 def update_node(node, settings):
+    if node.get("kind") in {"interface", "peer"}:
+        allowed = {"label", "endpoint", "endpoint_port", "keepalive", "enabled"}
+        if not settings or set(settings) - allowed:
+            raise AgentError("Only label, endpoint, endpoint port, keepalive, and enabled can be updated.")
+        if "enabled" in settings:
+            if len(settings) != 1 or type(settings["enabled"]) is not bool:
+                raise AgentError("Change enabled separately using a boolean value.")
+            service(node, "enable" if settings["enabled"] else "disable", "--now")
+            node["activation_pending"] = False
+            save_node(node)
+            return public(node)
+        updated = {**node}
+        if "label" in settings:
+            updated["label"] = exit_label(settings["label"])
+        if node.get("kind") == "peer":
+            if "endpoint" in settings:
+                updated["endpoint"] = endpoint_address(settings["endpoint"])
+            if "endpoint_port" in settings:
+                updated["endpoint_port"] = exit_port(settings["endpoint_port"])
+            if "keepalive" in settings:
+                value = settings["keepalive"]
+                if not re.fullmatch(r"[0-9]{1,5}", str(value)) or not 0 <= int(value) <= 65535:
+                    raise AgentError("Invalid persistent keepalive.")
+                updated["keepalive"] = int(value)
+        if node.get("kind") == "interface" and "endpoint" in settings:
+            updated["endpoint"] = endpoint_address(settings["endpoint"])
+        if updated != node:
+            if set(settings) == {"label"}:
+                save_node(updated)
+                return public(updated)
+            if node.get("kind") == "peer":
+                configure_wireguard_peer(updated)
+            else:
+                configure_wireguard_parent(updated)
+            save_node(updated)
+        return public(updated)
     if not settings or set(settings) - {"label", "port", "endpoint", "enabled"}:
         raise AgentError("Only label, port, endpoint, and enabled can be updated.")
     if "enabled" in settings:
@@ -750,6 +1091,10 @@ def operate(payload):
     if action == "list":
         return list_interfaces()
     if action == "create":
+        if payload.get("server_interface"):
+            return create_server_interface(payload)
+        if payload.get("parent_id"):
+            return create_server_peer(payload)
         return create_node(payload)
     if action not in ("get", "update", "start", "stop", "restart", "remove", "export"):
         raise AgentError("Unsupported action.")
@@ -759,7 +1104,8 @@ def operate(payload):
     if action == "update":
         return update_node(node, {key: value for key, value in payload.items() if key not in {"action", "id"}})
     if action == "export":
-        path = node_dir(node) / ("client.conf" if node["protocol"] == "wireguard" else "client.json")
+        path = node_dir(node) / ("client.conf" if node["protocol"] == "wireguard" and node.get("kind") != "interface" else
+                                  node["id"] + ".conf" if node.get("kind") == "interface" else "client.json")
         ca = node_dir(node) / "ca.pem"
         return {"protocol": node["protocol"], "config": path.read_text(), "id": node["id"],
                 **({"client_public_key": node["client_public_key"], "client_private_key_required": True}
@@ -774,12 +1120,29 @@ def operate(payload):
             raise AgentError("Start the exit before restarting.")
         service(node, "restart")
     else:
+        children = child_nodes(node["id"]) if node.get("kind") == "interface" else []
+        if children and payload.get("confirm_dependents") is not True:
+            raise ExitConflict("This server interface has peers. Confirm dependent peer cleanup before removing it.")
+        for child in children:
+            sync_wireguard_peer(node, child, remove=True)
+            service(child, "disable", "--now")
+            down(child)
+            child_dir = node_dir(child)
+            if child_dir.exists():
+                shutil.rmtree(child_dir)
+            delete_node(child["id"])
+        parent = parent_for(node) if node.get("kind") == "peer" else None
+        if parent:
+            sync_wireguard_peer(parent, node, remove=True)
         service(node, "disable", "--now")
         down(node)
         directory = node_dir(node)
         if directory.exists():
             shutil.rmtree(directory)
         delete_node(node["id"])
+        if parent:
+            configure_wireguard_parent(parent)
+            save_node(parent)
         return {"removed": node["id"]}
     if node.get("activation_pending"):
         node["activation_pending"] = False

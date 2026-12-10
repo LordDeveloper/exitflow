@@ -468,6 +468,12 @@
         #tunnelCreateForm .interface-edit-actions button { min-height: 44px; padding-inline: 18px; }
         #tunnelCreateForm .tunnel-help { line-height: 1.9; }
         #tunnelCreateForm .tunnel-router-path { display: grid; gap: 18px; }
+        .tunnel-capacity { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; border: 1px solid #2d4650; border-radius: 12px; background: linear-gradient(135deg, #122532, #13201f); }
+        .tunnel-capacity div { display: grid; gap: 2px; padding-inline: 8px; border-inline-start: 1px solid #2d4650; }
+        .tunnel-capacity div:first-child { border-inline-start: 0; }
+        .tunnel-capacity strong { color: #9ee8c0; font-size: 20px; line-height: 1; font-variant-numeric: tabular-nums; }
+        .tunnel-capacity span, .tunnel-capacity p { color: var(--muted); font-size: 11px; }
+        .tunnel-capacity p { grid-column: 1 / -1; margin: 4px 0 0; padding-top: 8px; border-top: 1px solid #2d4650; line-height: 1.7; }
         #tunnelCreateForm [hidden] { display: none; }
         .grid > *, .peers-grid > *, .card, .tab-panel { min-width: 0; }
         :is(input, select, textarea) { max-width: 100%; }
@@ -537,10 +543,16 @@
             #sstpForm header, #sstpForm footer, #sstpForm .sstp-body { padding-inline: 12px; }
         }
         .interface-tool-dialog { width: min(520px, calc(100% - 24px)); }
+        .node-peer-dialog { width: min(980px, calc(100% - 24px)); }
+        .node-peer-dialog .node-peer-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+        #wireguardPeerManager { width: min(720px, calc(100% - 24px)); }
         #interfaceEditForm, .interface-tool-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
         :is(#interfaceEditor, .interface-tool-dialog) header, .interface-edit-footer { padding: 12px 20px; background: var(--bg-elev); }
         :is(#interfaceEditor, .interface-tool-dialog) header { border-bottom: 1px solid var(--border); }
         :is(#interfaceEditor, .interface-tool-dialog) h2 { margin: 0; font-size: 17px; }
+        .peer-manager-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+        .peer-manager-header p { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.8; }
+        .peer-count-badge { display: grid; place-items: center; min-width: 38px; height: 38px; padding: 0 9px; border: 1px solid #35664c; border-radius: 12px; background: #1e3328; color: #b9f3d1; font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
         .interface-edit-body { display: grid; gap: 14px; min-height: 0; padding: 16px 20px; overflow: auto; }
         #interfaceEditor fieldset {
             min-width: 0;
@@ -584,20 +596,29 @@
         .interface-edit-actions button[type="submit"] { background: var(--accent); color: var(--bg); font-weight: 700; }
         #interfaceEditStatus { margin: 0 0 8px; max-height: 20vh; overflow: auto; font-size: 13px; }
         #interfaceEditStatus:empty { display: none; }
-        #wireguardPeerList { display: grid; gap: 8px; }
-        .wireguard-managed-peer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--card-inner); }
-        .wireguard-managed-peer > div { display: grid; gap: 4px; min-width: 0; }
+        #wireguardPeerList { display: grid; gap: 10px; }
+        .wireguard-managed-peer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 13px; border: 1px solid var(--border); border-radius: 12px; background: linear-gradient(135deg, var(--card-inner), #172436); }
+        .wireguard-peer-main { display: grid; gap: 6px; min-width: 0; }
+        .wireguard-peer-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+        .wireguard-peer-title strong { color: #dbeafe; }
+        .peer-output-ip { padding: 3px 8px; border: 1px solid #35664c; border-radius: 999px; background: #1c382c; color: #a9eac3; font-size: 11px; }
         .wireguard-managed-peer code { direction: ltr; overflow-wrap: anywhere; }
         .wireguard-peer-actions { display: flex; gap: 6px; }
+        .peer-manager-actions { display: flex; flex-wrap: wrap; gap: 10px; }
         .wireguard-peer-fields { min-width: 0; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; }
         .wireguard-peer-fields legend { padding-inline: 6px; font-weight: 700; }
+        #wireguardPeerFields { padding: 14px; border: 1px solid #2d4650; border-radius: 12px; background: linear-gradient(135deg, #142432, #18211f); }
+        #wireguardPeerFields legend { padding-inline: 8px; color: #b9f3d1; font-size: 14px; font-weight: 700; }
+        #wireguardPeerFields .tunnel-fields { gap: 14px; }
+        #wireguardPeerFields input:not([type="checkbox"]), #wireguardPeerFields textarea { min-height: 42px; padding: 9px 11px; border: 1px solid #3a5260; border-radius: 9px; background: #0f1a28; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+        #wireguardPeerFields input:not([type="checkbox"]):focus, #wireguardPeerFields textarea:focus { border-color: #65c99b; box-shadow: 0 0 0 3px rgba(101, 201, 155, 0.14); outline: 0; }
         #wireguardPeerFields textarea { width: 100%; min-height: 72px; padding: 8px 10px; border: 1px solid #3a4048; border-radius: 8px; background: var(--card-inner); color: var(--text); font: inherit; font-family: ui-monospace, monospace; }
         #wireguardPeerFields label[dir="ltr"] { text-align: right; }
         #wireguardPeerFields small { color: var(--muted); font-size: 11px; }
         #wireguardPeerFields .interface-checkbox { display: flex; align-items: center; gap: 8px; }
         #wireguardPeerFields input[type="checkbox"] { width: 16px; height: 16px; min-height: auto; margin: 0; accent-color: var(--accent); }
         #wireguardPeerFields input[dir="ltr"] { font-family: ui-monospace, monospace; }
-        @media (max-width: 560px) { #wireguardPeerFields .tunnel-fields { grid-template-columns: minmax(0, 1fr); } }
+        @media (max-width: 560px) { #wireguardPeerFields .tunnel-fields { grid-template-columns: minmax(0, 1fr); } .tunnel-capacity { grid-template-columns: repeat(3, minmax(0, 1fr)); } .tunnel-capacity div { padding-inline: 4px; } }
         .interface-tool-dialog label, .interface-game-test { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
         .interface-tool-dialog [hidden] { display: none; }
         .interface-tool-dialog input, .interface-tool-dialog select { width: 100%; min-width: 0; min-height: 44px; }
@@ -616,6 +637,7 @@
         @media (max-width: 500px) {
             :is(#interfaceEditor, .interface-tool-dialog) header, .interface-edit-footer, .interface-edit-body { padding-inline: 12px; }
             #interfaceEditor .interface-edit-general, #interfacePeerEditors .interface-fields { grid-template-columns: minmax(0, 1fr); }
+            .peer-manager-actions button { flex: 1 1 100%; }
         }
         .client-cards > .empty { grid-column: 1 / -1; }
         .client-card { display: flex; flex-direction: column; gap: 10px; padding: 13px; min-width: 0; background: #142032; border: 1px solid var(--border); border-radius: 12px; }

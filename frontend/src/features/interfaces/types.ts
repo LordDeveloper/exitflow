@@ -6,6 +6,7 @@ export interface InterfaceCard {
   handshake: string; endpoint: string; rxSpeed: string; txSpeed: string;
   rx: string; tx: string; test: string; trafficRunning: boolean;
   modem: string; modemNote: string; dns: { ips?: string[]; ip?: string; state?: string; detail?: string }; dnsLive: boolean;
+  serverExitId?: string; serverPeerId?: string; serverParentExitId?: string;
 }
 export interface InterfacesSnapshot {
   session: number; connected: boolean; busy: boolean; pingAllBusy: boolean; status: string;
@@ -25,11 +26,13 @@ export interface InterfaceSave {
 export interface InterfacesBridge {
   snapshot(): InterfacesSnapshot;
   action(action: 'route' | 'power' | 'restart' | 'ping' | 'traffic' | 'publicIp' | 'continuous' | 'mtu' | 'game' | 'remove' | 'dns' | 'modem' | 'pingAll' | 'createTunnel', session: number, name?: string, value?: string): Promise<void>;
+  openTunnelCreate(session: number, protocol: 'wireguard' | 'sstp', target?: Record<string, unknown>): Promise<void>;
   editor(session: number, name?: string): Promise<InterfaceDraft>;
   save(input: InterfaceSave): Promise<void>;
   peers(session: number, name: string): Promise<PeerDraft>;
   savePeer(token: number, id: string | undefined, values: Record<string, string | boolean>): Promise<PeerDraft>;
   removePeer(token: number, id: string): Promise<PeerDraft>;
+  peerAction(token: number, action: 'route' | 'ping' | 'traffic' | 'publicIp', name: string): Promise<void>;
   managedPeer(token: number): Promise<void>;
   import(session: number, files: File[], name: string, keepalive: string, progress: (text: string) => void): Promise<File[]>;
   release(token: number): void;

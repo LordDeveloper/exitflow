@@ -9,6 +9,11 @@ export function createServerRegistry({ localDashboard, showTab }) {
         servers = (await localDashboard('server-agent')).servers;
         publish();
     }
+    async function inventory(id) {
+        const connection = servers.find(server => String(server.id) === String(id));
+        if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
+        return call({ action: 'list' }, connection);
+    }
     async function call(request, connection = servers.find(server => String(server.id) === selected)) {
         if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
         return localDashboard('server-agent', { action: 'request', id: connection.id, request });
@@ -103,6 +108,17 @@ export function createServerRegistry({ localDashboard, showTab }) {
             const info = await call({ action: 'list' }, connection);
             return { host: info.host, count: info.exits.length };
         },
+        inventory,
+        request: (id, request) => {
+            const connection = servers.find(server => String(server.id) === String(id));
+            if (!connection) throw new Error('Server was not found.');
+            return call(request, connection);
+        },
+        openPeer(serverId, parent) {
+            const connection = servers.find(server => String(server.id) === String(serverId));
+            if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
+            window.dispatchEvent(new CustomEvent('exitflow:agent-peer-open', { detail: { connection, parent } }));
+        },
         async forget(id) {
             if (!servers.some(server => String(server.id) === String(id))) return;
             await localDashboard('server-agent', { action: 'forget', id });
@@ -111,7 +127,7 @@ export function createServerRegistry({ localDashboard, showTab }) {
         backToLogin() { window.dispatchEvent(new Event('exitflow:session-login')); }
     };
     return {
-        bridge, read, call, removalPlan, remove, slots, peerServerExit,
+        bridge, read, call, inventory, removalPlan, remove, slots, peerServerExit,
         getServers: () => servers,
         bind() {
             window.addEventListener('exitflow:agent-standalone', () => {

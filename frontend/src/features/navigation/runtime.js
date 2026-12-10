@@ -10,7 +10,7 @@ runtime.showTab = function showTab(name) {
         chr: ['tabChr', () => runtime.runChrDhcpAction()],
         wireguard: ['tabWireguard', runtime.loadRelayPanel],
         credentials: ['tabCredentials', runtime.loadCredentialsPanel],
-        sstp: ['tabSstp', async () => { runtime.paintSstp(); await runtime.refreshSstp(true); return true; }]
+        nodes: ['tabNodes', async () => { await runtime.readAgentServers(); return true; }]
     };
     const loader = loaders[name];
     if (loader) void runtime.loadPanel(...loader).catch(error => runtime.setStatus(error.message, true));

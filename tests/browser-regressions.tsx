@@ -18,10 +18,10 @@ const results: string[] = [];
 async function interfaces() {
   const opened: string[] = [];
   const cards = [
-    { id: '*A', name: 'new-wg', isNew: true },
+    { id: '*A', name: 'new-wg', isNew: true, serverPeerId: 'ef12345678' },
     { id: '*B', name: 'legacy-wg', isNew: false },
-    { id: '*C', name: 'mv-wg-de-test', isNew: true },
-    { id: '*D', name: 'disabled-wg', isNew: true, disabled: true },
+    { id: '*C', name: 'mv-wg-de-test', isNew: true, serverExitId: 'ef12345679' },
+    { id: '*D', name: 'disabled-wg', isNew: false, disabled: true },
   ].map(card => ({ ...card, dns: {}, modem: '', state: 'ready' }));
   const snapshot = { session: 1, connected: true, cards, modems: [], busy: false };
   Object.assign(window, { exitflowInterfaces: {
@@ -32,9 +32,10 @@ async function interfaces() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['wireguard-interfaces'], snapshot);
   await act(async () => root.render(<QueryClientProvider client={client}><InterfacesPanel /></QueryClientProvider>));
-  check(document.querySelectorAll('article.client-card').length === cards.length, 'Every interface must render');
+   check(document.querySelectorAll('article.client-card').length === 2, 'Only legacy interfaces must render');
   for (const card of cards) {
     const article = [...document.querySelectorAll('article.client-card')].find(node => node.querySelector('strong')?.textContent === card.name)!;
+    if ('serverPeerId' in card || 'serverExitId' in card) { check(!article, 'Managed interfaces stay outside legacy cards'); continue; }
     const peers = article.querySelector<HTMLButtonElement>('button[data-icon="peers"]');
     check(Boolean(peers) === card.isNew, `Peer management classification: ${card.name}`);
     if (peers) {
@@ -51,16 +52,10 @@ async function interfaces() {
       await act(async () => [...dialog.querySelectorAll('button')].at(-1)!.click());
     }
   }
-  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-  await act(async () => { tabs[0].focus(); tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
-  check(tabs[1].getAttribute('aria-selected') === 'true' && tabs[0].tabIndex === -1, 'Keyboard navigation selects one tab');
-  check(document.activeElement === tabs[1], 'Keyboard navigation moves focus');
-  check(document.getElementById('wireguard-new-panel')!.hidden && !document.getElementById('wireguard-legacy-panel')!.hidden, 'Only selected panel is visible');
-  await act(async () => window.dispatchEvent(new CustomEvent('exitflow:interfaces-group', { detail: { group: 'new', focus: true } })));
-  check(document.activeElement === tabs[0] && tabs[0].getAttribute('aria-selected') === 'true', 'Service group selection restores focus');
+  check(!document.getElementById('wireguard-new-panel'), 'Managed peer panel is removed from legacy interfaces');
   await act(async () => root.render(null));
   client.clear();
-  results.push('Interface cards, peer management fields and keyboard navigation');
+  results.push('Legacy interfaces exclude Agent nodes and peer egress cards');
 }
 
 async function sstp() {

@@ -62,8 +62,12 @@ export function createTunnelConnection(context) {
         const session = draft.session;
         if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است؛ به روتر قبلی وصل شوید و دوباره تلاش کنید.');
         if (draft.protocol === 'wireguard') {
-            if (draft.target) {
+            if (draft.targetKind === 'agent-interface') {
                 await connectProvisionedPeer(draft, result);
+                return;
+            }
+            if (draft.target) {
+                await connectProvisionedLegacyPeer(draft, result);
                 return;
             }
             const config = parseExitConfig(result.config);
@@ -130,12 +134,12 @@ export function createTunnelConnection(context) {
         return { target, peers };
     }
 
-    async function connectProvisionedPeer(draft, result) {
+    async function connectProvisionedLegacyPeer(draft, result) {
         const ranges = peerDestinationRanges(draft.values.allowed_address);
         const { target, peers } = await readPeerTarget(draft, ranges);
         const config = parseExitConfig(result.config, false);
         const comment = 'ExitFlow peer ' + draft.node.id + ' SNAT ' + draft.node.address
-            + ' ' + JSON.stringify({ serverExit: provisionedServerExit(draft) });
+            + ' ' + JSON.stringify({ serverExit: provisionedServerExit(draft), label: draft.node.label });
         const existing = peers.find(row => row.interface === target.name && row.comment === comment);
         if (existing && existing['public-key'] !== config.peer['public-key']) throw new Error('peer ذخیره‌شده تغییر کرده است.');
         const addresses = await sstpList(draft.session, '/ip/address?.proplist=.id,interface,address');
@@ -160,5 +164,46 @@ export function createTunnelConnection(context) {
         else await sstpApi(draft.session, live.wireguardPeersPath, 'PUT', { ...fields, interface: target.name });
     }
 
-    return { importTunnelCa, connectProvisionedTunnel, peerDestinationRanges, readPeerTarget, connectProvisionedPeer };
+    async function connectProvisionedPeer(draft, result) {
+        const config = parseExitConfig(result.config);
+        const name = 'ef' + draft.node.id.slice(-8);
+        draft.name = name;
+        const interfaces = await sstpList(draft.session,
+            live.wireguardPath + '?.proplist=.id,name,comment,private-key');
+        const candidate = interfaces.find(row => row.name === name);
+        const existingPeers = await sstpList(draft.session,
+            live.wireguardPeersPath + '?.proplist=.id,interface,public-key');
+        const existingAddresses = await sstpList(draft.session,
+            '/ip/address?.proplist=.id,interface,address');
+        let target = null;
+        if (candidate) {
+            let metadata;
+            try {
+                const prefix = live.newWireguardInterfaceTag + ' ';
+                if (!String(candidate.comment || '').startsWith(prefix)) throw new Error();
+                metadata = JSON.parse(String(candidate.comment).slice(prefix.length));
+            } catch {
+                throw new Error('نام اینترفیس خروجی peer روی روتر استفاده شده است؛ هیچ اینترفیس موجودی تغییر نکرد.');
+            }
+            if (metadata.serverPeerId !== draft.node.id || candidate['private-key'] !== config.settings['private-key']) {
+                throw new Error('اینترفیس موجود با خروجی peer مطابقت ندارد؛ هیچ اینترفیس موجودی تغییر نکرد.');
+            }
+            const peers = existingPeers.filter(row => row.interface === name);
+            const addresses = existingAddresses.filter(row => row.interface === name);
+            if (peers.length > 1 || peers.some(row => row['public-key'] !== config.peer['public-key'])
+                || addresses.some(row => !config.addresses.some(address => address.address === row.address))) {
+                throw new Error('منابع اینترفیس موجود با درخواست peer مطابقت ندارد؛ هیچ منبعی تغییر نکرد.');
+            }
+            target = candidate;
+        }
+        const tag = live.newWireguardInterfaceTag + ' ' + JSON.stringify({
+            dns: config.dns || ['1.1.1.1', '1.0.0.1'],
+            serverExit: provisionedServerExit(draft), serverPeerId: draft.node.id,
+            serverParentExitId: draft.targetId
+        });
+        await applyExitConfig(config, name, target, !target, tag, draft.session);
+    }
+
+    return { importTunnelCa, connectProvisionedTunnel, peerDestinationRanges, readPeerTarget,
+        connectProvisionedPeer, connectProvisionedLegacyPeer };
 }

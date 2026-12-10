@@ -70,6 +70,17 @@ export function createInterfaceController(ctx) {
         return { token, name: draft.target.name, peers: await hooks.readInterfacePeers(draft.target, draft.session) };
       });
     },
+    async peerAction(token, action, name) {
+      const draft = getDraft(token);
+      await operation(draft.session, async () => {
+        const tests = { ping: hooks.testUplinkInternetPing, traffic: hooks.testPeerTraffic, publicIp: hooks.testUplinkPublicIp };
+        if (tests[action]) await tests[action](name);
+        else if (action === 'route') await hooks.saveMullvadUpstream(name, draft.session);
+        else throw new Error('Unknown peer action.');
+        check(draft.session);
+        await hooks.loadInterfacePanel({}, draft.session);
+      });
+    },
     async managedPeer(token) {
       const draft = getDraft(token);
       const current = await hooks.readToolInterface({ ...draft.session, iface: draft.target });
@@ -127,6 +138,10 @@ export function createInterfaceController(ctx) {
         check(session); await hooks.loadInterfacePanel({}, session);
         check(session); void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
       });
+    },
+    openTunnelCreate(generation, protocol, target) {
+      capture(generation);
+      return hooks.openTunnelCreate(protocol, target);
     },
   };
   return { bridge, invalidate: () => drafts.clear() };

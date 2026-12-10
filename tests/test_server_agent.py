@@ -100,6 +100,15 @@ class ServiceMenuTests(unittest.TestCase):
             agent.tui()
         menu.assert_called_once_with(INFO_FOR_MENU)
 
+    def test_main_menu_prints_setup_link_and_returns(self):
+        with patch.object(agent.terminal, "interactive", return_value=False), \
+                patch.object(agent, "locked", side_effect=lambda: nullcontext()), \
+                patch.object(agent, "operate", return_value=INFO_FOR_MENU), \
+                patch.object(agent, "print_link") as print_link, \
+                patch("builtins.input", side_effect=["l", "q"]), patch("builtins.print"):
+            agent.tui()
+        print_link.assert_called_once_with()
+
 
 INFO_FOR_MENU = {"host": "test", "interfaces": [], "exits": []}
 
@@ -487,7 +496,7 @@ class AgentTests(unittest.TestCase):
                 agent.operate({"action": "create", "protocol": "wireguard",
                                "label": "Duplicate", "port": 51820, **self.addresses[1]})
 
-    def test_list_allocates_one_slot_per_protocol_and_address(self):
+    def test_list_keeps_sstp_slots_available_when_an_exit_uses_the_address(self):
         existing = [
             {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8"},
             {"id": "ef00000002", "protocol": "wireguard", "address": "203.0.113.9"},
@@ -497,10 +506,12 @@ class AgentTests(unittest.TestCase):
                 patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")):
             slots = agent.operate({"action": "list"})["slots"]
         self.assertEqual(len(slots), 4)
-        self.assertEqual([slot for slot in slots if slot["peer_id"] is None], [{
-            "protocol": "sstp", "address": "203.0.113.9", "uplinks": ["eth0"],
-            "peer_id": None, "available": True,
-        }])
+        sstp_slots = [slot for slot in slots if slot["protocol"] == "sstp"]
+        self.assertEqual(len(sstp_slots), 2)
+        self.assertTrue(all(slot["available"] for slot in sstp_slots))
+        self.assertEqual(next(slot for slot in sstp_slots if slot["address"] == "203.0.113.8")["peer_id"],
+                         "ef00000003")
+        self.assertTrue(all(slot["peer_id"] is None for slot in slots if slot["protocol"] == "wireguard"))
 
     def provisioning_host(self, routes=(), listeners=""):
         def host_command(*args, **kwargs):
@@ -519,6 +530,49 @@ class AgentTests(unittest.TestCase):
     def create_peer(self, **fields):
         return agent.operate({"action": "create", "label": "Optional fields", "protocol": "wireguard",
                               **self.addresses[0], **fields})
+
+    def create_server_interface(self, request_id="a" * 32):
+        return agent.operate({"action": "create", "server_interface": True, "protocol": "wireguard",
+                              "label": "Router node", **self.addresses[0], "request_id": request_id})
+
+    def test_server_node_creation_is_idempotent_and_has_no_peer_resources(self):
+        command = self.provisioning_host()
+        first = self.create_server_interface()
+        second = self.create_server_interface()
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(agent.nodes(), [{**agent.read_node(first["id"])}])
+        self.assertEqual(agent.read_node(first["id"])["kind"], "interface")
+        self.assertEqual(agent.child_nodes(first["id"]), [])
+        self.assertEqual(sum(call.args[:2] == ("wg", "genkey") for call in command.call_args_list), 1)
+
+    def test_server_peer_retry_keeps_one_stable_public_ip_allocation(self):
+        command = self.provisioning_host()
+        parent = self.create_server_interface()
+        request_id = "b" * 32
+        payload = {"action": "create", "parent_id": parent["id"], "protocol": "wireguard",
+                   "label": "Peer egress", "address": self.addresses[1]["address"],
+                   "interface": self.addresses[1]["interface"], "request_id": request_id}
+        first = agent.operate(payload)
+        second = agent.operate(payload)
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(len(agent.child_nodes(parent["id"])), 1)
+        self.assertEqual(agent.read_node(first["id"])["address"], self.addresses[1]["address"])
+        self.assertEqual(sum(call.args[:2] == ("wg", "genkey") for call in command.call_args_list), 2)
+
+    def test_server_node_rename_only_updates_metadata(self):
+        node = {"id": "ef00000001", "kind": "interface", "protocol": "wireguard", "label": "Old",
+                "address": self.addresses[0]["address"], "interface": "eth0", "endpoint": self.addresses[0]["address"],
+                "port": 51820, "pool": "10.245.0.0/24", "local": "10.245.0.1", "private_key": "stable-key"}
+        agent.save_node(node)
+        with patch.object(agent, "configure_wireguard_parent") as configure, \
+                patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, "")) as command:
+            updated = agent.operate({"action": "update", "id": node["id"], "label": "Renamed"})
+        configure.assert_not_called()
+        self.assertEqual(updated["label"], "Renamed")
+        self.assertEqual({key: value for key, value in agent.read_node(node["id"]).items() if key != "label"},
+                         {key: value for key, value in node.items() if key != "label"})
+        self.assertTrue(all(call.args[:2] == ("systemctl", "is-active") or
+                            call.args[:2] == ("systemctl", "is-enabled") for call in command.call_args_list))
 
     def test_wireguard_optional_values_reach_server_and_export(self):
         self.provisioning_host()
@@ -595,6 +649,20 @@ class AgentTests(unittest.TestCase):
     def test_sstp_prefers_443_and_allows_listener_on_another_ipv4(self):
         self.provisioning_host(listeners="LISTEN 0 128 203.0.113.9:443 0.0.0.0:*\n")
         self.assertEqual(agent.select_port([], "sstp", "203.0.113.8", "203.0.113.8", None), 443)
+
+    def test_multiple_sstp_exits_can_share_an_address_on_distinct_ports(self):
+        self.provisioning_host()
+        with patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")), \
+                patch.object(agent, "configure_sstp"), patch.object(agent, "public", side_effect=lambda node: node):
+            first = agent.operate({"action": "create", "protocol": "sstp", "label": "First",
+                                  **self.addresses[0], "port": 443})
+            second = agent.operate({"action": "create", "protocol": "sstp", "label": "Second",
+                                   **self.addresses[0], "port": 8443})
+            self.assertNotEqual(first["id"], second["id"])
+            self.assertEqual({node["port"] for node in agent.nodes()}, {443, 8443})
+            with self.assertRaises(agent.ExitConflict):
+                agent.operate({"action": "create", "protocol": "sstp", "label": "Collision",
+                               **self.addresses[0], "port": 443})
 
     def test_unavailable_listeners_fail_before_files_or_metadata_are_written(self):
         with patch.object(agent, "command", side_effect=agent.AgentError("ss failed")):

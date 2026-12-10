@@ -16,6 +16,9 @@ import { register as upstream } from '../frontend/src/features/interfaces/upstre
 import { register as clientModel } from '../frontend/src/features/devices/client-model.js';
 import { createDevicePeerPath } from '../frontend/src/features/devices/peerPath.js';
 import { createInterfaceController } from '../frontend/src/features/interfaces/controller.js';
+import { register as interfacesSnapshot } from '../frontend/src/features/interfaces/snapshot.js';
+import { createTunnelConnection } from '../frontend/src/features/server-agents/connection.js';
+import { createTunnelProvisioning } from '../frontend/src/features/server-agents/tunnel.js';
 import { createWireguardCollector } from '../frontend/src/features/devices/monitoring/wireguard.js';
 import { isTrue, asList, assertId, ipOnly } from '../frontend/src/shared/router/utilities.js';
 
@@ -273,4 +276,100 @@ test('controller exposes server tunnel creation and managed peer creation with d
   f.switchRouter();
   await assert.rejects(bridge.managedPeer(draft.token), /اتصال/);
   assert.equal(opened.length, 2);
+});
+
+test('server peer provisioning creates only its dedicated managed interface', async () => {
+  const applied = [];
+  const config = { settings: { 'private-key': key }, addresses: [{ address: '10.245.0.2/32', path: '/ip/address' }],
+    dns: ['1.1.1.1'], peer: { 'public-key': otherKey, 'allowed-address': '0.0.0.0/0' } };
+  const draft = { protocol: 'wireguard', targetKind: 'agent-interface', targetId: 'efparent01', session: 1,
+    node: { id: 'ef12345678', address: '203.0.113.9', label: '203.0.113.9' },
+    connection: { id: 'server-a', host: 'agent.example', port: 8443 } };
+  const lists = {
+    [wg]: [], [wg + '/peers']: [], '/ip/address': [],
+  };
+  const connection = createTunnelConnection({
+    live: { wireguardPath: wg, wireguardPeersPath: wg + '/peers', newWireguardInterfaceTag: 'Exitflow WireGuard interface' },
+    sstpSessionCurrent: () => true,
+    sstpList: async (_session, path) => structuredClone(lists[path.split('?')[0]] || []),
+    parseExitConfig: () => config,
+    applyExitConfig: async (...args) => applied.push(args),
+  });
+  await connection.connectProvisionedTunnel(draft, { config: 'server-generated' });
+  assert.equal(applied.length, 1, 'Provisioning applies one interface configuration');
+  assert.equal(applied[0][1], 'ef12345678');
+  assert.equal(applied[0][2], null);
+  assert.equal(applied[0][3], true);
+  const metadata = JSON.parse(applied[0][4].slice('Exitflow WireGuard interface '.length));
+  assert.equal(metadata.serverPeerId, draft.node.id);
+  assert.equal(metadata.serverExit.id, draft.node.id);
+});
+
+test('creating a server node performs no RouterOS mutations or export', async () => {
+  const server = { id: 'server-a', host: 'agent.example', port: 8443 };
+  const calls = { agent: [], router: [], connect: 0, shown: [] };
+  const draft = { protocol: 'wireguard', session: 1, connection: server, values: {},
+    createRequest: { action: 'create', protocol: 'wireguard', server_interface: true, request_id: 'a'.repeat(32) } };
+  const live = { tunnelDraft: draft, tunnelCreating: false, agentServers: [server] };
+  const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
+    agentCall: async request => { calls.agent.push(request); return { id: 'ef12345678', label: 'Node' }; },
+    sstpList: async (...args) => { calls.router.push(args); return []; },
+    connectProvisionedTunnel: async () => { calls.connect++; }, readAgentServers: async () => {},
+    showTab: name => calls.shown.push(name), showRelayToast() {}, sstpSession: () => 1,
+    sstpPublicIp: () => true, parseSstpForm() {}, sstpCapabilities: async () => ({}),
+    sstpPathChoices: () => [], refreshSstp: async () => {}, peerDestinationRanges: () => [],
+    readPeerTarget: async () => ({}), isIpv4: () => true, validateInterfaceName: value => value,
+    loadInterfacePanel: async () => {}, agentPeerSlots: () => [], publicServers: () => [server] });
+  const result = await provisioning.createTunnel(draft, {}, () => {});
+  assert.equal(result, true);
+  assert.equal(calls.agent.length, 1);
+  assert.equal(calls.agent[0].action, 'create');
+  assert.equal(calls.router.length, 0);
+  assert.equal(calls.connect, 0);
+  assert.deepEqual(calls.shown, ['nodes']);
+});
+
+test('peer retry resumes only its matching dedicated interface and preserves unrelated interfaces', async () => {
+  const config = { settings: { 'private-key': key }, addresses: [{ address: '10.245.0.2/32', path: '/ip/address' }],
+    dns: ['1.1.1.1'], peer: { 'public-key': otherKey, 'allowed-address': '0.0.0.0/0' } };
+  const draft = { protocol: 'wireguard', targetKind: 'agent-interface', targetId: 'efparent01', session: 1,
+    node: { id: 'ef12345678', address: '203.0.113.9', label: '203.0.113.9' },
+    connection: { id: 'server-a', host: 'agent.example', port: 8443 } };
+  const name = 'ef12345678';
+  const tag = 'Exitflow WireGuard interface ' + JSON.stringify({ serverPeerId: draft.node.id });
+  const candidate = { '.id': '*A', name, comment: tag, 'private-key': key };
+  const applied = [];
+  async function connect(rows) {
+    const lists = { [wg]: rows.interfaces, [wg + '/peers']: rows.peers, '/ip/address': rows.addresses };
+    const connection = createTunnelConnection({ live: { wireguardPath: wg, wireguardPeersPath: wg + '/peers',
+      newWireguardInterfaceTag: 'Exitflow WireGuard interface' }, sstpSessionCurrent: () => true,
+      sstpList: async (_session, path) => structuredClone(lists[path.split('?')[0]] || []),
+      parseExitConfig: () => config, applyExitConfig: async (...args) => applied.push(args) });
+    await connection.connectProvisionedTunnel(draft, { config: 'server-generated' });
+  }
+  await connect({ interfaces: [candidate], peers: [{ '.id': '*B', interface: name, 'public-key': otherKey }],
+    addresses: [{ '.id': '*C', interface: name, address: '10.245.0.2/32' }] });
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0][2]['.id'], candidate['.id']);
+  assert.equal(applied[0][3], false);
+
+  await assert.rejects(connect({ interfaces: [{ ...candidate, comment: '' }], peers: [], addresses: [] }), /نام اینترفیس/);
+  await assert.rejects(connect({ interfaces: [candidate], peers: [{ interface: name, 'public-key': key }], addresses: [] }), /مطابقت ندارد/);
+  assert.equal(applied.length, 1, 'Unrelated RouterOS resources are never repurposed');
+});
+
+test('interface snapshots expose persisted Agent node and peer identifiers', () => {
+  const runtime = { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [{ '.id': '*A', name: 'managed-peer',
+    comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef12345678' },
+      serverPeerId: 'ef12345678', serverParentExitId: 'efparent01' }) }],
+    wgCatalog: [], interfacePingRecord: () => null, peerTrafficTests: new Map(), ifaceModemPolicy: { byIface: new Map() },
+    newWireguardInterfaceTag: 'Exitflow WireGuard interface', upstreamInterfaceTag: 'Exitflow WireGuard uplink',
+    interfaceDnsByName: new Map(), interfacePublicIps: new Map(), ifaceModems: [], mullvadUpstream: '',
+    isNewWireguardInterface: () => true, modemKey: () => '', modemDisplayName: () => '', ifaceModemNote: () => '',
+    consoleDnsRecentlyUsed: () => false, interfacePingText: () => '—' };
+  interfacesSnapshot(runtime);
+  const [card] = runtime.interfacesSnapshot().cards;
+  assert.equal(card.serverExitId, 'ef12345678');
+  assert.equal(card.serverPeerId, 'ef12345678');
+  assert.equal(card.serverParentExitId, 'efparent01');
 });

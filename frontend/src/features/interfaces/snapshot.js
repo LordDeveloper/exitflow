@@ -46,6 +46,13 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
         const stats = model?.stats;
         const shown = ping?.state === 'running' ? ping.previous || ping : ping;
         const saved = runtime.ifaceModemPolicy.byIface.get(name) || '';
+        let metadata = {};
+        const comment = String(iface.comment || '');
+        const tag = [runtime.newWireguardInterfaceTag, runtime.upstreamInterfaceTag]
+            .find(value => comment.startsWith(value + ' '));
+        if (tag) {
+            try { metadata = JSON.parse(comment.slice(tag.length + 1)); } catch { /* Preserve old managed cards. */ }
+        }
         return {
             id: iface['.id'], name, isNew: runtime.isNewWireguardInterface(iface), disabled, offline: Boolean(offline),
             selected: name === runtime.mullvadUpstream, mtu: iface.mtu || '—', port: iface['listen-port'] || '—',
@@ -62,7 +69,9 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
             txSpeed: stats ? formatSpeed(stats.txSpeed) : '—',
             rx: stats ? formatBytes(stats.rx) : '',
             tx: stats ? formatBytes(stats.tx) : '',
-            test: traffic?.running ? 'در حال تست ترافیک…' : traffic?.text || ''
+            test: traffic?.running ? 'در حال تست ترافیک…' : traffic?.text || '',
+            serverExitId: metadata.serverExit?.id || '', serverPeerId: metadata.serverPeerId || '',
+            serverParentExitId: metadata.serverParentExitId || metadata.serverExit?.parent_id || ''
         };
     }) };
 };

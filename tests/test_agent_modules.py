@@ -69,6 +69,18 @@ class HTTPModuleTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SQLiteModuleTests(unittest.TestCase):
+    def test_fresh_database_enforces_peer_allocation_per_parent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            peer = {"id": "ef00000001", "kind": "peer", "protocol": "wireguard",
+                    "address": "203.0.113.8", "parent_id": "ef00000003"}
+            with state.database(root) as db:
+                state.save(db, peer)
+                with self.assertRaises(state.DatabaseError):
+                    state.save(db, {**peer, "id": "ef00000002"})
+                state.save(db, {**peer, "id": "ef00000004", "parent_id": "ef00000005"})
+                self.assertEqual(db.execute_sql("SELECT count(*) FROM peers").fetchone()[0], 2)
+
     def test_existing_sqlite_schema_is_readable_and_transactions_roll_back(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -84,7 +96,8 @@ class SQLiteModuleTests(unittest.TestCase):
             with self.assertRaises(state.DatabaseError):
                 with state.database(root) as db:
                     state.save(db, {**node, "address": "203.0.113.9"})
-                    state.save(db, {**node, "id": "ef00000002", "address": "203.0.113.9"})
+                    state.save(db, {**node, "id": "ef00000002", "address": "203.0.113.9", "parent_id": "ef00000003"})
+                    state.save(db, {**node, "id": "ef00000004", "address": "203.0.113.9", "parent_id": "ef00000003"})
             with state.database(root) as db:
                 self.assertEqual(json.loads(db.execute_sql("SELECT config FROM peers").fetchone()[0]), node)
 
@@ -96,7 +109,7 @@ class SQLiteModuleTests(unittest.TestCase):
             node = {"id": "ef00000001", "protocol": "sstp", "address": "203.0.113.8"}
             legacy.write_text(json.dumps(node))
             with state.database(root) as db:
-                self.assertEqual(db.user_version, 1)
+                self.assertEqual(db.user_version, 2)
                 self.assertEqual(json.loads(db.execute_sql("SELECT config FROM peers").fetchone()[0]), node)
             legacy.write_text("invalid")
             with state.database(root) as db:

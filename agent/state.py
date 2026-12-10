@@ -41,12 +41,9 @@ def database(root):
             db.execute_sql("""INSERT INTO peers (id, protocol, address, config)
                             SELECT id, protocol, address, config FROM peers_legacy""")
             db.execute_sql("DROP TABLE peers_legacy")
-            db.execute_sql("""CREATE UNIQUE INDEX IF NOT EXISTS peers_parent_address
-                            ON peers(parent_id, address) WHERE parent_id IS NOT NULL""")
             db.user_version = 2
-        elif db.user_version >= 2:
-            db.execute_sql("""CREATE UNIQUE INDEX IF NOT EXISTS peers_parent_address
-                            ON peers(parent_id, address) WHERE parent_id IS NOT NULL""")
+        db.execute_sql("""CREATE UNIQUE INDEX IF NOT EXISTS peers_parent_address
+                        ON peers(parent_id, address) WHERE parent_id IS NOT NULL""")
         yield db
 
 

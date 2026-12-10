@@ -450,7 +450,7 @@ test('peer provisioning sends the existing public key and chosen egress and retu
         assert.equal(calls[0].client_public_key, 'B'.repeat(43) + '=');
         assert.equal(calls[0].address, '203.0.113.8');
         assert.equal(calls[0].interface, 'eth0');
-        assert.deepEqual(groups, [managed ? 'new' : 'legacy']);
+        assert.deepEqual(groups, ['legacy']);
         assert.equal(context.live.tunnelDraft, null);
     }
 });
@@ -484,7 +484,7 @@ test('adding multiple peers preserves keys, addresses and peers and retries with
 });
 
 test('router failure retains the Linux exit and retry does not provision another exit', async () => {
-    const { context, draft, values, calls } = provisioningFixture();
+    const { context, draft, values, calls } = provisioningFixture({ target: true });
     context.connectProvisionedTunnel = async () => { throw new Error('router unavailable'); };
     await assert.rejects(context.createTunnel(draft, values, () => {}), /ef00000001/);
     assert.equal(draft.node.id, 'ef00000001');

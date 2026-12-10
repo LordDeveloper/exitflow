@@ -58,6 +58,7 @@ runtime.sstpService = createSstpService({
           validateInterfaceName: (...args) => runtime.validateInterfaceName(...args),
           showWireguardGroup: (...args) => runtime.showWireguardGroup(...args),
           loadInterfacePanel: (...args) => runtime.loadInterfacePanel(...args),
+          saveMullvadUpstream: (...args) => runtime.saveMullvadUpstream(...args),
           showRelayToast: (...args) => runtime.showRelayToast(...args)
       }
   });

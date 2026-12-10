@@ -1,3 +1,5 @@
+import { matchesAgentPeer } from '../server-agents/peer-link.js';
+
 export function createInterfaceController(ctx) {
   const drafts = new Map();
   let nextToken = 0;
@@ -34,6 +36,7 @@ export function createInterfaceController(ctx) {
   }
   const bridge = {
     snapshot: hooks.interfacesSnapshot,
+    refresh: generation => hooks.loadInterfacePanel({}, capture(generation)),
     release: token => drafts.delete(token),
     async editor(generation, name) {
       const session = capture(generation);
@@ -149,12 +152,7 @@ export function createInterfaceController(ctx) {
           const comment = String(current.comment || '');
           let metadata;
           try { metadata = JSON.parse(comment.slice(comment.indexOf(' {') + 1)); } catch { /* No managed peer metadata. */ }
-          const registration = metadata?.serverExit;
-          const parent = registration?.parent_id || metadata?.serverParentExitId;
-          const managedPeer = metadata?.serverPeerId || (parent ? registration?.id : '');
-          if (managedPeer !== peerId || parent !== parentId
-              || (registration?.host ? registration.host !== server.host || Number(registration.port) !== server.port
-                  : String(registration?.serverId ?? '') !== server.id)) {
+          if (!matchesAgentPeer(metadata, server, parentId, peerId)) {
             throw new Error('اینترفیس CHR به این Peer تعلق ندارد.');
           }
           check(session);
@@ -187,9 +185,9 @@ export function createInterfaceController(ctx) {
         void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
       });
     },
-    openTunnelCreate(generation, protocol, target) {
+    openTunnelCreate(generation, protocol, target, serverNode) {
       capture(generation);
-      return hooks.openTunnelCreate(protocol, target);
+      return serverNode ? hooks.openTunnelCreate(protocol, target, true) : hooks.openTunnelCreate(protocol, target);
     },
   };
   return { bridge, invalidate: () => drafts.clear() };

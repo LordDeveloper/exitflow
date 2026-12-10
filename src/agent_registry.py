@@ -25,7 +25,7 @@ def save_inventory(server_id, link, info):
         "host": info.get("host", ""),
         "exits": [{key: node[key] for key in NODE_FIELDS if key in node}
                   for node in info["exits"] if isinstance(node, dict)
-                  and isinstance(node.get("id"), str) and node.get("kind") in ("interface", "peer") and node.get("protocol") == "wireguard"],
+                  and isinstance(node.get("id"), str) and node.get("kind") in ("interface", "peer") and node.get("protocol") in ("wireguard", "sstp")],
         "peer_slots": [{key: slot[key] for key in ("parent_id", "address", "available") if key in slot}
                        for slot in info.get("peer_slots", []) if isinstance(slot, dict)],
     }
@@ -53,7 +53,7 @@ def update_inventory(server_id, link, action, result):
             snapshot["peer_slots"] = [slot for slot in snapshot["peer_slots"] if slot.get("parent_id") != removed]
         else:
             node_id = result.get("id")
-            if not node_id or result.get("kind") not in ("peer", "interface") or result.get("protocol") != "wireguard":
+            if not node_id or result.get("kind") not in ("peer", "interface") or result.get("protocol") not in ("wireguard", "sstp"):
                 return
             snapshot["exits"] = [node for node in snapshot["exits"] if node["id"] != node_id]
             snapshot["exits"].append({key: result[key] for key in NODE_FIELDS if key in result})

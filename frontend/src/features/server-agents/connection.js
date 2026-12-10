@@ -1,3 +1,4 @@
+import { matchesAgentPeer } from './peer-link.js';
 import { SSTP_OWN } from '../sstp/constants.js';
 
 export function createTunnelConnection(context) {
@@ -10,6 +11,8 @@ export function createTunnelConnection(context) {
     const sstpCapabilities = (...args) => context.sstpCapabilities(...args);
     const sstpTransaction = (...args) => context.sstpTransaction(...args);
     const createSstpRouter = (...args) => context.createSstpRouter(...args);
+    const readSstp = (...args) => context.readSstp(...args);
+    const sstpEnsurePath = (...args) => context.sstpEnsurePath(...args);
     const assertId = (...args) => context.assertId(...args);
     const chrIpNumber = (...args) => context.chrIpNumber(...args);
     const isIpv4 = (...args) => context.isIpv4(...args);
@@ -86,20 +89,32 @@ export function createTunnelConnection(context) {
             await applyExitConfig(config, draft.name, target || null, !target, tag, session);
         } else {
             const profile = JSON.parse(result.config);
+            const managed = draft.targetKind === 'agent-interface';
+            const previous = managed ? [...(await readSstp(session)).values()].find(row => matchesAgentPeer(row, draft.connection, draft.targetId, draft.node.id)) : null;
             const ca = result.ca ? await importTunnelCa(session, result.ca) : '';
-            const capabilities = await sstpCapabilities(session);
+            const capabilities = await sstpCapabilities(session, previous);
             const data = new Map(Object.entries({
-                name: draft.name, alias: draft.values.name || draft.node.label, endpoint: profile.endpoint,
+                name: previous?.row.name || (managed ? 'sstp-' + draft.node.id : draft.name),
+                alias: draft.values?.name || draft.node.label, endpoint: profile.endpoint,
                 port: String(profile.port), user: profile.user, password: profile.password,
-                auth: 'mschap2', ca, verify: true, mtu: String(draft.values.mtu || 1460),
-                mru: String(draft.values.mtu || 1460), keepalive: '60', dns: draft.values.dns || '1.1.1.1',
-                gateway: draft.values.gateway, uplink: draft.values.uplink, lan: '', notes: ''
+                auth: 'mschap2', ca, verify: true, mtu: String(profile.mtu || draft.values?.mtu || 1460),
+                mru: String(profile.mtu || draft.values?.mtu || 1460), keepalive: String(profile.keepalive ?? 60),
+                dns: draft.values?.dns || previous?.dns || '1.1.1.1',
+                gateway: draft.values?.gateway || previous?.gateway, uplink: draft.values?.uplink || previous?.uplink,
+                lan: previous?.lan.join(', ') || '', notes: previous?.notes || ''
             }));
-            const { config, fields, password } = parseSstpForm(data, null, capabilities);
-            config.id = draft.sstpId ||= config.id;
-            config.serverExit = provisionedServerExit(draft);
+            if (previous?.fallback) data.set('fallback', true);
+            const { config, fields, password } = parseSstpForm(data, previous, { ...capabilities, managedPeer: managed });
+            config.id = previous?.id || (draft.sstpId ||= config.id);
+            config.serverExit = { ...provisionedServerExit(draft), ...(managed ? { parent_id: draft.targetId } : {}) };
             fields.comment = SSTP_OWN + JSON.stringify(config);
-            await sstpTransaction(undo => createSstpRouter(session, config, fields, password, undo));
+            await sstpTransaction(async undo => {
+                if (!previous) return createSstpRouter(session, config, fields, password, undo);
+                const path = sstpRowPath('/interface/sstp-client', previous.row);
+                await sstpApi(session, path, 'PATCH', { disabled: 'yes' });
+                await sstpEnsurePath(session, config, undo, false, fields.name);
+                await sstpApi(session, path, 'PATCH', { ...fields, password, disabled: 'no' });
+            });
         }
     }
 
@@ -193,12 +208,7 @@ export function createTunnelConnection(context) {
             } catch {
                 throw new Error('نام اینترفیس خروجی peer روی روتر استفاده شده است؛ هیچ اینترفیس موجودی تغییر نکرد.');
             }
-            const registered = metadata.serverExit;
-            const wrongServer = registered?.host && (registered.host !== draft.connection.host
-                || Number(registered.port) !== Number(draft.connection.port));
-            const parent = registered?.parent_id || metadata.serverParentExitId;
-            const peerId = metadata.serverPeerId || (parent ? registered?.id : '');
-            if (peerId !== draft.node.id || wrongServer || (parent && parent !== draft.targetId)
+            if (!matchesAgentPeer(metadata, draft.connection, draft.targetId, draft.node.id)
                 || candidate['private-key'] !== config.settings['private-key']) {
                 throw new Error('اینترفیس موجود با خروجی peer مطابقت ندارد؛ هیچ اینترفیس موجودی تغییر نکرد.');
             }

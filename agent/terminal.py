@@ -17,7 +17,7 @@ MENU = (
     ("8", "Reset all nodes", "Remove all nodes; keep management settings", "danger"),
     ("9", "Uninstall ExitFlow", "Remove nodes, management services and installed files", "danger"),
     ("l", "Setup Link", "Print the ExitFlow dashboard enrollment link", "normal"),
-    ("s", "Status", "Restart, stop or inspect the ExitFlow agent service", "normal"),
+    ("s", "Status", "Start, restart, stop or inspect the ExitFlow agent service", "normal"),
     ("q", "Exit", "Return to the shell", "normal"),
 )
 
@@ -25,6 +25,7 @@ STATUS_MENU = (
     ("1", "Restart", "Restart the ExitFlow agent service", "normal"),
     ("2", "Stop", "Stop the ExitFlow agent service", "danger"),
     ("3", "Status", "Follow live HTTP server logs; Ctrl+C returns here", "normal"),
+    ("4", "Start", "Start the ExitFlow agent service", "normal"),
     ("q", "Back", "Return to the main menu", "normal"),
 )
 

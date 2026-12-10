@@ -100,6 +100,11 @@ export function createSstpCore(context) {
             && (+match[1] > 7 || (+match[1] === 7 && +match[2] >= 15)));
     }
 
+    function verifyPrivateEndpoint(ip) {
+        return isIpv4(ip) && ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']
+            .some(prefix => sstpPrefix(prefix).contains(ip));
+    }
+
     function parseSstpForm(data, previous, capabilities) {
         const get = name => String(data.get(name) || '').trim();
         const number = (name, min, max) => {
@@ -121,7 +126,8 @@ export function createSstpCore(context) {
         if (!/^[\w.-]{1,30}$/.test(name) || isClientRouteTarget(name) || !user || (!previous && !password)) {
             throw new Error('نام اینترفیس، نام کاربری یا رمز عبور نامعتبر است.');
         }
-        if (!sstpPublicIp(endpoint) || !sstpPublicIp(dns) || !isIpv4(gateway)
+        const privateEndpoint = capabilities.managedPeer && verifyPrivateEndpoint(endpoint);
+        if ((!sstpPublicIp(endpoint) && !privateEndpoint) || !sstpPublicIp(dns) || !isIpv4(gateway)
             || ['0.0.0.0', '255.255.255.255', endpoint].includes(gateway)
             || !capabilities.uplinks.some(row => row.name === uplink) || !/^[^%@,\s]+$/.test(uplink)) {
             throw new Error('IPv4 سرور، DNS یا Gateway و اینترفیس مستقیم را بررسی کنید.');
@@ -133,11 +139,12 @@ export function createSstpCore(context) {
             throw new Error('روش احراز هویت یا CA در دسترس نیست.');
         }
         const verify = data.has('verify');
+        if (privateEndpoint && !verify) throw new Error('Endpoint خصوصی SSTP به بررسی گواهی نیاز دارد.');
         if (ca && !verify) throw new Error('انتخاب CA به بررسی گواهی TLS نیاز دارد.');
         if (auth === 'pap' && !verify) throw new Error('PAP به بررسی گواهی TLS نیاز دارد.');
         const sni = data.has('sni');
         if (sni && !capabilities.sni) throw new Error('این نسخه RouterOS از SNI پشتیبانی نمی‌کند.');
-        const id = previous?.id || 'ef-sstp-' + crypto.randomUUID().replaceAll('-', '').slice(0, 12);
+        const id = previous?.id || 'ef-sstp-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), n => n.toString(16).padStart(2, '0')).join('');
         const port = number('port', 1, 65535);
         const config = { id, endpoint, host: host === endpoint ? '' : host, port, gateway, uplink, dns, ca, lan,
             alias: get('alias'), notes: get('notes'), fallback: data.has('fallback') };

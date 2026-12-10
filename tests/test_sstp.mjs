@@ -364,7 +364,10 @@ test('older server exits match by endpoint, port and owned interface name', asyn
     assert.deepEqual(plan.map(item => item.id), ['ef12345678']);
 });
 
-test('SSTP deletion removes the linked server exit before deleting the router interface', async () => {
+test('SSTP deletion removes the linked server exit before deleting the router interface', async (t) => {
+    const originalFeedback = window.exitflowFeedback;
+    window.exitflowFeedback = { confirm: async () => true };
+    t.after(() => { window.exitflowFeedback = originalFeedback; });
     for (const fail of [false, true]) {
     const removed = [];
     const { ctx, get, calls } = fixture({ interfaces: [config()],
@@ -681,6 +684,27 @@ test('SSTP provisioning preserves the server association with a custom interface
     const saved = [...(await service.readSstp(draft.session)).values()][0];
     assert.equal(saved.row.name, 'custom-sstp');
     assert.equal(saved.serverExit.id, 'ef12345678');
+});
+
+test('linked SSTP peer creates one CHR client and reuses it when endpoint and keepalive change', async () => {
+    const { service, get } = fixture();
+    const draft = { session: service.sstpSession(), protocol: 'sstp', targetKind: 'agent-interface', targetId: 'ef00000001',
+        connection: { id: 1, host: 'server.example', port: 8443 }, node: { id: 'ef12345678', label: 'Peer' },
+        values: { gateway: '192.168.1.1', uplink: 'ether1', dns: '1.1.1.1' } };
+    const profile = { endpoint: '203.0.113.8', port: 443, user: 'user', password: 'secret', keepalive: 60 };
+    await service.connectProvisionedTunnel(draft, { config: JSON.stringify(profile) });
+    const [first] = [...(await service.readSstp(draft.session)).values()];
+    assert.equal(first.serverExit.parent_id, draft.targetId);
+    await service.connectProvisionedTunnel({ ...draft, values: {} },
+        { config: JSON.stringify({ ...profile, endpoint: '203.0.113.9', port: 8443, keepalive: 80 }) });
+    const [updated] = [...(await service.readSstp(draft.session)).values()];
+    assert.equal(get(path).length, 1);
+    assert.equal(updated.id, first.id);
+    assert.equal(updated.row['keepalive-timeout'], '80');
+    assert.equal(updated.endpoint, '203.0.113.9');
+    assert.equal(updated.port, '8443');
+    assert.equal(updated.uplink, 'ether1');
+    assert.equal(updated.row['add-default-route'], 'no');
 });
 
 test('WireGuard deletion removes server exits first and retains the interface when the server fails', async () => {

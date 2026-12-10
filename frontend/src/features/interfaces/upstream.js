@@ -11,14 +11,24 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
         apiList('/ip/firewall/nat?.proplist=chain,action,out-interface,disabled,src-address,dst-address,src-address-list,dst-address-list'),
         apiList('/ip/firewall/address-list?list=MVIPs&.proplist=address,disabled')
     ]);
+    const knownWireGuard = interfaces.some(iface => iface.name === name);
+    const sstpConfigs = runtime.readSstp ? await runtime.readSstp(session).catch(error => {
+        if (!knownWireGuard) throw error;
+        runtime.assertInterfaceSession?.(session);
+        return new Map();
+    }) : new Map();
+    const sstpInterfaces = [...sstpConfigs.values()].filter(config => config.serverExit?.parent_id);
+    const sstp = sstpInterfaces.find(config => config.row.name === name && !isTrue(config.row.disabled));
     if (isNodeOnlyPeer(interfaces.find(iface => iface.name === name))) {
         throw new Error('برای مسیر Mullvad، از Peer با حالت کل اینترنت IPv4 استفاده کنید.');
     }
-    if (/^mv-wg-/i.test(name) || !interfaces.some(iface => iface.name === name && !isTrue(iface.disabled))) {
-        throw new Error('یک اینترفیس WireGuard فعال انتخاب کنید.');
+    if (/^mv-wg-/i.test(name) || (!sstp && !interfaces.some(iface => iface.name === name && !isTrue(iface.disabled)))) {
+        throw new Error('یک اینترفیس WireGuard یا SSTP فعال انتخاب کنید.');
     }
     const uplinks = new Set(interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)).map(iface => iface.name));
-    const selectedPeers = peers.filter(peer => peer.interface === name && !isTrue(peer.disabled));
+    for (const config of sstpInterfaces) uplinks.add(config.row.name);
+    const selectedPeers = sstp ? [{ 'endpoint-address': sstp.endpoint }] :
+        peers.filter(peer => peer.interface === name && !isTrue(peer.disabled));
     if (!selectedPeers.length) throw new Error('اینترفیس انتخاب‌شده باید حداقل یک Peer فعال داشته باشد.');
     const endpointsOf = peer => [peer['endpoint-address'], peer['current-endpoint-address']].map(ipOnly).filter(isIpv4);
     const relayOwners = new Map(peers.filter(peer => /^mv-wg-/.test(peer.interface) && !isTrue(peer.disabled))

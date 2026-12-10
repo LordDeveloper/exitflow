@@ -325,7 +325,14 @@ export function createSstpPolicy(context) {
         if (memberships.some(row => row.list === id)) {
             throw new Error('ابتدا مسیر همهٔ دستگاه‌های این اینترفیس را در تب کلاینت‌ها تغییر دهید.');
         }
-        if (!window.confirm('اینترفیس SSTP، مسیرها و خروجی وابستهٔ آن روی سرور حذف شوند؟')) return;
+        const routes = await sstpList(session, SSTP_ROUTE);
+        if (routes.some(row => row.gateway === config.row.name && !isTrue(row.disabled)
+            && row['routing-table'] === 'mv2tr')) {
+            throw new Error('ابتدا مسیر Mullvad را به اینترفیس دیگری منتقل کنید.');
+        }
+        if (!await window.exitflowFeedback?.confirm('اینترفیس SSTP، مسیرها و خروجی وابستهٔ آن روی سرور حذف شوند؟', {
+            title: 'حذف Peer', acceptLabel: 'حذف', destructive: true,
+        })) return;
         const serverExits = await serverExitsForRemoval({ protocol: 'sstp', name: config.row.name,
             serverExit: config.serverExit, endpoint: config.endpoint, port: config.port });
         const path = sstpRowPath(SSTP_PATH, config.row);

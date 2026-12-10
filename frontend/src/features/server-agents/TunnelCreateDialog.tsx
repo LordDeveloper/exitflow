@@ -13,7 +13,7 @@ export function TunnelCreateDialog() {
     return () => window.removeEventListener('exitflow:tunnel-open', show);
   }, []);
   // Keep a pending request mounted so reopening preserves its retry fields.
-  return controller && <TunnelForm key={controller.protocol + ':' + controller.targetName} controller={controller} open={open} close={(discard) => { setOpen(false); if (discard) setController(null); }} />;
+  return controller && <TunnelForm key={controller.protocol + ':' + Boolean(controller.serverNode) + ':' + (controller.targetId || controller.targetName)} controller={controller} open={open} close={(discard) => { setOpen(false); if (discard) setController(null); }} />;
 }
 
 function TunnelForm({ controller, open, close }: { controller: TunnelController; open: boolean; close: (discard: boolean) => void }) {
@@ -40,7 +40,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
   const [state, setState] = useState(controller.getState);
   const sstp = controller.protocol === 'sstp';
   const target = Boolean(controller.targetId || controller.targetName);
-  const serverInterface = !sstp && !target;
+  const serverInterface = controller.serverNode || (!sstp && !target);
   const managedPeer = controller.targetKind === 'agent-interface';
   const needsEndpoint = !managedPeer && !serverInterface && addresses[Number(address)]?.needsEndpoint && address !== '';
 
@@ -126,7 +126,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
          {!target && input('node_label', 'نام نمایشی node', { maxLength: 60, placeholder: 'مثلاً Amsterdam primary', autoComplete: 'off' })}
          {!target && !serverInterface && input('name', 'نام اینترفیس روی روتر (اختیاری)', { pattern: '[A-Za-z0-9._\\-]{1,30}', maxLength: 30, placeholder: 'خودکار', autoComplete: 'off' })}
         {controller.targetKind === 'agent-interface' && input('peer_label', 'نام نمایشی Peer', { dir: 'auto', maxLength: 60, placeholder: 'پیش‌فرض: آدرس خروجی' })}
-        {managedPeer && <div>مقصدهای مجاز CHR
+        {managedPeer && !sstp && <div>مقصدهای مجاز CHR
           <DialogPicker name="allowed_mode" label="مقصدهای مجاز CHR" value={allowedMode} disabled={busy || locked}
             onChange={setAllowedMode} options={[
               { value: 'node', label: 'فقط آدرس تونلی نود (/32)' },
@@ -136,28 +136,32 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
         </div>}
         {target && controller.targetKind !== 'agent-interface'  && input('allowed_address', 'مقصدهای این peer (Allowed IPs)', { defaultValue: '0.0.0.0/0', required: true })}
       </div>
-      {sstp && <div className="tunnel-router-path"><div className="tunnel-fields">
-        <label>مسیر اینترنت مستقیم <select name="uplink" required disabled={busy} value={uplink} onChange={(event) => { const value = event.currentTarget.value; setUplink(value); setGateway(preferredPath(paths.choices, value)?.gateway || ''); }}><option value="">انتخاب مسیر اینترنت</option>{paths.uplinks.map((name) => <option key={name}>{name}</option>)}</select></label>
+      {sstp && !serverInterface && <div className="tunnel-router-path"><div className="tunnel-fields">
+        <div>مسیر اینترنت مستقیم
+          <DialogPicker label="اینترنت خروجی CHR" name="uplink" placeholder="انتخاب مسیر" disabled={busy} value={uplink}
+            options={paths.uplinks.map(name => ({ value: name, label: name }))} searchable
+            onChange={value => { setUplink(value); setGateway(preferredPath(paths.choices, value)?.gateway || ''); }} />
+        </div>
         <label>دروازهٔ اینترنت <input name="gateway" dir="ltr" placeholder="192.168.1.1" required disabled={busy} value={gateway} onChange={(event) => setGateway(event.currentTarget.value)} /></label>
       </div><small>مسیر اتصال روتر به سرور؛ از مسیر فعال اینترنت تشخیص داده می‌شود و قابل تغییر است.</small></div>}
       <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}><summary>تنظیمات اختیاری اتصال</summary><div className="tunnel-fields">
         {(serverInterface || managedPeer) && <>
           <label>Endpoint اتصال CHR<input name="endpoint" dir="ltr" maxLength={253}
             placeholder={defaults?.endpoint ?? 'تشخیص خودکار'} disabled={busy || locked} />
-            <small>{managedPeer ? 'خالی: از نود به ارث می‌رسد.' : 'آدرس یا نام میزبان سرور تونل را هم می‌توانید وارد کنید.'}</small>
+            <small>{managedPeer ? 'خالی: از نود به ارث می‌رسد.' : sstp ? 'در SSTP از IPv4 منطبق با گواهی سرور استفاده کنید.' : 'آدرس یا نام میزبان سرور تونل.'}</small>
           </label>
           {input('endpoint_port', 'پورت Endpoint اتصال CHR', { type: 'number', min: 1, max: 65535, placeholder: defaults ? String(defaults.port) : 'پورت شنود نود' })}
-          {input('keepalive', 'Persistent Keepalive (ثانیه)', { type: 'number', min: 0, max: 65535, placeholder: String(defaults?.keepalive ?? 25) })}
+          {input('keepalive', 'Persistent Keepalive (ثانیه)', { type: 'number', min: sstp ? 5 : 0, max: sstp ? 3600 : 65535, placeholder: String(defaults?.keepalive ?? (sstp ? 60 : 25)) })}
         </>}
-        {!managedPeer && input('port', 'پورت شنود سرور', { type: 'number', min: 1, max: 65535, placeholder: 'انتخاب خودکار پورت آزاد' })}
+        {(!managedPeer || sstp) && input('port', 'پورت شنود سرور', { type: 'number', min: 1, max: 65535, placeholder: 'انتخاب خودکار پورت آزاد' })}
         {!target && input('mtu', 'MTU', { type: 'number', min: 1280, max: 1500, placeholder: 'مقدار مناسب پروتکل' })}
         {!target && <label>DNS <input name="dns" dir="ltr" placeholder="1.1.1.1" disabled={busy || locked} /><small>{sstp ? 'یک IPv4 عمومی DNS.' : 'یک یا دو IPv4 برای DNS این خروجی، جداشده با ویرگول.'}</small></label>}
         {!serverInterface && <label>Address روتر در تونل <input name="client_address" dir="ltr" placeholder="10.245.0.2/30" disabled={busy || locked} /><small>خالی: انتخاب خودکار شبکهٔ خصوصی بدون تداخل؛ مقدار دستی یک آدرس میزبان با /30 یا /32 است.</small></label>}
-        {sstp && input('username', 'نام کاربری (اختیاری)', { maxLength: 128, autoComplete: 'off', placeholder: 'ساخت خودکار' })}
-        {sstp && input('password', 'رمز عبور (اختیاری)', { type: 'password', maxLength: 256, autoComplete: 'new-password', placeholder: 'ساخت خودکار' })}
+        {sstp && !serverInterface && input('username', 'نام کاربری (اختیاری)', { maxLength: 128, autoComplete: 'off', placeholder: 'ساخت خودکار' })}
+        {sstp && !serverInterface && input('password', 'رمز عبور (اختیاری)', { type: 'password', maxLength: 256, autoComplete: 'new-password', placeholder: 'ساخت خودکار' })}
       </div></details></div>
       <footer className="interface-edit-footer"><p id="tunnelCreateStatus" role="status" aria-live="polite">{status}</p><div className="interface-edit-actions">
-        <button type="submit" className="success" disabled={busy || loading || !ready || !server || (!locked && !serverInterface && !address)}>{state.nodeId ? 'تلاش مجدد اتصال روتر' : locked ? serverInterface ? 'تلاش مجدد ساخت اینترفیس' : 'تلاش مجدد ساخت و اتصال' : target ? 'افزودن peer' : serverInterface ? 'ساخت اینترفیس روی سرور' : 'ساخت روی سرور و اتصال روتر'}</button>
+        <button type="submit" className="success" disabled={busy || loading || !ready || !server || (sstp && !serverInterface && !uplink) || (!locked && !serverInterface && !address)}>{state.nodeId ? 'تلاش مجدد اتصال روتر' : locked ? serverInterface ? 'تلاش مجدد ساخت اینترفیس' : 'تلاش مجدد ساخت و اتصال' : target ? 'افزودن peer' : serverInterface ? 'ساخت اینترفیس روی سرور' : 'ساخت روی سرور و اتصال روتر'}</button>
         <button type="button" disabled={busy} onClick={dismiss}>بستن</button>
         {locked && <button type="button" disabled={busy} onClick={() => { controller.abandon(); close(true); }}>صرف‌نظر از اتصال روتر</button>}
       </div></footer>

@@ -1,3 +1,5 @@
+import type { AgentServer } from '../server-agents/types';
+
 export type SstpAction = 'connect' | 'disconnect' | 'restart' | 'repair' | 'delete';
 export type SstpTool = 'probe' | 'diagnose' | 'benchmark';
 export interface PathChoice { uplink: string; gateway: string; distance: number }
@@ -11,8 +13,8 @@ export interface SstpEditorData {
   cas: string[];
 }
 export interface SstpCard {
-  id: string; name: string; disabled: boolean; state: string;
-  connection: string; traffic: string; probe: string; detail: string;
+  id: string; serverExit?: { id: string; parent_id?: string; host?: string; port?: number; serverId?: string | number }; name: string; disabled: boolean; state: string;
+  local?: string; connection: string; traffic: string; probe: string; detail: string;
 }
 export interface SstpSnapshot { monitoring: boolean; busy: boolean; cards: SstpCard[] }
 export interface SstpSession {
@@ -30,6 +32,9 @@ declare global {
       getSnapshot: () => SstpSnapshot;
       refresh: () => Promise<boolean>;
       create: () => Promise<void>;
+      managePeer: (server: AgentServer, parentId: string, peerId: string,
+        action: 'attach' | 'route' | 'start' | 'stop' | 'restart' | 'remove', path?: { uplink: string; gateway: string }) => Promise<void>;
+      mullvad: (id: string) => Promise<void>;
       clients: () => void;
       addClient: (id: string) => void;
       wireguards: () => string[];

@@ -176,6 +176,27 @@ class AgentTests(unittest.TestCase):
         self.assertIn(f"ExecStopPost={new} down %i", (units / "exitflow-exit@.service").read_text())
         mocked.assert_any_call("systemctl", "restart", "exitflow-agent.service")
 
+    def test_exit_units_follow_agent_and_keep_only_enabled_exits(self):
+        units = self.root / "units"
+        old = units / "multi-user.target.wants"
+        old.mkdir(parents=True)
+        template = units / "exitflow-exit@.service"
+        enabled = old / "exitflow-exit@ef00000001.service"
+        enabled.symlink_to("../exitflow-exit@.service")
+        unrelated = old / "exitflow-exit@ef00000002.service"
+        unrelated.symlink_to("../other.service")
+        with patch.object(agent, "SYSTEMD_DIR", units):
+            agent.configure_exit_units()
+            agent.configure_exit_units()
+        text = template.read_text()
+        self.assertIn("After=network-online.target exitflow-agent.service", text)
+        self.assertIn("Requisite=exitflow-agent.service", text)
+        self.assertIn("PartOf=exitflow-agent.service", text)
+        self.assertIn("WantedBy=exitflow-agent.service", text)
+        wanted = units / "exitflow-agent.service.wants"
+        self.assertEqual(list(wanted.iterdir()), [wanted / enabled.name])
+        self.assertEqual((wanted / enabled.name).resolve(), template)
+
     def assert_restart_lock_scope(self):
         # HTTP shutdown/startup must be able to use the request lock, while a
         # second installer or updater must still be excluded through restart.
@@ -480,15 +501,25 @@ class AgentTests(unittest.TestCase):
             self.assertEqual([call.args for call in command.call_args_list[-2:]], [service_call, service_call])
         self.assertEqual(binary.read_bytes(), original)
 
+        units = self.root / "units"
+        units.mkdir()
+        (units / "exitflow-exit@.service").touch()
+        self.enterContext(patch.object(agent, "SYSTEMD_DIR", units))
+        systemd_calls = []
+
         def update_command(*args, **kwargs):
-            if args == service_call:
-                self.assert_restart_lock_scope()
+            if args[0] == "systemctl":
+                systemd_calls.append(args)
+                if args == service_call:
+                    self.assert_restart_lock_scope()
                 return subprocess.CompletedProcess([], 0, "")
             return new_version if args[2] != str(binary) else old_version
 
         with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
                 patch.object(agent, "command", side_effect=update_command):
             self.assertTrue(agent.update_binary())
+        self.assertEqual(systemd_calls, [("systemctl", "daemon-reload"), service_call])
+        self.assertIn("PartOf=exitflow-agent.service", (units / "exitflow-exit@.service").read_text())
         self.assertEqual(binary.read_bytes(), candidate)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
 
@@ -772,6 +803,48 @@ class AgentTests(unittest.TestCase):
     def test_sstp_prefers_443_and_allows_listener_on_another_ipv4(self):
         self.provisioning_host(listeners="LISTEN 0 128 203.0.113.9:443 0.0.0.0:*\n")
         self.assertEqual(agent.select_port([], "sstp", "203.0.113.8", "203.0.113.8", None), 443)
+
+    def test_sstp_node_creates_isolated_peer_and_restarts_with_inherited_defaults(self):
+        command = self.provisioning_host()
+
+        def make_tls(directory, endpoint):
+            for filename in ("ca.pem", "server.pem", "server.key"):
+                (directory / filename).write_text(endpoint)
+            return str(directory / "server.pem"), str(directory / "server.key")
+
+        with patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")), \
+                patch.object(agent, "generate_tls", side_effect=make_tls), patch.object(agent, "validate_sstp_certificate"):
+            group_request = {"action": "create", "server_interface": True, "protocol": "sstp", "label": "Node",
+                             "request_id": "8" * 32, "endpoint_port": 8443, "keepalive": 90}
+            node = agent.operate(group_request)
+            self.assertEqual(node["id"], agent.operate(group_request)["id"])
+            self.assertFalse(agent.node_dir(node).exists())
+            payload = {"action": "create", "protocol": "sstp", "parent_id": node["id"], "label": "Peer",
+                       **self.addresses[0], "request_id": "9" * 32}
+            peer = agent.operate(payload)
+            self.assertEqual(peer["id"], agent.operate(payload)["id"])
+            self.assertEqual(peer["kind"], "peer")
+            self.assertEqual(peer["parent_id"], node["id"])
+            profile = json.loads(agent.operate({"action": "export", "id": peer["id"]})["config"])
+            self.assertEqual((profile["port"], profile["keepalive"]), (8443, 90))
+            slots = agent.list_interfaces()["peer_slots"]
+            self.assertFalse(next(slot["available"] for slot in slots if slot["address"] == peer["address"]))
+            with self.assertRaises(agent.ExitConflict):
+                agent.operate({**payload, "request_id": "a" * 32})
+            with self.assertRaises(agent.ExitConflict):
+                agent.operate({"action": "remove", "id": node["id"]})
+            agent.operate({"action": "update", "id": node["id"], "endpoint": "203.0.113.99", "keepalive": 77})
+            agent.operate({"action": "restart", "id": peer["id"]})
+            fresh = agent.operate({"action": "export", "id": peer["id"]})
+            refreshed = json.loads(fresh["config"])
+            self.assertEqual((refreshed["endpoint"], refreshed["keepalive"], refreshed["password"]),
+                             ("203.0.113.99", 77, profile["password"]))
+            self.assertEqual(fresh["ca"], "203.0.113.99")
+            agent.firewall(peer, True)
+            self.assertTrue(any("-C" in call.args and peer["id"] + "+" in call.args for call in command.call_args_list))
+            with patch.object(agent, "down"):
+                agent.operate({"action": "remove", "id": peer["id"]})
+            self.assertEqual(agent.operate({"action": "remove", "id": node["id"]}), {"removed": node["id"]})
 
     def test_multiple_sstp_exits_can_share_an_address_on_distinct_ports(self):
         self.provisioning_host()

@@ -235,6 +235,17 @@ async function tunnelCreation() {
       .find(button => button.textContent === 'فقط آدرس تونلی نود (/32)')!.click());
     await act(async () => peerForm.requestSubmit());
     check(submissions.at(-1)?.allowed_mode === 'node', 'Allowed destinations can be changed inside the modal');
+    await act(async () => [...peerForm.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
+    current = true;
+    await act(async () => window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', {
+      detail: { ...controller, protocol: 'sstp', serverNode: true },
+    })));
+    const sstpNode = document.getElementById('tunnelCreateForm') as HTMLFormElement;
+    check(sstpNode.closest('dialog')?.matches(':modal') && sstpNode.textContent?.includes('SSTP'), 'SSTP node creation uses the same modal');
+    check(!sstpNode.elements.namedItem('address') && !sstpNode.elements.namedItem('gateway'),
+      'SSTP node creation does not allocate a peer IP or select a CHR route');
+    await act(async () => sstpNode.requestSubmit());
+    check(!Object.hasOwn(submissions.at(-1)!, 'address'), 'SSTP node form submits without an IP allocation');
     results.push('Server interface creation without egress allocation and persistent per-peer IP selection');
   } finally {
     await act(async () => root.render(null));
@@ -261,17 +272,31 @@ async function agentNodeLifecycle() {
   window.exitflowServers = { ...originalServers, getServers: () => servers,
     read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id),
     request: async (_id, fields) => { request = fields; } };
+  const routerSnapshot = { session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
+  let peerInterface: string | undefined;
   window.exitflowInterfaces = { ...originalInterfaces,
-    snapshot: () => ({ session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] }),
-    manageAgentPeer: async (_session, _server, _parent, id, action) => { request = { id, action }; } };
+    snapshot: () => routerSnapshot,
+    refresh: async () => {
+      window.dispatchEvent(new CustomEvent('exitflow:interfaces', { detail: { ...routerSnapshot, cards: [{
+        id: '*1', name: 'ef87654321', serverId: servers[0]!.id, serverHost: 'old.example', serverPort: 9443,
+        serverPeerId: peer.id, serverParentExitId: parent.id, handshake: '10s',
+      }] } }));
+      return true;
+    },
+    manageAgentPeer: async (_session, _server, _parent, id, action, name) => {
+      request = { id, action };
+      peerInterface = name;
+    } };
   try {
     await act(async () => root.render(<NodeManagement />));
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
     await act(async () => container.querySelector<HTMLButtonElement>('.node-actions button')!.click());
     const peers = container.querySelector<HTMLDialogElement>('.node-peer-dialog')!;
     check(peers.matches(':modal') && peers.textContent?.includes('Peer A'), 'Peers open in the native top layer');
+    check(peers.textContent?.includes('10s') && !peers.textContent.includes('به این روتر متصل نشده است.'),
+      'Opening peers reads CHR interfaces and recognizes the saved link after an enrollment address change');
     await act(async () => peers.querySelector<HTMLButtonElement>('[data-icon="restart"]')!.click());
-    check(request?.action === 'restart' && request.id === peer.id, 'Peer restart targets the selected server peer');
+    check(request?.action === 'restart' && request.id === peer.id && peerInterface === 'ef87654321', 'Peer restart targets the selected server peer and its CHR interface');
     await act(async () => peers.querySelector<HTMLButtonElement>('[data-icon="edit"]')!.click());
     const editor = container.querySelector<HTMLDialogElement>('[aria-labelledby="nodeEditTitle"]')!;
     check(editor.matches(':modal') && editor.querySelector('input')?.value === peer.label, 'Peer name opens in a modal form');

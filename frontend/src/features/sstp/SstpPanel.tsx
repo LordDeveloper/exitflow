@@ -3,7 +3,7 @@ import { SstpEditor } from './SstpEditor';
 import { SstpTools } from './SstpTools';
 import type { SstpAction, SstpEditorData, SstpSession } from './types';
 
-export function SstpPanel() {
+export function SstpPanel({ individualOnly = false }: { individualOnly?: boolean }) {
   const bridge = window.exitflowSstp;
   const [snapshot, setSnapshot] = useState(bridge.getSnapshot);
   const [status, setStatus] = useState('');
@@ -62,12 +62,12 @@ export function SstpPanel() {
   const act = (id: string, action: SstpAction) => void run(async (session) => { await session.action(id, action); });
   return <>
     <section className="card">
-      <div className="relay-board-head"><h2>SSTP Interfaces</h2><div className="section-actions">
+      <div className="relay-board-head"><h2>{individualOnly ? 'اتصال‌های مستقل SSTP' : 'اینترفیس‌های SSTP'}</h2><div className="section-actions">
         <button type="button" className="success compact" disabled={busy || !snapshot.monitoring} onClick={() => void run(async () => { await bridge.create(); })}>ایجاد اینترفیس جدید</button>
         <button type="button" className="info compact" disabled={busy} onClick={() => void bridge.refresh()}>همگام‌سازی</button>
       </div></div>
       <p role="status">{status}</p>
-      <div className="client-cards" data-empty="اینترفیس SSTP مدیریت‌شده‌ای وجود ندارد.">{snapshot.cards.map((card) => <article key={card.id} className="client-card">
+      <div className="client-cards" data-empty="اینترفیس SSTP مدیریت‌شده‌ای وجود ندارد.">{snapshot.cards.filter(card => !individualOnly || !card.serverExit?.parent_id).map((card) => <article key={card.id} className="client-card">
         <div className="relay-board-head"><strong>{card.name}</strong><span>{card.state}</span></div>
         <p dir="ltr">{card.connection}</p><p dir="ltr">{card.traffic}</p><p dir="ltr">{card.probe}</p><p>{card.detail}</p>
         <div className="section-actions">

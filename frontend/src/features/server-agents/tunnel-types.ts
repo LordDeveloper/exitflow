@@ -3,6 +3,7 @@ import type { PathChoice } from '../sstp/types';
 
 export interface TunnelController {
   protocol: 'wireguard' | 'sstp';
+  serverNode?: boolean;
   targetName: string;
   targetId?: string;
   targetKind?: 'interface' | 'peer' | 'agent-interface';

@@ -28,7 +28,7 @@ export function createSstpRuntime(context) {
         if (!live.monitoring) return false;
         if (live.sstpReading) return live.sstpReading;
         const now = Date.now();
-        if (!force && now - live.sstpLastRead < (live.navigationSnapshot.tab === 'sstp' ? 6000 : 30000)) {
+        if (!force && now - live.sstpLastRead < (live.navigationSnapshot.tab === 'nodes' ? 6000 : 30000)) {
             return true;
         }
         const session = sstpSession();
@@ -36,7 +36,7 @@ export function createSstpRuntime(context) {
         const pending = (async () => {
             try {
                 const interfaces = await readSstp(session);
-                const visible = live.navigationSnapshot.tab === 'sstp';
+                const visible = live.navigationSnapshot.tab === 'nodes';
                 const [counters, addresses] = visible && interfaces.size ? await Promise.all([
                     sstpList(session, '/interface?.proplist=name,rx-byte,tx-byte,running'),
                     sstpList(session, '/ip/address?.proplist=address,network,interface,dynamic,disabled')
@@ -124,7 +124,7 @@ export function createSstpRuntime(context) {
             const metric = (key, rate) => stats[key] == null ? '—' : formatBytes(stats[key]) + (rate ? '/s' : '');
             const assigned = clientsForPeer(id).length;
             return {
-                id, disabled, name: config.alias ? config.alias + ' · ' + config.row.name : config.row.name,
+                id, disabled, local: stats.local, serverExit: config.serverExit, name: config.alias ? config.alias + ' · ' + config.row.name : config.row.name,
                 state: disabled ? 'غیرفعال' : stats.running ? 'متصل' : 'در انتظار اتصال',
                 connection: (config.host ? config.host + ' · ' : '') + config.endpoint + ':' + config.port
                     + ' · Local ' + (stats.local || '—') + ' · Peer ' + (stats.remote || '—'),
@@ -140,6 +140,24 @@ export function createSstpRuntime(context) {
         getSnapshot: sstpSnapshot,
         refresh: () => refreshSstp(true),
         create: () => openTunnelCreate('sstp'),
+        async managePeer(...args) {
+            if (!live.monitoring || live.busy) throw new Error('ابتدا به CHR وصل شوید یا منتظر پایان عملیات جاری بمانید.');
+            const session = sstpSession();
+            setBusy(true);
+            try { return await context.manageSstpPeer(...args); }
+            finally { if (sstpSessionCurrent(session)) setBusy(false); paintSstp(); }
+        },
+        async mullvad(id) {
+            if (!live.monitoring || live.busy) throw new Error('ابتدا به CHR وصل شوید یا منتظر پایان عملیات جاری بمانید.');
+            const session = sstpSession();
+            setBusy(true);
+            try {
+                const config = (await readSstp(session)).get(id);
+                if (!config?.serverExit?.parent_id) throw new Error('Peer نود SSTP پیدا نشد.');
+                await context.saveMullvadUpstream(config.row.name, session);
+                await context.loadInterfacePanel({}, session);
+            } finally { if (sstpSessionCurrent(session)) setBusy(false); paintSstp(); }
+        },
         clients: () => showTab('clients'),
         addClient: id => openAddClientModal(id),
         wireguards: () => live.wgCatalog.filter(row => !row.disabled).map(row => row.name),

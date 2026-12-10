@@ -225,7 +225,7 @@ def accel_binary():
 
 def select_pool(current, client_address=None):
     routes = json.loads(command("ip", "-j", "-4", "route", "show", "table", "all").stdout)
-    used = [ipaddress.ip_network(row["pool"]) for row in current]
+    used = [ipaddress.ip_network(row["pool"]) for row in current if row.get("pool")]
     for route in routes:
         destination = route.get("dst", "default")
         try:
@@ -350,7 +350,7 @@ def select_port(current, proto, address, endpoint, value):
         host, _, port = columns[3].rpartition(":")
         if port.isdecimal() and (proto == "wireguard" or host in (address, "*", "0.0.0.0", "[::]", "::")):
             occupied.add(int(port))
-    occupied.update(item["port"] for item in current if item["protocol"] == proto and (
+    occupied.update(item["port"] for item in current if item["protocol"] == proto and not is_sstp_group(item) and (
         proto == "wireguard" or item["address"] == address or item["endpoint"] == endpoint))
     if not blank(value):
         port = exit_port(value)
@@ -368,7 +368,7 @@ def select_port(current, proto, address, endpoint, value):
 
 
 def check_exit_conflict(current, proto, address, endpoint, port, exclude=None):
-    if any(item["id"] != exclude and item["protocol"] == proto and (
+    if any(item["id"] != exclude and item["protocol"] == proto and not is_sstp_group(item) and (
         (item["address"] == address or item["port"] == port) if proto == "wireguard" else
         item["port"] == port and (item["address"] == address or item["endpoint"] == endpoint)
     ) for item in current):
@@ -392,6 +392,8 @@ def activate_node(node):
 
 
 def resume_node(node):
+    if node["protocol"] == "sstp" and node.get("kind") == "peer":
+        node = refresh_sstp_member(node)
     if node["protocol"] == "wireguard":
         directory = node_dir(node)
         changed = False
@@ -496,7 +498,7 @@ def refresh_peer_config(peer, parent):
 
 def stop_node(node):
     service(node, "disable", "--now")
-    if node.get("kind") == "peer":
+    if node.get("kind") == "peer" and node["protocol"] == "wireguard":
         parent = parent_for(node)
         node["peer_suspended"] = True
         node["activation_pending"] = False
@@ -666,6 +668,69 @@ PersistentKeepalive = {node.get('keepalive', 25)}
         sync_wireguard_peer(parent, node)
 
 
+def is_sstp_group(node):
+    return node.get("kind") == "interface" and node.get("protocol") == "sstp"
+
+
+def check_sstp_client_endpoint(current, endpoint, port, exclude=None):
+    if any(item["id"] != exclude and item["protocol"] == "sstp" and not is_sstp_group(item)
+           and item["endpoint"] == endpoint and item.get("endpoint_port", item["port"]) == port
+           for item in current):
+        raise ExitConflict("The advertised SSTP endpoint and port are already assigned to another peer.")
+
+
+def create_sstp_group(data):
+    if not (ROOT / "installed").exists() or not accel_binary():
+        raise AgentError("Install ExitFlow with SSTP support first.")
+    request_id = data.get("request_id")
+    if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+        raise AgentError("Invalid provisioning request ID.")
+    profile = {"label": exit_label(data.get("label")), "endpoint": ipv4(data["endpoint"]) if data.get("endpoint") else "",
+               "port": exit_port(data.get("port") or 443)}
+    if not blank(data.get("endpoint_port")):
+        profile["endpoint_port"] = exit_port(data["endpoint_port"])
+    if not blank(data.get("keepalive")):
+        profile["keepalive"] = sstp_keepalive(data["keepalive"])
+    current = nodes()
+    fingerprint = provisioning_fingerprint(profile)
+    if request_id:
+        previous = next((row for row in current if row.get("request_id") == request_id), None)
+        if previous:
+            if not is_sstp_group(previous) or previous.get("request_fingerprint") != fingerprint:
+                raise ExitConflict("This provisioning request ID belongs to another node.")
+            return public(previous)
+    taken = {row["id"] for row in current}
+    node_id = "ef" + secrets.token_hex(4)
+    while node_id in taken:
+        node_id = "ef" + secrets.token_hex(4)
+    node = {**profile, "id": node_id, "kind": "interface", "protocol": "sstp", "address": "", "interface": "",
+            "request_id": request_id, "request_fingerprint": fingerprint}
+    save_node(node)
+    return public(node)
+
+
+def sstp_keepalive(value):
+    number = persistent_keepalive(value)
+    if not 5 <= number <= 3600:
+        raise AgentError("SSTP keepalive must be between 5 and 3600 seconds.")
+    return number
+
+
+def create_sstp_member(data):
+    parent = read_node(data["parent_id"])
+    if not is_sstp_group(parent):
+        raise AgentError("Choose an SSTP node.")
+    address = public_ipv4(data.get("address"))
+    duplicate = next((row for row in child_nodes(parent["id"]) if row["address"] == address), None)
+    if duplicate and (not data.get("request_id") or duplicate.get("request_id") != data["request_id"]):
+        raise ExitConflict("That outbound IPv4 is already in use on this SSTP node.")
+    values = {**data, "address": address, "endpoint": data.get("endpoint") or parent["endpoint"] or address,
+              "port": data.get("port") or parent["port"], "keepalive": data.get("keepalive") or parent.get("keepalive", 60),
+              "endpoint_port": data.get("endpoint_port") or parent.get("endpoint_port")}
+    values["sstp_overrides"] = [key for key in ("endpoint", "endpoint_port", "keepalive") if not blank(data.get(key))]
+    return create_node(values)
+
+
 def create_node(data):
     if not (ROOT / "installed").exists():
         raise AgentError("Run the installation wizard on the server first.")
@@ -684,6 +749,10 @@ def create_node(data):
     requested_port = None if blank(data.get("port")) else exit_port(data["port"])
     identity = {"label": label, "protocol": proto, "address": address, "interface": egress,
                 "endpoint": endpoint, **fields, "port": requested_port}
+    parent_id = data.get("parent_id") if proto == "sstp" else None
+    if parent_id:
+        identity.update(parent_id=parent_id, keepalive=sstp_keepalive(data.get("keepalive", 60)),
+                        endpoint_port=exit_port(data["endpoint_port"]) if data.get("endpoint_port") else None)
     fingerprint = provisioning_fingerprint(identity)
     current = nodes()
     previous = next((item for item in current if request_id and item.get("request_id") == request_id), None)
@@ -707,6 +776,8 @@ def create_node(data):
         raise AgentError("Assign the selected IPv4 to the host interface before registering it.")
     port = select_port(current, proto, address, endpoint, data.get("port"))
     check_exit_conflict(current, proto, address, endpoint, port)
+    if proto == "sstp":
+        check_sstp_client_endpoint(current, endpoint, identity.get("endpoint_port") or port)
     # Verify the host's route for this source address uses the interface that NAT will match.
     route = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", address).stdout)
     if not route or route[0].get("dev") != egress:
@@ -721,12 +792,16 @@ def create_node(data):
         local, remote = remote, local
     fields.setdefault("client_address", remote + "/32")
     table = 10000
-    while any(item["table"] == table for item in current):
+    while any(item.get("table") == table for item in current):
         table += 1
     node = {"id": node_id, "label": label, "address": address, "interface": egress,
             "endpoint": endpoint, "protocol": proto, "port": port, "pool": str(pool),
             "local": local, "remote": remote, "gateway": route[0].get("gateway", ""),
             "table": table, **{key: value for key, value in fields.items() if key not in {"username", "password"}}}
+    if parent_id:
+        node.update(kind="peer", parent_id=parent_id, keepalive=identity["keepalive"],
+                    sstp_overrides=data["sstp_overrides"],
+                    endpoint_port=identity["endpoint_port"] or port)
     if request_id:
         node["request_id"] = request_id
         node["request_fingerprint"] = fingerprint
@@ -820,8 +895,8 @@ def configure_sstp(node, data):
     username = fields.get("username", node["id"])
     password = fields.get("password") or secrets.token_urlsafe(27)
     write(directory / "chap-secrets", f"{username} * {password} {node['remote']}\n")
-    write(directory / "client.json", json.dumps({"endpoint": node["endpoint"], "port": node["port"],
-                                                "user": username, "password": password,
+    write(directory / "client.json", json.dumps({"endpoint": node["endpoint"], "port": node.get("endpoint_port", node["port"]),
+                                                "keepalive": node.get("keepalive", 60), "user": username, "password": password,
                                                 "mtu": node.get("mtu", fields["mtu"]),
                                                 "client_address": node.get("client_address", node["remote"] + "/32")}) + "\n")
     write(directory / "sstp.conf", f"""[modules]
@@ -947,12 +1022,13 @@ def firewall(node, add):
             raise AgentError("Could not remove all ExitFlow firewall rules.")
         return
     # A trailing plus in an iptables interface matches the managed SSTP PPP prefix.
-    tunnel = (node.get("parent_id") if node.get("kind") == "peer" else
+    wireguard_peer = node.get("kind") == "peer" and node["protocol"] == "wireguard"
+    tunnel = (node.get("parent_id") if wireguard_peer else
               node_id if node["protocol"] == "wireguard" else node_id + "+")
     proto = "udp" if node["protocol"] == "wireguard" else "tcp"
     wan, remote, address = node["interface"], node["remote"] + "/32", node["address"]
     tag = ["-m", "comment", "--comment", "ExitFlow Agent " + node_id]
-    rules = ([] if node.get("kind") == "peer" else [
+    rules = ([] if wireguard_peer else [
         ("filter", "INPUT", ["-d", address, "-p", proto, "--dport", str(node["port"])] + tag + ["-j", "ACCEPT"]),
         ("filter", "INPUT", ["-i", tunnel] + tag + ["-j", "DROP"]),
         ("filter", "FORWARD", ["-i", tunnel] + tag + ["-j", "DROP"]),
@@ -975,6 +1051,8 @@ def firewall(node, add):
 
 
 def up(node):
+    if is_sstp_group(node):
+        raise AgentError("An SSTP node has no listener outside its peers.")
     directory = node_dir(node)
     if node.get("kind") == "interface":
         firewall(node, True)
@@ -1031,6 +1109,8 @@ def up(node):
 
 
 def down(node):
+    if is_sstp_group(node):
+        return
     directory = node_dir(node)
     try:
         if node["protocol"] == "wireguard" and node.get("kind") != "peer":
@@ -1053,8 +1133,11 @@ def public(node):
            if key not in {"private_key", "client_private_key", "preshared_key"}}
     if not str(out.get("label", "")).strip():
         out["label"] = "WireGuard node " + str(node.get("id", ""))[-4:]
-    out.update({"active": service(node, "is-active", check=False).returncode == 0,
-                "enabled": service(node, "is-enabled", check=False).returncode == 0})
+    if is_sstp_group(node):
+        out.update(active=bool(accel_binary()), enabled=bool(accel_binary()))
+    else:
+        out.update({"active": service(node, "is-active", check=False).returncode == 0,
+                    "enabled": service(node, "is-enabled", check=False).returncode == 0})
     if node.get("client_public_key"):
         out["client_private_key_required"] = True
     if node.get("preshared_key"):
@@ -1078,16 +1161,115 @@ def list_interfaces():
     return {"interfaces": addresses, "exits": exits,
             "server_interfaces": [node for node in exits if node.get("kind") == "interface"],
             "peer_slots": [{"parent_id": node["id"], "address": address, "uplinks": uplinks,
-                            "available": not any(peer.get("parent_id") == node["id"] and peer.get("address") == address
+                            "available": (node["protocol"] != "sstp" or sstp) and not any(peer.get("parent_id") == node["id"] and peer.get("address") == address
                                                   for peer in exits if peer.get("kind") == "peer")}
                            for node in exits if node.get("kind") == "interface"
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
+            "create_options": ["sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
+
+
+def update_sstp_group(node, settings):
+    if not settings or set(settings) - {"label", "endpoint", "endpoint_port", "keepalive"}:
+        raise AgentError("Unsupported SSTP node settings.")
+    updated = {**node}
+    if "label" in settings:
+        updated["label"] = exit_label(settings["label"])
+    if "endpoint" in settings:
+        updated["endpoint"] = ipv4(settings["endpoint"]) if settings["endpoint"] else ""
+    if "endpoint_port" in settings:
+        if settings["endpoint_port"] is None:
+            updated.pop("endpoint_port", None)
+        else:
+            updated["endpoint_port"] = exit_port(settings["endpoint_port"])
+    if "keepalive" in settings:
+        updated["keepalive"] = sstp_keepalive(settings["keepalive"])
+    save_node(updated)
+    return public(updated)
+
+
+def refresh_sstp_member(node):
+    if "sstp_overrides" not in node:
+        return node
+    parent = read_node(node["parent_id"])
+    defaults = {"endpoint": parent["endpoint"] or node["address"],
+                "endpoint_port": parent.get("endpoint_port") or node["port"], "keepalive": parent.get("keepalive", 60)}
+    changes = {key: value for key, value in defaults.items() if key not in node["sstp_overrides"] and node.get(key) != value}
+    return update_sstp_member(node, changes, inherit=True) if changes else node
+
+
+def update_sstp_member(node, settings, inherit=False):
+    if not settings or set(settings) - {"label", "endpoint", "endpoint_port", "keepalive", "enabled", "inherit_defaults"}:
+        raise AgentError("Unsupported SSTP peer settings.")
+    if "enabled" in settings:
+        if len(settings) != 1 or type(settings["enabled"]) is not bool:
+            raise AgentError("Change enabled separately using a boolean value.")
+        if settings["enabled"]:
+            resume_node(node)
+            node = read_node(node["id"])
+        else:
+            stop_node(node)
+            node["activation_pending"] = False
+            save_node(node)
+        return public(node)
+    updated = {**node}
+    parent = read_node(node["parent_id"])
+    if "label" in settings:
+        updated["label"] = exit_label(settings["label"])
+    if "endpoint" in settings:
+        updated["endpoint"] = ipv4(settings["endpoint"] or parent["endpoint"] or node["address"])
+    if "endpoint_port" in settings:
+        updated["endpoint_port"] = exit_port(settings["endpoint_port"] or parent.get("endpoint_port") or node["port"])
+    if "keepalive" in settings:
+        updated["keepalive"] = sstp_keepalive(settings["keepalive"])
+    if "inherit_defaults" in settings:
+        if settings["inherit_defaults"] is not True or set(settings) - {"label", "inherit_defaults"}:
+            raise AgentError("Inherit defaults separately from individual overrides.")
+        updated["sstp_overrides"] = []
+        save_node(updated)
+        return public(updated)
+    if not inherit and set(settings) - {"label"}:
+        overrides = set(node.get("sstp_overrides", ("endpoint", "endpoint_port", "keepalive")))
+        updated["sstp_overrides"] = sorted((overrides | (set(settings) - {"label"}))
+                                           - {key for key, value in settings.items() if value is None})
+    if updated == node:
+        return public(node)
+    check_sstp_client_endpoint(nodes(), updated["endpoint"], updated["endpoint_port"], node["id"])
+    directory = node_dir(node)
+    profile_path = directory / "client.json"
+    profile = json.loads(profile_path.read_text())
+    rotated = {}
+    if updated["endpoint"] != node["endpoint"]:
+        if not (directory / "ca.pem").is_file():
+            validate_sstp_certificate(directory / "server.pem", directory / "server.key", updated["endpoint"])
+        else:
+            with tempfile.TemporaryDirectory(dir=directory) as staged:
+                generate_tls(Path(staged), updated["endpoint"])
+                rotated = {directory / name: (Path(staged) / name).read_text()
+                           for name in ("server.pem", "server.key", "ca.pem")}
+    if set(settings) != {"label"}:
+        profile.update(endpoint=updated["endpoint"], port=updated["endpoint_port"], keepalive=updated["keepalive"])
+        replacements = {profile_path: json.dumps(profile) + "\n", **rotated}
+        originals = {path: path.read_text() for path in replacements}
+        try:
+            for path, content in replacements.items():
+                write(path, content)
+            save_node(updated)
+        except (AgentError, OSError):
+            for path, content in originals.items():
+                write(path, content)
+            raise
+    else:
+        save_node(updated)
+    return updated if inherit else public(updated)
 
 
 def update_node(node, settings):
+    if is_sstp_group(node):
+        return update_sstp_group(node, settings)
+    if node["protocol"] == "sstp" and node.get("kind") == "peer":
+        return update_sstp_member(node, settings)
     if node.get("kind") in {"interface", "peer"}:
         allowed = {"label", "endpoint", "endpoint_port", "keepalive", "enabled"}
         if node.get("kind") == "peer":
@@ -1230,9 +1412,9 @@ def operate(payload):
         return list_interfaces()
     if action == "create":
         if payload.get("server_interface"):
-            return create_server_interface(payload)
+            return create_sstp_group(payload) if payload.get("protocol") == "sstp" else create_server_interface(payload)
         if payload.get("parent_id"):
-            return create_server_peer(payload)
+            return create_sstp_member(payload) if payload.get("protocol") == "sstp" else create_server_peer(payload)
         return create_node(payload)
     if action not in ("get", "update", "start", "stop", "restart", "remove", "export"):
         raise AgentError("Unsupported action.")
@@ -1241,6 +1423,13 @@ def operate(payload):
         return public(node)
     if action == "update":
         return update_node(node, {key: value for key, value in payload.items() if key not in {"action", "id"}})
+    if is_sstp_group(node):
+        if action != "remove":
+            raise AgentError("Manage connections on each SSTP peer.")
+        if child_nodes(node["id"]):
+            raise ExitConflict("Remove the SSTP peers before deleting their node.")
+        delete_node(node["id"])
+        return {"removed": node["id"]}
     if action == "export":
         path = node_dir(node) / ("client.conf" if node["protocol"] == "wireguard" and node.get("kind") != "interface" else
                                   node["id"] + ".conf" if node.get("kind") == "interface" else "client.json")
@@ -1256,10 +1445,12 @@ def operate(payload):
     elif action == "restart":
         if not public(node)["active"]:
             raise AgentError("Start the node before restarting.")
-        if node.get("kind") == "peer":
+        if node.get("kind") == "peer" and node["protocol"] == "wireguard":
             parent = parent_for(node)
             sync_wireguard_peer(parent, node, remove=True)
             refresh_peer_config(node, parent)
+        if node["protocol"] == "sstp" and node.get("kind") == "peer":
+            node = refresh_sstp_member(node)
         service(node, "restart")
     else:
         children = child_nodes(node["id"]) if node.get("kind") == "interface" else []
@@ -1273,7 +1464,7 @@ def operate(payload):
             if child_dir.exists():
                 shutil.rmtree(child_dir)
             delete_node(child["id"])
-        parent = parent_for(node) if node.get("kind") == "peer" else None
+        parent = parent_for(node) if node.get("kind") == "peer" and node["protocol"] == "wireguard" else None
         if parent:
             sync_wireguard_peer(parent, node, remove=True)
         service(node, "disable", "--now")
@@ -1416,6 +1607,41 @@ WantedBy=multi-user.target
     return config
 
 
+def configure_exit_units():
+    template = SYSTEMD_DIR / "exitflow-exit@.service"
+    write(template, f"""[Unit]
+Description=ExitFlow VPN exit %i
+Wants=network-online.target
+Requisite=exitflow-agent.service
+PartOf=exitflow-agent.service
+After=network-online.target exitflow-agent.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+UMask=0077
+ExecStart={BINARY} up %i
+ExecStopPost={BINARY} down %i
+TimeoutStartSec=45
+TimeoutStopSec=30
+
+[Install]
+WantedBy=exitflow-agent.service
+""", 0o644)
+    # Older releases enabled exits directly under multi-user.target. Copy only
+    # their enabled links so an Agent start also starts those same instances.
+    previous = SYSTEMD_DIR / "multi-user.target.wants"
+    wanted = SYSTEMD_DIR / "exitflow-agent.service.wants"
+    for link in previous.glob("exitflow-exit@*.service"):
+        node_id = link.name.removeprefix(UNIT).removesuffix(".service")
+        if not state.NODE_ID.fullmatch(node_id) or not link.is_symlink() or link.resolve() != template.resolve():
+            continue
+        wanted.mkdir(exist_ok=True)
+        target = wanted / link.name
+        if not target.is_symlink():
+            target.symlink_to(template)
+
+
 def management_firewall(port, add):
     rule = ["-p", "tcp", "--dport", str(port), "-m", "comment", "--comment",
             "ExitFlow Agent HTTPS", "-j", "ACCEPT"]
@@ -1518,7 +1744,7 @@ def cleanup_installation(uninstall=False):
         known = {node["id"] for node in current}
         if any(path.name not in known for path in (ROOT / "exits").glob("*") if state.NODE_ID.fullmatch(path.name)):
             raise AgentError("An exit directory has no peer metadata. Restore its metadata before cleanup.")
-        for node in current:
+        for node in sorted(current, key=is_sstp_group):
             # Reuse the individual removal path, including ownership-scoped network cleanup.
             # Keep metadata and installation files if stopping or cleanup fails, allowing a retry.
             operate({"action": "remove", "id": node["id"]})
@@ -1613,23 +1839,7 @@ def install_agent(wireguard_only):
             finally:
                 temporary.unlink(missing_ok=True)
         write(SYSCTL, "net.ipv4.ip_forward = 1\n", 0o644)
-        write(SYSTEMD_DIR / "exitflow-exit@.service", f"""[Unit]
-Description=ExitFlow VPN exit %i
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=notify
-NotifyAccess=all
-UMask=0077
-ExecStart={BINARY} up %i
-ExecStopPost={BINARY} down %i
-TimeoutStartSec=45
-TimeoutStopSec=30
-
-[Install]
-WantedBy=multi-user.target
-""", 0o644)
+        configure_exit_units()
     command("sysctl", "-p", str(SYSCTL))
     print("Configuring HTTPS management and systemd units...", flush=True)
     configure_http()
@@ -1723,9 +1933,14 @@ def update_binary():
             os.link(BINARY, backup)
             os.replace(staged, BINARY)
         try:
+            # Refresh installed unit definitions even on a binary-only update.
+            if (SYSTEMD_DIR / "exitflow-exit@.service").is_file():
+                with locked(ROOT / "operation.lock"):
+                    configure_exit_units()
+                command("systemctl", "daemon-reload")
             print("Restarting ExitFlow Agent service...", flush=True)
             command("systemctl", "restart", "exitflow-agent.service")
-        except (AgentError, KeyboardInterrupt):
+        except (AgentError, OSError, KeyboardInterrupt):
             os.replace(backup, BINARY)
             try:
                 command("systemctl", "restart", "exitflow-agent.service")
@@ -1752,7 +1967,7 @@ def service_menu(info):
             choice = input("> ").strip().lower()
         if choice in {"q", "0"}:
             return
-        action = {"1": "restart", "2": "stop", "3": "status"}.get(choice)
+        action = {"1": "restart", "2": "stop", "3": "status", "4": "start"}.get(choice)
         if action is None:
             continue
         selected = choice
@@ -1766,7 +1981,7 @@ def service_menu(info):
                     continue
             else:
                 command("systemctl", action, "exitflow-agent.service")
-                print("ExitFlow agent service " + ("restarted." if action == "restart" else "stopped."))
+                print("ExitFlow agent service " + {"restart": "restarted.", "stop": "stopped.", "start": "started."}[action])
         except AgentError as exc:
             print(exc, file=sys.stderr)
         if interactive:
@@ -1863,8 +2078,14 @@ def manage_peers(parent):
                 address = menu_choice([(address, address) for address in addresses], "IPv4")
                 if address is None:
                     continue
-                peer = menu_operation("create", protocol="wireguard", parent_id=parent["id"], address=address,
-                                      label=input("Peer name: ").strip())
+                protocol = parent.get("protocol", "wireguard")
+                fields = {}
+                if protocol == "sstp":
+                    slot = next(slot for slot in info["peer_slots"]
+                                if slot["parent_id"] == parent["id"] and slot["address"] == address)
+                    fields["interface"] = slot["uplinks"][0]
+                peer = menu_operation("create", protocol=protocol, parent_id=parent["id"], address=address,
+                                      label=input("Peer name: ").strip(), **fields)
                 print(f"Peer created: {peer['label']}. Select it to export its client configuration.")
             elif re.fullmatch(r"[0-9]{1,9}", choice) and 1 <= int(choice) <= len(choices):
                 manage_peer(choices[int(choice) - 1][0])
@@ -1880,17 +2101,21 @@ def manage_node(node):
         node = menu_operation("get", id=node["id"])
         print(f"\nManage Node / {menu_node_label(node)}")
         parent = node.get("kind") == "interface"
-        print("[1] Start  [2] Stop  [3] Restart  [4] Remove Node  [q] Back")
-        print("[5] Manage Peers" if parent else "[5] Export client config")
+        if is_sstp_group(node):
+            print("[4] Remove empty node  [5] Manage Peers  [q] Back")
+        else:
+            print("[1] Start  [2] Stop  [3] Restart  [4] Remove Node  [q] Back")
+            print("[5] Manage Peers" if parent else "[5] Export client config")
         choice = input("> ").strip().lower()
         if choice in {"", "q"}:
             return
         try:
-            if choice in actions:
+            if choice in actions and not is_sstp_group(node):
                 result = menu_operation(actions[choice], id=node["id"])
                 print(menu_node_label(result))
             elif choice == "4":
-                prompt = "Remove this node and all its peers?" if parent else "Remove this node and its client credentials?"
+                prompt = ("Remove this empty SSTP node?" if is_sstp_group(node) else
+                          "Remove this node and all its peers?" if parent else "Remove this node and its client credentials?")
                 if input(prompt + " [y/N] ").strip().lower() == "y":
                     menu_operation("remove", id=node["id"], confirm_dependents=parent)
                     print("Node removed.")
@@ -1914,7 +2139,7 @@ def manage_nodes():
         info = menu_operation("list")
         items = [(node, menu_node_label(node)) for node in info["exits"] if node.get("kind") != "peer"]
         if not items:
-            print("No nodes configured. Create a WireGuard node from the ExitFlow dashboard.")
+            print("No nodes configured. Create a WireGuard or SSTP node from the ExitFlow dashboard.")
             return
         try:
             node = menu_choice(items, "Node")
@@ -1977,7 +2202,7 @@ def tui():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "restart", "up", "down",
+    parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "start", "stop", "restart", "up", "down",
                                                        "reset", "uninstall", "update"),
                         help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
@@ -2002,6 +2227,8 @@ def main():
             print_link()
         elif action == "restart":
             restart_http()
+        elif action in {"start", "stop"}:
+            command("systemctl", action, "exitflow-agent.service")
         elif action in {"reset", "uninstall"}:
             maintenance(action)
         else:

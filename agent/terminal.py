@@ -12,15 +12,10 @@ BANNER = (
 )
 
 MENU = (
-    ("1", "Create VPN exit", "Set up a WireGuard or SSTP exit", "normal"),
-    ("2", "Start exit", "Start an existing VPN exit", "normal"),
-    ("3", "Stop exit", "Disconnect an existing VPN exit", "normal"),
-    ("4", "Restart exit", "Reconnect an existing VPN exit", "normal"),
-    ("5", "Export client config", "Save a client configuration and its CA when needed", "normal"),
-    ("6", "Remove exit", "Delete one exit and its client credentials", "danger"),
+    ("1", "Manage Nodes", "Manage WireGuard nodes and their peers", "normal"),
     ("7", "Update ExitFlow", "Download and verify the latest release", "normal"),
-    ("8", "Reset all exits", "Remove all exits; keep management settings", "danger"),
-    ("9", "Uninstall ExitFlow", "Remove exits, management services and installed files", "danger"),
+    ("8", "Reset all nodes", "Remove all nodes; keep management settings", "danger"),
+    ("9", "Uninstall ExitFlow", "Remove nodes, management services and installed files", "danger"),
     ("l", "Setup Link", "Print the ExitFlow dashboard enrollment link", "normal"),
     ("s", "Status", "Restart, stop or inspect the ExitFlow agent service", "normal"),
     ("q", "Exit", "Return to the shell", "normal"),
@@ -39,7 +34,7 @@ def interactive():
 
 
 def overview(info, version, service):
-    exits = info.get("exits", [])
+    exits = [node for node in info.get("exits", []) if node.get("kind") != "peer"]
     addresses = list(dict.fromkeys(row["address"] for row in info.get("interfaces", [])))
     active = sum(bool(node.get("active")) for node in exits)
     return (
@@ -50,11 +45,11 @@ def overview(info, version, service):
         ("Agent service", service, "good" if service == "Running" else "danger"),
         ("WireGuard", "Ready" if info.get("wireguard") else "Not installed", "good" if info.get("wireguard") else "muted"),
         ("SSTP", "Ready" if info.get("sstp") else "Not installed", "good" if info.get("sstp") else "muted"),
-        ("VPN exits", f"{active} active / {len(exits)} configured", "good" if active else "muted"),
+        ("VPN nodes", f"{active} active / {len(exits)} configured", "good" if active else "muted"),
     )
 
 
-def choose(info, version, service="Unknown", selected="1", menu=MENU, title="VPN exit manager for WireGuard and SSTP"):
+def choose(info, version, service="Unknown", selected="1", menu=MENU, title="VPN node manager for WireGuard and SSTP"):
     # Keep curses out of noninteractive commands and Windows test imports.
     import curses
 

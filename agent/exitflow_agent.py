@@ -475,6 +475,12 @@ def sync_wireguard_peer(parent, peer, remove=False):
     command(*args, data=(peer.get("preshared_key", "") + "\n") if not remove else None)
 
 
+def persistent_keepalive(value):
+    if not re.fullmatch(r"[0-9]{1,5}", str(value)) or not 0 <= int(value) <= 65535:
+        raise AgentError("Invalid persistent keepalive.")
+    return int(value)
+
+
 def create_server_interface(data):
     if not (ROOT / "installed").exists():
         raise AgentError("Run the installation wizard on the server first.")
@@ -505,6 +511,8 @@ def create_server_interface(data):
         raise AgentError("Select an eligible public IPv4 address and host interface for the server interface.")
     endpoint = endpoint_address(data.get("endpoint") or selected["address"])
     port = select_port(current, "wireguard", selected["address"], endpoint, data.get("port"))
+    endpoint_port = exit_port(data["endpoint_port"]) if "endpoint_port" in data else None
+    keepalive = persistent_keepalive(data.get("keepalive", 25))
     check_server_interface_conflict(current, selected["address"], port)
     pool = select_interface_pool(current)
     node_id = "ef" + secrets.token_hex(4)
@@ -514,6 +522,7 @@ def create_server_interface(data):
     node = {"id": node_id, "kind": "interface", "label": label, "protocol": "wireguard",
             "address": selected["address"], "interface": selected["interface"], "endpoint": endpoint,
             "port": port, "pool": str(pool), "local": str(hosts[0]), "mtu": fields["mtu"],
+            "keepalive": keepalive, **({"endpoint_port": endpoint_port} if endpoint_port else {}),
             "activation_pending": True}
     if request_id:
         node["request_id"] = request_id
@@ -570,10 +579,15 @@ def create_server_peer(data):
     client_public = data.get("client_public_key") or command("wg", "pubkey", data=client_private + "\n").stdout.strip()
     preshared = command("wg", "genpsk").stdout.strip()
     endpoint = endpoint_address(data.get("endpoint") or parent["endpoint"])
-    endpoint_port = exit_port(data.get("endpoint_port") or data.get("port") or parent["port"])
+    endpoint_port = exit_port(data.get("endpoint_port") or data.get("port") or parent.get("endpoint_port") or parent["port"])
+    keepalive = persistent_keepalive(data.get("keepalive", parent.get("keepalive", 25)))
+    allowed_mode = data.get("allowed_mode", "node")
+    if allowed_mode not in ("node", "internet"):
+        raise AgentError("Choose node-only or internet routing.")
     node = {"id": node_id, "kind": "peer", "parent_id": parent["id"], "label": label, "protocol": "wireguard",
             "address": address, "interface": host["interface"], "endpoint": endpoint, "endpoint_port": endpoint_port,
             "port": parent["port"], "pool": parent["pool"], "local": parent["local"], "remote": remote,
+            "keepalive": keepalive, "allowed_mode": allowed_mode,
             "gateway": route[0].get("gateway", ""), "table": table, "client_public_key": client_public,
             "client_private_key": client_private, "preshared_key": preshared, "mtu": fields["mtu"],
             "activation_pending": True}
@@ -596,6 +610,11 @@ def create_server_peer(data):
 
 def configure_wireguard_peer(node):
     directory = node_dir(node)
+    # Existing full-tunnel peers retain their original policy on restart or edit.
+    allowed = node["local"] + "/32" if node.get("allowed_mode") == "node" else "0.0.0.0/0"
+    endpoint = node["endpoint"]
+    if ":" in endpoint:
+        endpoint = f"[{endpoint}]"
     write(directory / "client.conf", f"""[Interface]
 PrivateKey = {node['client_private_key']}
 Address = {node['remote']}/32
@@ -605,12 +624,14 @@ MTU = {node.get('mtu', 1420)}
 [Peer]
 PublicKey = {parent_for(node).get('public_key', '')}
 PresharedKey = {node['preshared_key']}
-Endpoint = {node['endpoint']}:{node['endpoint_port']}
-AllowedIPs = 0.0.0.0/0
+Endpoint = {endpoint}:{node['endpoint_port']}
+AllowedIPs = {allowed}
 PersistentKeepalive = {node.get('keepalive', 25)}
 """)
     parent = parent_for(node)
     sync_wireguard_peer(parent, node)
+
+
 def create_node(data):
     if not (ROOT / "installed").exists():
         raise AgentError("Run the installation wizard on the server first.")
@@ -1029,7 +1050,7 @@ def list_interfaces():
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["server_interface", "parent_id", "endpoint_port", "keepalive", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
+            "create_options": ["server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
 
 
 def update_node(node, settings):
@@ -1050,20 +1071,18 @@ def update_node(node, settings):
         updated = {**node}
         if "label" in settings:
             updated["label"] = exit_label(settings["label"])
-        if node.get("kind") == "peer":
-            if "endpoint" in settings:
-                updated["endpoint"] = endpoint_address(settings["endpoint"])
-            if "endpoint_port" in settings:
-                updated["endpoint_port"] = exit_port(settings["endpoint_port"])
-            if "keepalive" in settings:
-                value = settings["keepalive"]
-                if not re.fullmatch(r"[0-9]{1,5}", str(value)) or not 0 <= int(value) <= 65535:
-                    raise AgentError("Invalid persistent keepalive.")
-                updated["keepalive"] = int(value)
-        if node.get("kind") == "interface" and "endpoint" in settings:
+        if "endpoint" in settings:
             updated["endpoint"] = endpoint_address(settings["endpoint"])
+        if "endpoint_port" in settings:
+            value = settings["endpoint_port"]
+            if value is None and node.get("kind") == "interface":
+                updated.pop("endpoint_port", None)
+            else:
+                updated["endpoint_port"] = exit_port(value)
+        if "keepalive" in settings:
+            updated["keepalive"] = persistent_keepalive(settings["keepalive"])
         if updated != node:
-            if set(settings) == {"label"}:
+            if node.get("kind") == "interface" or set(settings) == {"label"}:
                 save_node(updated)
                 return public(updated)
             if node.get("kind") == "peer":
@@ -1176,7 +1195,7 @@ def operate(payload):
         service(node, "disable", "--now")
     elif action == "restart":
         if not public(node)["active"]:
-            raise AgentError("Start the exit before restarting.")
+            raise AgentError("Start the node before restarting.")
         service(node, "restart")
     else:
         children = child_nodes(node["id"]) if node.get("kind") == "interface" else []
@@ -1690,6 +1709,158 @@ def service_menu(info):
             input("\nPress Enter to return to Status...")
 
 
+def menu_operation(action, **fields):
+    payload = {"action": action, **fields}
+    if action in {"list", "get", "export"}:
+        return operate(payload)
+    with locked(ROOT / "operation.lock"):
+        return operate(payload)
+
+
+def menu_choice(items, label):
+    for index, (_, description) in enumerate(items, 1):
+        print(f"[{index}] {description}")
+    choice = input(f"{label} number [Enter to go back]: ").strip()
+    if not choice or choice.lower() == "q":
+        return None
+    if not re.fullmatch(r"[0-9]{1,9}", choice) or not 1 <= int(choice) <= len(items):
+        raise AgentError(f"Select a valid {label.lower()} number.")
+    return items[int(choice) - 1][0]
+
+
+def menu_node_label(node):
+    status = "pending" if node.get("activation_pending") else "active" if node["active"] else "stopped"
+    return f"{node['label']} · {node['id']} · {node['protocol']} · {status}"
+
+
+def menu_export_config(node_id):
+    result = menu_operation("export", id=node_id)
+    destination = Path(input("Write client config to file: ").strip())
+    with open(destination, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
+        handle.write(result["config"])
+    if result.get("ca"):
+        with destination.with_name(destination.name + ".ca.pem").open("x", encoding="utf-8") as handle:
+            handle.write(result["ca"])
+    print("Client configuration saved.")
+
+
+def manage_peer(peer):
+    while True:
+        peer = menu_operation("get", id=peer["id"])
+        print(f"\nManage Peer / {menu_node_label(peer)} · {peer['address']}")
+        print("[1] Edit peer  [2] Export client config  [3] Remove peer  [q] Back")
+        choice = input("> ").strip().lower()
+        if choice in {"", "q"}:
+            return
+        try:
+            if choice == "1":
+                settings = {}
+                for key, label, default in (
+                    ("label", "Name", ""), ("endpoint", "Endpoint", ""),
+                    ("endpoint_port", "Endpoint port", peer["port"]),
+                    ("keepalive", "Persistent keepalive", 25),
+                ):
+                    value = input(f"{label} [{peer.get(key, default)}]: ").strip()
+                    if value:
+                        settings[key] = value
+                if settings:
+                    menu_operation("update", id=peer["id"], **settings)
+                    print("Peer updated.")
+            elif choice == "2":
+                menu_export_config(peer["id"])
+            elif choice == "3" and input("Remove this peer and its credentials? [y/N] ").strip().lower() == "y":
+                menu_operation("remove", id=peer["id"])
+                print("Peer removed.")
+                return
+        except (AgentError, OSError) as exc:
+            menu_error(exc)
+
+
+def manage_peers(parent):
+    while True:
+        info = menu_operation("list")
+        if not any(node["id"] == parent["id"] for node in info["server_interfaces"]):
+            raise AgentError("This node has been removed.")
+        peers = [peer for peer in info["exits"] if peer.get("parent_id") == parent["id"]]
+        addresses = [slot["address"] for slot in info["peer_slots"]
+                     if slot["parent_id"] == parent["id"] and slot["available"]]
+        print(f"\nManage Peers / {parent['label']} · {len(addresses)} free IPv4 slots")
+        print("[a] Add peer  [q] Back")
+        try:
+            choices = [(peer, f"{menu_node_label(peer)} · {peer['address']}") for peer in peers]
+            for index, (_, description) in enumerate(choices, 1):
+                print(f"[{index}] {description}")
+            choice = input("> ").strip().lower()
+            if choice in {"", "q"}:
+                return
+            if choice == "a":
+                if not addresses:
+                    raise AgentError("No assigned public IPv4 is available for another peer on this node.")
+                address = menu_choice([(address, address) for address in addresses], "IPv4")
+                if address is None:
+                    continue
+                peer = menu_operation("create", protocol="wireguard", parent_id=parent["id"], address=address,
+                                      label=input("Peer name: ").strip())
+                print(f"Peer created: {peer['label']}. Select it to export its client configuration.")
+            elif re.fullmatch(r"[0-9]{1,9}", choice) and 1 <= int(choice) <= len(choices):
+                manage_peer(choices[int(choice) - 1][0])
+            else:
+                raise AgentError("Select a valid peer number.")
+        except (AgentError, OSError) as exc:
+            menu_error(exc)
+
+
+def manage_node(node):
+    actions = {"1": "start", "2": "stop", "3": "restart"}
+    while True:
+        node = menu_operation("get", id=node["id"])
+        print(f"\nManage Node / {menu_node_label(node)}")
+        parent = node.get("kind") == "interface"
+        print("[1] Start  [2] Stop  [3] Restart  [4] Remove Node  [q] Back")
+        print("[5] Manage Peers" if parent else "[5] Export client config")
+        choice = input("> ").strip().lower()
+        if choice in {"", "q"}:
+            return
+        try:
+            if choice in actions:
+                result = menu_operation(actions[choice], id=node["id"])
+                print(menu_node_label(result))
+            elif choice == "4":
+                prompt = "Remove this node and all its peers?" if parent else "Remove this node and its client credentials?"
+                if input(prompt + " [y/N] ").strip().lower() == "y":
+                    menu_operation("remove", id=node["id"], confirm_dependents=parent)
+                    print("Node removed.")
+                    return
+            elif choice == "5":
+                if parent:
+                    manage_peers(node)
+                else:
+                    menu_export_config(node["id"])
+        except (AgentError, OSError) as exc:
+            menu_error(exc)
+
+
+def menu_error(exc):
+    print(exc if isinstance(exc, AgentError) else "Could not read or write the requested file.", file=sys.stderr)
+
+
+def manage_nodes():
+    while True:
+        print("\nExitFlow / Manage Nodes")
+        info = menu_operation("list")
+        items = [(node, menu_node_label(node)) for node in info["exits"] if node.get("kind") != "peer"]
+        if not items:
+            print("No nodes configured. Create a WireGuard node from the ExitFlow dashboard.")
+            return
+        try:
+            node = menu_choice(items, "Node")
+            if node is None:
+                return
+            manage_node(node)
+        except (AgentError, OSError) as exc:
+            menu_error(exc)
+
+
 def tui():
     selected = "1"
     while True:
@@ -1707,9 +1878,6 @@ def tui():
                 interactive = False
         if not interactive:
             print(f"\nExitFlow Server {agent_version()} · {info['host']}")
-            for node in info["exits"]:
-                print(f"{node['id']}  {node['label']}  {node['protocol']}  {node['endpoint']}:{node['port']}  "
-                      + ("active" if node["active"] else "stopped"))
             print("  ".join(f"[{key}] {label}" for key, label, _, _ in terminal.MENU))
             choice = input("> ").strip().lower()
         if choice == "q":
@@ -1719,10 +1887,6 @@ def tui():
         try:
             if interactive:
                 print("\nExitFlow / " + next((row[1] for row in terminal.MENU if row[0] == choice), "Menu"))
-                if choice in {"2", "3", "4", "5", "6"}:
-                    for node in info["exits"]:
-                        print(f"{node['id']}  {node['label']}  {node['protocol']}  "
-                              + ("active" if node["active"] else "stopped"))
             if choice == "s":
                 service_menu(info)
                 continue
@@ -1739,45 +1903,9 @@ def tui():
                     os.execve(BINARY, [str(BINARY)], {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
                 continue
             if choice == "1":
-                for index, row in enumerate(info["interfaces"], 1):
-                    print(f"{index}. {row['address']} · {row['interface']}")
-                selection = input("Host IPv4 number: ").strip()
-                if not selection.isdecimal() or not 1 <= int(selection) <= len(info["interfaces"]):
-                    raise AgentError("Select an assigned host IPv4.")
-                fields = dict(info["interfaces"][int(selection) - 1])
-                protocol = input("Protocol [wireguard/sstp]: ").strip().lower()
-                fields.update(action="create", label=input("Exit name: ").strip(), protocol=protocol)
-                endpoint = input(f"Public endpoint IPv4 [{fields['address']}]: ").strip()
-                port = "443" if protocol == "sstp" else "51820"
-                fields.update(endpoint=endpoint, port=input(f"Port [{port}]: ").strip() or port)
-                if protocol == "sstp":
-                    fields["cert"] = input("PEM certificate chain path [generate dedicated CA]: ").strip()
-                    fields["key"] = input("PEM key path [generate]: ").strip() if fields["cert"] else ""
-            elif choice in {"2", "3", "4", "5", "6"}:
-                action = {"2": "start", "3": "stop", "4": "restart", "5": "export", "6": "remove"}[choice]
-                fields = {"action": action, "id": input("Exit ID: ").strip()}
-                if action == "remove" and input("Remove this exit and its client credentials? [y/N] ").strip().lower() != "y":
-                    continue
-            else:
-                continue
-            if fields["action"] in {"get", "export", "list"}:
-                result = operate(fields)
-            else:
-                with locked(ROOT / "operation.lock"):
-                    result = operate(fields)
-            if fields["action"] == "export":
-                destination = Path(input("Write client config to file: ").strip())
-                with open(destination, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
-                    handle.write(result["config"])
-                if result.get("ca"):
-                    ca_path = destination.with_name(destination.name + ".ca.pem")
-                    with ca_path.open("x", encoding="utf-8") as handle:
-                        handle.write(result["ca"])
-                print("Client configuration saved.")
-            else:
-                print(json.dumps(result, ensure_ascii=False))
+                manage_nodes()
         except (AgentError, OSError) as exc:
-            print(exc if isinstance(exc, AgentError) else "Could not read or write the requested file.", file=sys.stderr)
+            menu_error(exc)
         finally:
             if interactive and not leaving:
                 input("\nPress Enter to return to the menu...")

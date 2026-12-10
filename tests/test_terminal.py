@@ -55,13 +55,13 @@ class TerminalTests(unittest.TestCase):
         return choice, window
 
     def test_navigation_and_wrapping(self):
-        self.assertEqual(self.select([258, 10])[0], "2")
+        self.assertEqual(self.select([258, 10])[0], "7")
         self.assertEqual(self.select([259, 13])[0], "q")
         self.assertEqual(self.select([258, 10], selected="q")[0], "1")
         self.assertEqual(self.select([343], selected="7")[0], "7")
 
     def test_shortcuts_and_escape(self):
-        for key in "123456789ls":
+        for key in "1789ls":
             self.assertEqual(self.select([ord(key)])[0], key)
         self.assertEqual(self.select([ord("S")])[0], "s")
         for key in (27, ord("q"), ord("Q"), ord("0")):
@@ -74,7 +74,7 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual(choice, "1")
                 text = "\n".join(value[0] for value in window.frames[-1].values())
                 self.assertIn("Uninstall ExitFlow", text)
-                self.assertIn("Reset all exits", text)
+                self.assertIn("Reset all nodes", text)
                 self.assertIn("l) Setup Link", text)
                 self.assertIn("s) Status", text)
                 self.assertIn("q) Exit", text)
@@ -100,7 +100,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_status_uses_real_counts_and_sanitizes_controls(self):
         rows = dict((label, value) for label, value, _ in terminal.overview(INFO, "2.0.1", "Stopped"))
-        self.assertEqual(rows["VPN exits"], "1 active / 2 configured")
+        self.assertEqual(rows["VPN nodes"], "1 active / 2 configured")
         self.assertEqual(rows["Agent service"], "Stopped")
         info = {**INFO, "host": "host\x1b[31m\nname"}
         self.select([27], info=info)

@@ -1,11 +1,63 @@
 """Desktop-local agent registry. Enrollment secrets stay outside dashboard backups."""
 
 from contextlib import closing
+import json
 import re
 import sqlite3
+from threading import Lock
 from urllib.parse import quote
 
 from src import agent_transport, storage
+
+
+INVENTORY_LOCKS = tuple(Lock() for _ in range(32))
+
+
+NODE_FIELDS = ("id", "parent_id", "label", "kind", "protocol", "address", "interface",
+               "remote", "endpoint", "endpoint_port", "port", "active", "enabled",
+               "activation_pending", "keepalive", "allowed_mode")
+
+
+def save_inventory(server_id, link, info):
+    if not isinstance(info.get("exits"), list):
+        return
+    snapshot = {
+        "host": info.get("host", ""),
+        "exits": [{key: node[key] for key in NODE_FIELDS if key in node}
+                  for node in info["exits"] if isinstance(node, dict)
+                  and isinstance(node.get("id"), str) and node.get("kind") in ("interface", "peer") and node.get("protocol") == "wireguard"],
+        "peer_slots": [{key: slot[key] for key in ("parent_id", "address", "available") if key in slot}
+                       for slot in info.get("peer_slots", []) if isinstance(slot, dict)],
+    }
+    with closing(storage.connect_database()) as db, db:
+        write_inventory(db, server_id, link, snapshot)
+
+
+def write_inventory(db, server_id, link, snapshot):
+    db.execute("""INSERT INTO server_agent_inventory (server_id, snapshot)
+                  SELECT id, ? FROM server_agents WHERE id=? AND link=?
+                  ON CONFLICT(server_id) DO UPDATE SET snapshot=excluded.snapshot""",
+               (json.dumps(snapshot, ensure_ascii=False), server_id, link))
+
+
+def update_inventory(server_id, link, action, result):
+    with closing(storage.connect_database()) as db, db:
+        row = db.execute("SELECT snapshot FROM server_agent_inventory WHERE server_id=?", (server_id,)).fetchone()
+        snapshot = json.loads(row[0]) if row else {"host": "", "exits": [], "peer_slots": []}
+        if action == "remove":
+            removed = result.get("removed")
+            if not removed:
+                return
+            snapshot["exits"] = [node for node in snapshot["exits"]
+                                 if node["id"] != removed and node.get("parent_id") != removed]
+            snapshot["peer_slots"] = [slot for slot in snapshot["peer_slots"] if slot.get("parent_id") != removed]
+        else:
+            node_id = result.get("id")
+            if not node_id or result.get("kind") not in ("peer", "interface") or result.get("protocol") != "wireguard":
+                return
+            snapshot["exits"] = [node for node in snapshot["exits"] if node["id"] != node_id]
+            snapshot["exits"].append({key: result[key] for key in NODE_FIELDS if key in result})
+        write_inventory(db, server_id, link, snapshot)
 
 
 def dispatch(method, payload):
@@ -27,6 +79,7 @@ def dispatch(method, payload):
                 """INSERT INTO server_agents (label, host, port, link) VALUES (?, ?, ?, ?)
                    ON CONFLICT(host, port) DO UPDATE SET label=excluded.label, link=excluded.link
                    RETURNING id""", (label.strip(), host, port, link)).fetchone()
+        save_inventory(server_id, link, info)
         return {"id": server_id, "info": info}
     server_id = payload.get("id")
     if type(server_id) is not int or server_id < 1:
@@ -66,11 +119,17 @@ def dispatch(method, payload):
                     raise ValueError("Server registration changed. Refresh the server list and retry.")
         except sqlite3.IntegrityError:
             raise ValueError("Another server is already registered at this address and port.") from None
+        save_inventory(server_id, link, info)
         return {"id": server_id, "info": info}
     if action == "forget":
         with closing(storage.connect_database()) as db, db:
+            db.execute("DELETE FROM server_agent_inventory WHERE server_id=?", (server_id,))
             db.execute("DELETE FROM server_agents WHERE id=?", (server_id,))
         return {"removed": server_id}
+    if action == "cached-inventory":
+        with closing(storage.connect_database()) as db:
+            row = db.execute("SELECT snapshot FROM server_agent_inventory WHERE server_id=?", (server_id,)).fetchone()
+        return {"inventory": json.loads(row[0]) if row else None}
     if action == "request":
         with closing(storage.connect_database()) as db:
             row = db.execute("SELECT link FROM server_agents WHERE id=?", (server_id,)).fetchone()
@@ -84,5 +143,15 @@ def dispatch(method, payload):
                 return {"connection": "offline"}
             except agent_transport.AgentTransportError as error:
                 return {"connection": "unreachable", "detail": str(error)}
-        return agent_transport.dispatch({"link": row[0], "request": request})
+        operation = request.get("action") if isinstance(request, dict) else None
+        args = {"link": row[0], "request": request}
+        if operation not in ("list", "create", "update", "start", "stop", "restart", "remove"):
+            return agent_transport.dispatch(args)
+        with INVENTORY_LOCKS[server_id % len(INVENTORY_LOCKS)]:
+            result = agent_transport.dispatch(args)
+            if operation == "list":
+                save_inventory(server_id, row[0], result)
+            else:
+                update_inventory(server_id, row[0], operation, result)
+            return result
     raise ValueError("Unsupported agent operation.")

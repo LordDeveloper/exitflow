@@ -1,3 +1,5 @@
+import { isNodeOnlyPeer } from '../server-agents/routing.js';
+
 export function createDevicePeerPath(hooks, requests, assignment, health) {
   const { isTrue, isExitIfaceName, handshakeInfo, ipOnly, endpointOf, isIpv4, normPrefix, markOf, sameIp, assertId } = hooks;
 
@@ -13,10 +15,11 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
       apiList('/ip/route?.proplist=.id,dst-address,gateway,routing-table,active,disabled,comment'),
       apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,disabled'),
       apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,comment,disabled'),
-      apiList('/interface?.proplist=name,running,disabled'),
+      apiList('/interface?.proplist=name,running,disabled,comment'),
       apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address,last-handshake,rx,disabled'),
     ]);
     const iface = ifaces.find(item => item.name === peerName);
+    if (isNodeOnlyPeer(iface)) throw new Error('این Peer فقط به IP تونلی نود دسترسی دارد و مسیر اینترنت نیست.');
     if (!iface || isTrue(iface.disabled) || iface.running === 'false') {
       warnings.push(`اینترفیس ${peerName} پایین است. تا هندشیک WireGuard برقرار نشود کلاینت اینترنت نخواهد داشت`);
     }

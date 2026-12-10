@@ -70,6 +70,8 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
             rx: stats ? formatBytes(stats.rx) : '',
             tx: stats ? formatBytes(stats.tx) : '',
             test: traffic?.running ? 'در حال تست ترافیک…' : traffic?.text || '',
+            serverId: String(metadata.serverExit?.serverId || ''),
+            serverHost: metadata.serverExit?.host || '', serverPort: Number(metadata.serverExit?.port) || undefined,
             serverExitId: metadata.serverExit?.id || '', serverPeerId: metadata.serverPeerId || '',
             serverParentExitId: metadata.serverParentExitId || metadata.serverExit?.parent_id || ''
         };

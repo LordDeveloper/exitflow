@@ -136,6 +136,12 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
             return { host: info.host, count: info.exits.length };
         },
         inventory,
+        async cachedInventory(id) {
+            const connection = servers.find(server => String(server.id) === String(id));
+            if (!connection) return null;
+            const result = await dashboard({ action: 'cached-inventory', id: connection.id });
+            return result.inventory;
+        },
         request,
         status: id => request(id, { action: 'agent-status' }),
         async updateAgent(id) { await request(id, { action: 'agent-update' }); },

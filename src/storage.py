@@ -45,6 +45,9 @@ def initialize_database():
                 host TEXT NOT NULL, port INTEGER NOT NULL, link TEXT NOT NULL,
                 UNIQUE (host, port)
             )""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS server_agent_inventory (
+                server_id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL
+            )""")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS credentials (

@@ -373,6 +373,31 @@ test('each child peer requires its own selected outbound IP and retains the pare
   ]);
 });
 
+test('an existing active server peer can attach to the router without creating another peer', async () => {
+  const parentId = 'ef12345678';
+  const peer = { id: 'ef87654321', kind: 'peer', parent_id: parentId, active: true };
+  const connection = { id: 1, host: 'agent.example', port: 8443 };
+  const requests = [];
+  const routes = [];
+  const provisioning = createTunnelProvisioning({
+    live: { agentServers: [connection] },
+    sstpSession: () => 'router-session', sstpSessionCurrent: session => session === 'router-session',
+    readAgentServers: async () => {},
+    agentCall: async (request, target) => {
+      assert.equal(target, connection);
+      requests.push(request);
+      return request.action === 'get' ? peer : { config: 'existing-config' };
+    },
+    connectProvisionedTunnel: async (draft, result) => routes.push({ draft, result }),
+  });
+  await provisioning.attachAgentPeer('1', parentId, peer.id);
+  assert.deepEqual(requests.map(request => request.action), ['get', 'export']);
+  assert.equal(routes[0].draft.targetKind, 'agent-interface');
+  assert.equal(routes[0].draft.node, peer);
+  await assert.rejects(provisioning.attachAgentPeer('1', 'ef00000000', peer.id), /تعلق ندارد/);
+  assert.equal(routes.length, 1);
+});
+
 test('peer retry resumes only its matching dedicated interface and preserves unrelated interfaces', async () => {
   const config = { settings: { 'private-key': key }, addresses: [{ address: '10.245.0.2/32', path: '/ip/address' }],
     dns: ['1.1.1.1'], peer: { 'public-key': otherKey, 'allowed-address': '0.0.0.0/0' } };

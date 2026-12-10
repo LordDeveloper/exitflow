@@ -22,6 +22,8 @@ export function ServerAgentsPanel() {
   const [checks, setChecks] = useState<Record<string, AgentStatus>>({});
   const [checkCycle, setCheckCycle] = useState(0);
   const [status, setStatus] = useState('');
+  const [enrolling, setEnrolling] = useState(false);
+  const enrollmentDialog = useRef<HTMLDialogElement>(null);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<AgentServer | null>(null);
   const busyRef = useRef(false);
@@ -63,6 +65,13 @@ export function ServerAgentsPanel() {
     return () => { active = false; clearTimeout(timer); };
   }, [bridge, servers, checkCycle]);
 
+  useEffect(() => {
+    const element = enrollmentDialog.current;
+    if (!element) return;
+    element.showModal();
+    return () => element.close();
+  }, [enrolling]);
+
   async function run(action: () => Promise<string>, enrollment = false) {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -92,21 +101,32 @@ export function ServerAgentsPanel() {
     void run(async () => {
       const info = await bridge.register(label, secret);
       form.reset();
+      setEnrolling(false);
       return summary(info);
     }, true);
   }
 
   return <section className="card" aria-busy={busy}>
     <div className="relay-board-head"><h2>مدیریت سرورها</h2><button type="button" id="agentBackToLogin" className="compact" onClick={bridge.backToLogin}>بازگشت به اتصال MikroTik</button></div>
-    <form className="agent-enrollment" onSubmit={register} onInput={() => setError('')}>
-      <div className="agent-enrollment-fields">
-        <label>نام سرور <input name="label" maxLength={60} required /></label>
-        <label>لینک اتصال ExitFlow <input ref={link} type="password" name="link" maxLength={4096} autoComplete="off" dir="ltr" placeholder="exitflow://…" aria-describedby="agentLinkHint agentEnrollmentError" required /></label>
-      </div>
-      <p id="agentLinkHint" className="muted">لینک کامل را از خروجی <code>sudo exitflow link</code> کپی کنید.</p>
-      <p id="agentEnrollmentError" className="agent-enrollment-error" role="alert">{error}</p>
-      <div className="agent-enrollment-actions"><button type="submit" className="success compact" disabled={busy}>افزودن سرور</button></div>
-    </form>
+    <button type="button" className="success compact" disabled={busy} onClick={() => { setError(''); setEnrolling(true); }}>افزودن سرور</button>
+    {enrolling && <dialog ref={enrollmentDialog} className="interface-tool-dialog" aria-labelledby="agentEnrollTitle"
+      onCancel={event => { event.preventDefault(); if (!busyRef.current) setEnrolling(false); }}>
+      <form onSubmit={register} onInput={() => setError('')}>
+        <header><h2 id="agentEnrollTitle">افزودن سرور</h2></header>
+        <div className="interface-edit-body">
+          <fieldset className="agent-server-edit-fields" disabled={busy}>
+            <label>نام سرور <input name="label" maxLength={60} autoFocus required /></label>
+            <label>لینک اتصال ExitFlow <input ref={link} type="password" name="link" maxLength={4096} autoComplete="off" dir="ltr" placeholder="exitflow://…" aria-describedby="agentLinkHint agentEnrollmentError" required /></label>
+          </fieldset>
+          <p id="agentLinkHint" className="muted">لینک کامل را از خروجی <code>sudo exitflow link</code> کپی کنید.</p>
+          <p id="agentEnrollmentError" className="agent-enrollment-error" role="alert">{error}</p>
+        </div>
+        <footer className="interface-edit-footer"><div className="interface-edit-actions">
+          <button type="submit" className="success" disabled={busy}>افزودن سرور</button>
+          <button type="button" disabled={busy} onClick={() => setEnrolling(false)}>انصراف</button>
+        </div></footer>
+      </form>
+    </dialog>}
     <div className="agent-registered">
       <h3>سرورهای ثبت‌شده</h3>
       <div className="client-cards">{servers.map(server => {
@@ -151,7 +171,12 @@ export function ServerAgentsPanel() {
                 return 'درخواست به‌روزرسانی ایجنت برای «' + server.label + '» ثبت شد. نسخه پس از برقراری ارتباط دوباره بررسی می‌شود.';
               })}><InterfaceIcon name="install" /></button>
             <button type="button" className="relay-icon" data-icon="remove" aria-label="برداشتن از فهرست" title="برداشتن از فهرست"
-              disabled={busy} onClick={() => void run(async () => { await bridge.forget(server.id); return 'سرور از فهرست این داشبورد برداشته شد.'; })}><InterfaceIcon name="remove" /></button>
+              disabled={busy} onClick={async () => {
+                const confirmed = await window.exitflowFeedback?.confirm(`سرور «${server.label}» از فهرست دسکتاپ برداشته شود؟`, {
+                  title: 'برداشتن سرور', acceptLabel: 'برداشتن از فهرست', destructive: true,
+                });
+                if (confirmed) await run(async () => { await bridge.forget(server.id); return 'سرور از فهرست این داشبورد برداشته شد.'; });
+              }}><InterfaceIcon name="remove" /></button>
           </footer>
         </article>;
       })}</div>

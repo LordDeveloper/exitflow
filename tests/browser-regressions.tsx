@@ -210,19 +210,23 @@ async function tunnelCreation() {
       detail: { ...controller, targetName: 'Node', targetId: 'efparent01', targetKind: 'agent-interface' },
     })));
     const peerForm = document.getElementById('tunnelCreateForm') as HTMLFormElement;
-    const choices = [...peerForm.querySelectorAll<HTMLInputElement>('input[name="address"]')];
+    const picker = peerForm.querySelector<HTMLButtonElement>('.tunnel-address-picker .peer-picker-btn')!;
     const peerSubmit = peerForm.querySelector<HTMLButtonElement>('[type="submit"]')!;
-    check(choices.length === 2 && choices.every(choice => choice.type === 'radio'), 'Peer IP choices stay visible without a popup');
-    check(peerSubmit.disabled, 'Peer creation requires an outbound selection');
-    await act(async () => choices[1]!.click());
-    check(choices[1]!.checked && !choices[0]!.checked && !peerSubmit.disabled, 'Click selects exactly one IP and enables creation');
-    check(document.querySelector<HTMLDialogElement>('#tunnelCreateDialog')?.open, 'Selecting an IP keeps the dialog open');
-    await act(async () => root.render(<TunnelCreateDialog />));
-    check(peerForm.querySelectorAll('input[name="address"]')[1] === choices[1] && choices[1]!.checked, 'Rerender preserves the IP control and selection');
-    await act(async () => peerForm.requestSubmit());
-    check(submissions.at(-1)?.address === '1', 'Peer submission carries the selected outbound IP index');
+    check(peerSubmit.disabled && !peerForm.querySelector('input[type="radio"]'), 'Peer creation requires a searchable IP selection');
+    await act(async () => picker.click());
+    const search = peerForm.querySelector<HTMLInputElement>('.peer-picker-search')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'eth1');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const choices = peerForm.querySelectorAll<HTMLButtonElement>('.peer-option');
+    check(choices.length === 1 && choices[0]?.textContent?.includes('203.0.113.10'), 'Search filters Peers by host interface');
     await act(async () => choices[0]!.click());
-    check(choices[0]!.checked && !choices[1]!.checked, 'Peer outbound IP can be changed without reopening a menu');
+    check(!peerSubmit.disabled && picker.textContent?.includes('203.0.113.10'), 'Selecting an IP enables Peer creation');
+    check(document.querySelector<HTMLDialogElement>('#tunnelCreateDialog')?.matches(':modal'), 'Selecting an IP keeps the modal open');
+    await act(async () => peerForm.requestSubmit());
+    check(submissions.at(-1)?.address === '1' && submissions.at(-1)?.allowed_mode === 'node',
+      'Peer submission carries the selected IP and defaults to node-only traffic');
     results.push('Server interface creation without egress allocation and persistent per-peer IP selection');
   } finally {
     await act(async () => root.render(null));
@@ -238,15 +242,33 @@ async function agentNodeLifecycle() {
   ];
   const parent: AgentParent = { id: 'ef12345678', label: 'Node A', kind: 'interface', protocol: 'wireguard',
     address: '', interface: 'ef12345678', endpoint: '203.0.113.1', port: 51820, enabled: true, active: true };
-  const inventory = (label: string): AgentInventory => ({ host: 'agent.example', exits: [{ ...parent, label }] });
+  const peer = { id: 'ef87654321', parent_id: parent.id, label: 'Peer A', kind: 'peer' as const,
+    protocol: 'wireguard' as const, address: '203.0.113.9', interface: 'eth0', remote: '10.0.0.2',
+    endpoint: parent.endpoint, endpoint_port: parent.port, enabled: true, active: true };
+  const inventory = (label: string): AgentInventory => ({ host: 'agent.example', exits: [{ ...parent, label }, peer],
+    peer_slots: [{ parent_id: parent.id, address: peer.address, available: false },
+      { parent_id: parent.id, address: '203.0.113.10', available: true }] });
+  let request: Record<string, unknown> | undefined;
   let load: (id: string) => Promise<AgentInventory> = async id => inventory(id === 'server-a' ? 'Node A' : 'Node B');
   window.exitflowServers = { ...originalServers, getServers: () => servers,
-    read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id) };
+    read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id),
+    request: async (_id, fields) => { request = fields; } };
   window.exitflowInterfaces = { ...originalInterfaces,
     snapshot: () => ({ session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] }) };
   try {
     await act(async () => root.render(<NodeManagement />));
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
+    await act(async () => container.querySelector<HTMLButtonElement>('.node-actions button')!.click());
+    const peers = container.querySelector<HTMLDialogElement>('.node-peer-dialog')!;
+    check(peers.matches(':modal') && peers.textContent?.includes('Peer A'), 'Peers open in the native top layer');
+    await act(async () => peers.querySelector<HTMLButtonElement>('[data-icon="restart"]')!.click());
+    check(request?.action === 'restart' && request.id === peer.id, 'Peer restart targets the selected server peer');
+    await act(async () => peers.querySelector<HTMLButtonElement>('[data-icon="edit"]')!.click());
+    const editor = container.querySelector<HTMLDialogElement>('[aria-labelledby="nodeEditTitle"]')!;
+    check(editor.matches(':modal') && editor.querySelector('input')?.value === peer.label, 'Peer name opens in a modal form');
+    await act(async () => editor.querySelector<HTMLFormElement>('form')!.requestSubmit());
+    check(String(request?.action) === 'update' && request?.id === peer.id, 'Peer form saves to the selected server peer');
+    await act(async () => peers.querySelector<HTMLButtonElement>('footer.interface-edit-footer button:last-child')!.click());
     load = async id => { if (id === 'server-a') throw new Error('Server unavailable'); return inventory('Node B refreshed'); };
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     const stale = [...document.querySelectorAll('.node-card')].find(card => card.textContent?.includes('Node A'))!;
@@ -270,6 +292,8 @@ async function agentNodeLifecycle() {
 
 async function serverCards() {
   const original = window.exitflowServers;
+  const originalFeedback = window.exitflowFeedback;
+  window.exitflowFeedback = { ...originalFeedback, confirm: async () => true } as typeof window.exitflowFeedback;
   let servers = [
     { id: 'server-a', label: 'Server A', host: 'a.example', port: 8443 },
     { id: 'server-b', label: 'Server B', host: 'b.example', port: 9443 },
@@ -351,6 +375,7 @@ async function serverCards() {
   } finally {
     await act(async () => root.render(null));
     window.exitflowServers = original;
+    window.exitflowFeedback = originalFeedback;
   }
 }
 

@@ -385,6 +385,47 @@ class AgentTests(unittest.TestCase):
                 else:
                     cleanup.assert_called_once_with(expected)
 
+    def test_manage_nodes_lists_parents_and_routes_peer_actions_to_selected_node(self):
+        parent = {"id": "ef00000001", "label": "Node A", "protocol": "wireguard", "kind": "interface", "active": True}
+        peer = {"id": "ef00000002", "label": "Peer A", "protocol": "wireguard", "kind": "peer", "active": True,
+                "address": "203.0.113.9", "parent_id": parent["id"], "port": 51820}
+        slots = [{"parent_id": parent["id"], "address": peer["address"], "available": False},
+                 {"parent_id": parent["id"], "address": "203.0.113.10", "available": True}]
+        info = {"exits": [peer, parent], "server_interfaces": [parent], "peer_slots": slots}
+        def operation(action, **fields):
+            if action == "list":
+                return info
+            return peer if fields.get("id") == peer["id"] else parent
+
+        choices = ["1", "1", "2", "3", "5", "a", "1", "New peer", "1",
+                   "1", "Renamed", "", "", "", "3", "y", "q", "4", "y", "q"]
+        with patch.object(agent, "menu_operation", side_effect=operation) as call, \
+                patch("builtins.input", side_effect=choices):
+            agent.manage_nodes()
+        mutations = [(item.args, item.kwargs) for item in call.call_args_list if item.args[0] not in {"list", "get"}]
+        self.assertEqual(mutations, [
+            (("start",), {"id": parent["id"]}),
+            (("stop",), {"id": parent["id"]}),
+            (("restart",), {"id": parent["id"]}),
+            (("create",), {"protocol": "wireguard", "parent_id": parent["id"], "address": "203.0.113.10",
+                           "label": "New peer"}),
+            (("update",), {"id": peer["id"], "label": "Renamed"}),
+            (("remove",), {"id": peer["id"]}),
+            (("remove",), {"id": parent["id"], "confirm_dependents": True}),
+        ])
+
+    def test_manage_peers_disallows_addition_when_node_has_no_free_ip(self):
+        parent = {"id": "ef00000001", "label": "Node A"}
+        info = {"exits": [], "server_interfaces": [parent], "peer_slots": [
+            {"parent_id": parent["id"], "address": "203.0.113.9", "available": False},
+            {"parent_id": "ef00000003", "address": "203.0.113.10", "available": True},
+        ]}
+        with patch.object(agent, "menu_operation", return_value=info) as call, \
+                patch("builtins.input", side_effect=["a", "q"]), patch.object(agent, "menu_error") as error:
+            agent.manage_peers(parent)
+        self.assertTrue(all(item.args == ("list",) for item in call.call_args_list))
+        self.assertIn("No assigned public IPv4", str(error.call_args.args[0]))
+
     def test_interactive_menu_preserves_selection_and_confirmation(self):
         info = {"host": "test", "interfaces": [], "exits": [], "sstp": False}
         result = subprocess.CompletedProcess([], 0, "active\n")
@@ -566,6 +607,25 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.read_node(first["id"])["kind"], "interface")
         self.assertEqual(agent.child_nodes(first["id"]), [])
         self.assertEqual(sum(call.args[:2] == ("wg", "genkey") for call in command.call_args_list), 1)
+
+    def test_server_peer_inherits_chr_defaults_and_exports_selected_allowed_ips(self):
+        self.provisioning_host()
+        parent = self.create_server_interface()
+        updated = agent.operate({"action": "update", "id": parent["id"], "endpoint": "10.12.0.8",
+                                 "endpoint_port": 51829, "keepalive": 0})
+        self.assertEqual(updated["port"], parent["port"])
+        request = {"action": "create", "parent_id": parent["id"], "protocol": "wireguard", "label": "Peer"}
+        scoped = agent.operate({**request, **self.addresses[0]})
+        internet = agent.operate({**request, **self.addresses[1], "allowed_mode": "internet",
+                                  "endpoint": "tunnel.example", "keepalive": 17})
+        scoped_config = agent.operate({"action": "export", "id": scoped["id"]})["config"]
+        internet_config = agent.operate({"action": "export", "id": internet["id"]})["config"]
+        self.assertIn(f"AllowedIPs = {scoped['local']}/32", scoped_config)
+        self.assertIn("Endpoint = 10.12.0.8:51829", scoped_config)
+        self.assertIn("PersistentKeepalive = 0", scoped_config)
+        self.assertIn("AllowedIPs = 0.0.0.0/0", internet_config)
+        self.assertIn("Endpoint = tunnel.example:51829", internet_config)
+        self.assertIn("PersistentKeepalive = 17", internet_config)
 
     def test_server_peer_retry_keeps_one_stable_public_ip_allocation(self):
         command = self.provisioning_host()
@@ -1203,6 +1263,29 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(agent_call.call_args.args[0]["link"], link)
                 agent_registry.dispatch("POST", {"action": "forget", "id": registered["id"]})
                 self.assertEqual(agent_registry.dispatch("GET", {}), {"servers": []})
+
+    def test_desktop_inventory_persists_node_and_peer_without_credentials(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(storage, "DB_PATH", Path(temp) / "exitflow.sqlite"):
+            storage.initialize_database()
+            parent = {"id": "ef12345678", "kind": "interface", "protocol": "wireguard",
+                      "label": "Node", "private_key": "not-for-desktop"}
+            peer = {"id": "ef12345679", "kind": "peer", "protocol": "wireguard",
+                    "parent_id": parent["id"], "label": "Peer", "preshared_key": "not-for-desktop"}
+            with patch.object(agent_transport, "dispatch", return_value={"host": "host", "exits": [parent, peer]}) as call:
+                server = agent_registry.dispatch("POST", {"action": "register", "label": "host",
+                    "link": "exitflow://tester:password@agent.example:8443?psk=test-secret"})["id"]
+                cached = {"action": "cached-inventory", "id": server}
+                first = agent_registry.dispatch("POST", cached)["inventory"]["exits"]
+                self.assertEqual([node["id"] for node in first], [parent["id"], peer["id"]])
+                self.assertNotIn("not-for-desktop", json.dumps(first))
+                call.return_value = {**peer, "label": "Renamed"}
+                agent_registry.dispatch("POST", {"action": "request", "id": server,
+                                                "request": {"action": "update", "id": peer["id"]}})
+                self.assertEqual(agent_registry.dispatch("POST", cached)["inventory"]["exits"][-1]["label"], "Renamed")
+                call.return_value = {"removed": parent["id"]}
+                agent_registry.dispatch("POST", {"action": "request", "id": server,
+                                                "request": {"action": "remove", "id": parent["id"]}})
+                self.assertEqual(agent_registry.dispatch("POST", cached)["inventory"]["exits"], [])
 
     def test_dashboard_can_still_read_an_older_agent(self):
         def response(status, content):

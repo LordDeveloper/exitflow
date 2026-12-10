@@ -1,4 +1,5 @@
 import { isTrue, isIpv4, ipOnly, normPrefix, assertId, asId } from '../../shared/router/utilities.js';
+import { isNodeOnlyPeer } from '../server-agents/routing.js';
 import { endpointTag as relayEndpointRouteTag } from '../relays/state.js';
 
 export function register(runtime) {
@@ -10,6 +11,9 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
         apiList('/ip/firewall/nat?.proplist=chain,action,out-interface,disabled,src-address,dst-address,src-address-list,dst-address-list'),
         apiList('/ip/firewall/address-list?list=MVIPs&.proplist=address,disabled')
     ]);
+    if (isNodeOnlyPeer(interfaces.find(iface => iface.name === name))) {
+        throw new Error('برای مسیر Mullvad، از Peer با حالت کل اینترنت IPv4 استفاده کنید.');
+    }
     if (/^mv-wg-/i.test(name) || !interfaces.some(iface => iface.name === name && !isTrue(iface.disabled))) {
         throw new Error('یک اینترفیس WireGuard فعال انتخاب کنید.');
     }

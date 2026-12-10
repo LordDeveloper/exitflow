@@ -1,3 +1,5 @@
+import { isNodeOnlyPeer } from '../../server-agents/routing.js';
+
 export function createWireguardCollector(hooks, requests, samples) {
   const { state, isTrue, ipOnly, isIpv4, isManagedWireguardInterface, isExitIfaceName,
     readMvExitPolicy, peerFromGameList, isClientAddressList, isSstp, sstpMembership,
@@ -15,7 +17,7 @@ export function createWireguardCollector(hooks, requests, samples) {
     ]);
     request.assertCurrent();
     state.upstreamInterfaces = new Set(wgList.filter((item) => isManagedWireguardInterface(item) || item.name === state.mullvadUpstream).map((item) => item.name));
-    state.mvExitUplinks = wgList.filter((item) => item.name && !/^mv-wg-/i.test(item.name) && !isTrue(item.disabled)).map((item) => item.name).sort((a, b) => a.localeCompare(b, 'en'));
+    state.mvExitUplinks = wgList.filter((item) => item.name && !/^mv-wg-/i.test(item.name) && !isTrue(item.disabled) && !isNodeOnlyPeer(item)).map((item) => item.name).sort((a, b) => a.localeCompare(b, 'en'));
     if (!state.relayBusy) state.mvExitPolicy = readMvExitPolicy(addrLists);
     const gameRoutes = new Map();
     for (const row of addrLists) {
@@ -56,7 +58,7 @@ export function createWireguardCollector(hooks, requests, samples) {
       if (!peersByIface.has(peer.interface)) peersByIface.set(peer.interface, []);
       peersByIface.get(peer.interface).push(peer);
     }
-    state.wgInterfaces = wgList.filter((item) => item.name && (String(item.name).startsWith('mv-wg-') || isExitIfaceName(item.name))).map((item) => {
+    state.wgInterfaces = wgList.filter((item) => item.name && !isNodeOnlyPeer(item) && (String(item.name).startsWith('mv-wg-') || isExitIfaceName(item.name))).map((item) => {
       const iface = ifaceByName.get(item.name) || {};
       let health = handshakeInfo(peersByIface.get(item.name) || []);
       if (isTrue(item.disabled) || isTrue(iface.disabled) || iface.running === 'false' || item.running === 'false') {

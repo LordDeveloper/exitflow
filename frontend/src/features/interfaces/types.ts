@@ -6,6 +6,7 @@ export interface InterfaceCard {
   handshake: string; endpoint: string; rxSpeed: string; txSpeed: string;
   rx: string; tx: string; test: string; trafficRunning: boolean;
   modem: string; modemNote: string; dns: { ips?: string[]; ip?: string; state?: string; detail?: string }; dnsLive: boolean;
+  serverId?: string; serverHost?: string; serverPort?: number;
   serverExitId?: string; serverPeerId?: string; serverParentExitId?: string;
 }
 export interface InterfacesSnapshot {
@@ -26,6 +27,7 @@ export interface InterfaceSave {
 export interface InterfacesBridge {
   snapshot(): InterfacesSnapshot;
   action(action: 'route' | 'power' | 'restart' | 'ping' | 'traffic' | 'publicIp' | 'continuous' | 'mtu' | 'game' | 'remove' | 'dns' | 'modem' | 'pingAll' | 'createTunnel', session: number, name?: string, value?: string): Promise<void>;
+  attachAgentPeer(session: number, serverId: string, parentId: string, peerId: string): Promise<void>;
   openTunnelCreate(session: number, protocol: 'wireguard' | 'sstp', target?: Record<string, unknown>): Promise<void>;
   editor(session: number, name?: string): Promise<InterfaceDraft>;
   save(input: InterfaceSave): Promise<void>;

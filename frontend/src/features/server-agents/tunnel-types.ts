@@ -10,7 +10,7 @@ export interface TunnelController {
   selected: string;
   isCurrent: () => boolean;
   getState: () => { locked: boolean; nodeId: string };
-  addresses: (server: string) => Promise<{ addresses: TunnelAddress[]; hint: string; total: number; available: number; used: number }>;
+  addresses: (server: string) => Promise<{ addresses: TunnelAddress[]; hint: string; total: number; available: number; used: number; defaults?: { endpoint: string; port: number; keepalive: number } }>;
   paths: () => Promise<{ uplinks: string[]; choices: PathChoice[] }>;
   create: (values: Record<string, string>, progress: (message: string) => void) => Promise<boolean>;
   close: () => void;

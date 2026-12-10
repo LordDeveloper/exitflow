@@ -200,7 +200,8 @@ export function createTunnelConnection(context) {
         const tag = live.newWireguardInterfaceTag + ' ' + JSON.stringify({
             dns: config.dns || ['1.1.1.1', '1.0.0.1'],
             serverExit: provisionedServerExit(draft), serverPeerId: draft.node.id,
-            serverParentExitId: draft.targetId
+            serverParentExitId: draft.targetId,
+            ...(draft.node.allowed_mode ? { peerAllowedMode: draft.node.allowed_mode } : {})
         });
         await applyExitConfig(config, name, target, !target, tag, draft.session);
     }

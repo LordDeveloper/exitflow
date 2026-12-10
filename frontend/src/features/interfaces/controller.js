@@ -140,6 +140,16 @@ export function createInterfaceController(ctx) {
         check(session); void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
       });
     },
+    async attachAgentPeer(generation, serverId, parentId, peerId) {
+      const session = capture(generation);
+      await operation(session, async () => {
+        await hooks.attachAgentPeer(serverId, parentId, peerId);
+        check(session);
+        await hooks.loadInterfacePanel({}, session);
+        check(session);
+        void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
+      });
+    },
     openTunnelCreate(generation, protocol, target) {
       capture(generation);
       return hooks.openTunnelCreate(protocol, target);

@@ -434,13 +434,9 @@
         #interfacesReact .wireguard-group { margin-top: 16px; }
         .wireguard-group h3 { margin: 0 0 10px; }
         .wireguard-group .empty { margin: 0; }
-        .agent-enrollment { display: grid; gap: 14px; margin-block: 18px 24px; }
-        .agent-enrollment-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px; }
-        .agent-enrollment-fields label, .agent-server-edit-fields label { display: grid; gap: 8px; min-width: 0; }
-        .agent-enrollment-fields input, .agent-server-edit-fields :is(input, select) { width: 100%; min-width: 0; }
-        .agent-enrollment-actions { display: flex; flex-wrap: wrap; gap: 12px; }
-        .agent-enrollment-actions { margin-top: 6px; }
-        .agent-enrollment .muted, .agent-enrollment-error { margin: 0; }
+        .agent-server-edit-fields label { display: grid; gap: 8px; min-width: 0; }
+        .agent-server-edit-fields :is(input, select) { width: 100%; min-width: 0; }
+        .agent-enrollment-error { margin: 0; }
         .agent-enrollment-error { color: #fca5a5; }
         .agent-enrollment-error:empty { display: none; }
         .agent-registered { border-top: 1px solid var(--border); padding-top: 18px; display: grid; gap: 16px; }
@@ -456,7 +452,6 @@
         .agent-server-edit-fields :is(input, select) { min-height: 44px; }
         .agent-server-edit-fields .muted { margin: 0; }
         @media (max-width: 640px) {
-            .agent-enrollment-fields { grid-template-columns: minmax(0, 1fr); }
         }
         .wireguard-tab-actions, .section-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
         .wireguard-subtabs { display: flex; gap: 8px; padding: 6px; margin-block: 16px 20px; background: var(--card-inner); border: 1px solid var(--border); border-radius: 12px; }
@@ -479,6 +474,8 @@
         #tunnelCreateForm summary { cursor: pointer; font-size: 13px; font-weight: 700; }
         #tunnelCreateForm details .tunnel-fields { margin-top: 18px; }
         #tunnelCreateForm .interface-edit-body { gap: 20px; }
+        .tunnel-address-picker .peer-picker-btn { width: 100%; }
+        .tunnel-address-picker .peer-picker-menu { position: static; max-height: 240px; margin-top: 6px; }
         #tunnelCreateForm footer { flex-shrink: 0; }
         #tunnelCreateStatus:not(:empty) { margin-bottom: 14px; max-height: 20vh; overflow: auto; }
         #tunnelCreateForm .interface-edit-actions { gap: 12px; }
@@ -560,8 +557,11 @@
             #sstpForm header, #sstpForm footer, #sstpForm .sstp-body { padding-inline: 12px; }
         }
         .interface-tool-dialog { width: min(520px, calc(100% - 24px)); }
-        .node-peer-dialog { width: min(980px, calc(100% - 24px)); }
-        .node-peer-dialog .node-peer-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+        .interface-tool-dialog.node-peer-dialog { width: min(980px, calc(100% - 24px)); margin: auto; }
+        .node-peer-dialog[open] { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); }
+        .node-peer-dialog .interface-edit-body { overflow: auto; min-height: 0; }
+        .node-peer-dialog .client-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+        .node-peer-dialog .client-card-header { padding: 0; background: transparent; border: 0; }
         #wireguardPeerManager { width: min(720px, calc(100% - 24px)); }
         #interfaceEditForm, .interface-tool-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
         :is(#interfaceEditor, .interface-tool-dialog) header, .interface-edit-footer { padding: 12px 20px; background: var(--bg-elev); }
@@ -639,7 +639,7 @@
         .interface-tool-dialog label, .interface-game-test { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
         .interface-tool-dialog [hidden] { display: none; }
         .interface-tool-dialog input, .interface-tool-dialog select { width: 100%; min-width: 0; min-height: 44px; }
-        .interface-tool-dialog input[type="number"] { max-width: 150px; }
+
         .interface-tool-dialog p { margin: 0; }
         .interface-tool-dialog header p, .interface-tool-dialog small { color: var(--muted); font-size: 12px; }
         .interface-tool-dialog header p { margin-top: 4px; overflow-wrap: anywhere; }

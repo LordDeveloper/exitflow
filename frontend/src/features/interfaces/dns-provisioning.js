@@ -1,9 +1,11 @@
 import { isTrue, isIpv4, ipOnly } from '../../shared/router/utilities.js';
+import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
 export function register(runtime) {
 runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session = runtime.interfaceToolSession(null)) {
     const { apiList, deleteById } = runtime.interfaceRequests(session);
-    const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name));
+    const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name)
+        && !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface));
     await runtime.syncConsoleDnsClients(undefined, session);
     await runtime.ensureConsoleDnsBridge(session);
     const [addresses, lists, mangles, nats, filters, raws, routes, rules, peers] = await Promise.all([
@@ -97,7 +99,8 @@ runtime.loadSavedConsoleDns = async function loadSavedConsoleDns(interfaces, rou
 
 runtime.provisionConsoleDns = async function provisionConsoleDns(interfaces, router, session = runtime.interfaceToolSession(null)) {
     runtime.assertInterfaceSession(session);
-    const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name));
+    const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name)
+        && !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface));
     const signature = 'dns5|' + uplinks.map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1')
         + ':' + runtime.wireguardDnsSlots(iface).map(slot => slot.upstream).join(',')).sort().join('|');
     if (signature === runtime.consoleDnsSignature) return true;

@@ -13,6 +13,7 @@ import { register as dnsCleanup } from '../frontend/src/features/interfaces/dns-
 import { register as dnsGame } from '../frontend/src/features/interfaces/dns-game-routing.js';
 import { register as catalog } from '../frontend/src/features/interfaces/catalog-runtime.js';
 import { register as upstream } from '../frontend/src/features/interfaces/upstream.js';
+import { register as upstreamModel } from '../frontend/src/features/interfaces/upstream-model.js';
 import { register as clientModel } from '../frontend/src/features/devices/client-model.js';
 import { createDevicePeerPath } from '../frontend/src/features/devices/peerPath.js';
 import { createInterfaceController } from '../frontend/src/features/interfaces/controller.js';
@@ -20,6 +21,7 @@ import { register as interfacesSnapshot } from '../frontend/src/features/interfa
 import { createTunnelConnection } from '../frontend/src/features/server-agents/connection.js';
 import { createTunnelProvisioning } from '../frontend/src/features/server-agents/tunnel.js';
 import { createWireguardCollector } from '../frontend/src/features/devices/monitoring/wireguard.js';
+import { isNodeOnlyPeer, isServerNodeInterface } from '../frontend/src/features/server-agents/routing.js';
 import { isTrue, asList, assertId, ipOnly } from '../frontend/src/shared/router/utilities.js';
 
 const wg = '/interface/wireguard';
@@ -27,6 +29,57 @@ const nat = '/ip/firewall/nat';
 const key = 'A'.repeat(43) + '=';
 const otherKey = 'B'.repeat(43) + '=';
 const managedComment = 'ExitFlow peer ef12345678 SNAT 203.0.113.8';
+
+test('node and peer metadata distinguishes server interfaces from real CHR peers', () => {
+  const node = { comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef-node' } }) };
+  const nodeOnly = { comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef-peer' },
+    serverParentExitId: 'ef-node', peerAllowedMode: 'node' }) };
+  const internetPeer = { comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef-peer', parent_id: 'ef-node' },
+    serverParentExitId: 'ef-node', peerAllowedMode: 'internet', targetKind: 'agent-interface' }) };
+  const legacyNodeOnly = { comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverPeerId: 'ef-peer',
+    serverParentExitId: 'ef-node', peerAllowedMode: 'node', targetKind: 'peer' }) };
+  assert.equal(isServerNodeInterface(node), true);
+  assert.equal(isNodeOnlyPeer(nodeOnly), true);
+  assert.equal(isNodeOnlyPeer(legacyNodeOnly), true);
+  assert.equal(isServerNodeInterface(internetPeer), false);
+  assert.equal(isNodeOnlyPeer(internetPeer), false);
+});
+
+test('server node interfaces and node-only peers cannot become Mullvad WireGuard uplinks', async () => {
+  const node = { ...iface, name: 'server-node', comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef-node' } }) };
+  const nodeOnly = { ...iface, '.id': '*C', name: 'node-only', comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+    serverExit: { id: 'ef-peer', parent_id: 'ef-node' }, serverParentExitId: 'ef-node', peerAllowedMode: 'node' }) };
+  const f = fixture({ [wg]: [node, nodeOnly] });
+  await assert.rejects(f.runtime.saveMullvadUpstream(node.name, f.session), /Peer با حالت کل اینترنت IPv4/);
+  await assert.rejects(f.runtime.saveMullvadUpstream(nodeOnly.name, f.session), /Peer با حالت کل اینترنت IPv4/);
+  assert.ok(f.calls.every(call => call.method === 'GET'));
+});
+
+test('a saved Mullvad route cannot restore a server node or node-only peer as its upstream', () => {
+  const node = { ...iface, name: 'server-node', comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef-node' } }) };
+  const nodeOnly = { ...iface, '.id': '*C', name: 'node-only', comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+    serverExit: { id: 'ef-peer', parent_id: 'ef-node' }, serverParentExitId: 'ef-node', peerAllowedMode: 'node' }) };
+  const realPeer = { ...iface, '.id': '*D', name: 'chr-peer', comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+    serverExit: { id: 'ef-peer', parent_id: 'ef-node' }, serverParentExitId: 'ef-node', peerAllowedMode: 'internet' }) };
+  const f = fixture();
+  f.runtime.upstreamRouteTag = 'Exitflow Mullvad upstream';
+  f.runtime.isMullvadDefaultRoute = () => true;
+  assert.equal(f.runtime.getMullvadUpstream([node, nodeOnly, realPeer], [
+    { gateway: node.name, comment: f.runtime.upstreamRouteTag },
+    { gateway: nodeOnly.name, comment: f.runtime.upstreamRouteTag },
+    { gateway: realPeer.name, comment: f.runtime.upstreamRouteTag },
+  ]), realPeer.name);
+});
+
+test('a real managed CHR peer remains a valid Mullvad uplink', async () => {
+  const realPeer = { ...iface, name: 'chr-peer', comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+    serverExit: { id: 'ef-peer', parent_id: 'ef-node' }, serverParentExitId: 'ef-node', peerAllowedMode: 'internet' }) };
+  const f = fixture({ [wg]: [realPeer], [wg + '/peers']: [{ ...peer, interface: realPeer.name, 'endpoint-address': '203.0.113.8' }] });
+  f.runtime.disableLegacyRelayFailover = async () => {};
+  await f.runtime.saveMullvadUpstream(realPeer.name, f.session);
+  assert.ok(f.tables.get(nat).some(row => row['out-interface'] === realPeer.name));
+  assert.ok(f.tables.get('/ip/route').some(row => row.gateway === realPeer.name));
+});
 
 function fixture(seed = {}) {
   const tables = new Map(Object.entries(structuredClone(seed)));
@@ -83,7 +136,7 @@ function fixture(seed = {}) {
   runtime.apiFetch = (path, method = 'GET', body = null, timeout, captured = active) => requests.bind(captured).apiFetch(path, method, body, timeout);
   runtime.apiList = path => requests.bind().apiList(path);
   runtime.deviceRequests = { bind: captured => ({ ...requests.bind(captured || active), assertCurrent: () => requests.assertCurrent(captured || active) }) };
-  for (const register of [parser, catalog, restart, peers, apply, dnsModel, dnsRules, dnsMembership, dnsCleanup, dnsGame, dnsProvisioning, upstream, clientModel]) register(runtime);
+  for (const register of [parser, catalog, restart, peers, apply, dnsModel, dnsRules, dnsMembership, dnsCleanup, dnsGame, dnsProvisioning, upstreamModel, upstream, clientModel]) register(runtime);
   return { runtime, session, calls, tables, switchRouter: () => { active = { ...session, generation: 2, headers: { Authorization: 'second' } }; } };
 }
 
@@ -187,6 +240,16 @@ test('complete DNS provisioning and cleanup use captured session for every reque
   assert.ok(f.calls.every(call => call.session === f.session));
 });
 
+test('DNS provisioning ignores server-side nodes and node-only peers', async () => {
+  const node = { ...iface, name: 'server-node', comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef-node' } }) };
+  const nodeOnly = { ...iface, '.id': '*C', name: 'node-only', comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+    serverExit: { id: 'ef-peer', parent_id: 'ef-node' }, peerAllowedMode: 'node' }) };
+  const f = fixture();
+  const result = await f.runtime.ensureConsoleDns([node, nodeOnly], f.session);
+  assert.deepEqual([...result.keys()], []);
+  assert.ok(!f.calls.some(call => call.method === 'PUT' && String(call.body?.comment || '').startsWith('Exitflow dns ')));
+});
+
 test('DNS provisioning stops after a late session change during rule creation', async () => {
   const f = fixture();
   f.runtime.beforeRequest = (path, method) => {
@@ -259,6 +322,41 @@ test('client collector marks disabled or down interfaces unhealthy despite fresh
     assert.equal(state.wgInterfaces[0].handshakeOk, false);
     assert.equal(state.wgCatalog[0].health.ok, false);
   }
+});
+
+test('device and Mullvad catalogs omit server nodes but retain real CHR peers', async () => {
+  const node = { ...iface, name: 'server-node', comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef-node' } }) };
+  const nodeOnly = { ...iface, '.id': '*C', name: 'node-only', comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+    serverExit: { id: 'ef-peer', parent_id: 'ef-node' }, peerAllowedMode: 'node' }) };
+  const realPeer = { ...iface, '.id': '*D', name: 'chr-peer', comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+    serverExit: { id: 'ef-peer', parent_id: 'ef-node' }, serverParentExitId: 'ef-node', peerAllowedMode: 'internet' }) };
+  const mullvad = { ...iface, '.id': '*E', name: 'mv-wg-test' };
+  const user = { ...iface, '.id': '*F', name: 'wg-user' };
+  const rows = [node, nodeOnly, realPeer, mullvad, user];
+  const f = fixture({ [wg]: rows, '/interface': rows });
+  const state = { gameTestHostReady: true, sstpInterfaces: new Map(), mullvadUpstream: user.name };
+  const noop = () => {};
+  const collector = createWireguardCollector({ state, isTrue, ipOnly, isIpv4: () => true,
+    isManagedWireguardInterface: () => true, isExitIfaceName: () => true, readMvExitPolicy: () => new Map(),
+    peerFromGameList: () => '', isClientAddressList: () => false, isSstp: () => false, sstpMembership: () => true,
+    handshakeInfo: () => ({ ok: true, text: 'ok' }), comparePeersByPing: () => 0, markOf: () => '',
+    isClientRouteTarget: () => false, describePeer: name => name, clientsForPeer: () => [], gameSplitClients: () => [],
+    isListedWireGuardPeer: () => true, paintSstp: noop, flushFreshDnsClients: noop, noteConsoleDnsUse: noop,
+    publishNavigation: noop, syncInstalledRelays: () => false, updatePortRates: noop, updateRelayCardStats: noop,
+    updateSummaryStatus: noop, activeTab: () => '' },
+  { bind: captured => ({ ...f.runtime.interfaceRequests(captured), assertCurrent: noop }) },
+  { interfaces: () => ({ stats: new Map(), portRates: new Map(), advanced: false }) });
+  await collector.loadWireguardSection(1000, f.session);
+  assert.deepEqual(state.mvExitUplinks, ['chr-peer', 'wg-user']);
+  assert.deepEqual(state.wgCatalog.map(row => row.name).sort(), ['chr-peer', 'mv-wg-test', 'wg-user']);
+  assert.deepEqual(state.wgInterfaces.map(row => row.name).sort(), ['chr-peer', 'mv-wg-test', 'wg-user']);
+
+  const runtime = { updateInterfaceCardStats() {} };
+  interfacesSnapshot(runtime);
+  runtime.updateInterfaceCardStats = () => {};
+  runtime.renderInterfaceCards(rows);
+  assert.deepEqual(runtime.interfaceRows.map(row => row.name), rows.map(row => row.name),
+    'Managed peer rows remain available to NodeManagement snapshots');
 });
 
 test('controller exposes server tunnel creation and managed peer creation with draft session', async () => {
@@ -335,6 +433,17 @@ test('server peer provisioning creates only its dedicated managed interface', as
   assert.equal(metadata.serverPeerId, undefined);
   assert.equal(metadata.serverExit.parent_id, draft.targetId);
   assert.equal(metadata.serverExit.id, draft.node.id);
+});
+
+test('server-side node interfaces are rejected by CHR provisioning while attached peers remain supported', async () => {
+  const routerReads = [];
+  const connection = createTunnelConnection({ live: { wireguardPath: wg, wireguardPeersPath: wg + '/peers',
+    newWireguardInterfaceTag: 'Exitflow WireGuard interface' }, sstpSessionCurrent: () => true,
+    sstpList: async (...args) => { routerReads.push(args); return []; }, parseExitConfig: () => ({}),
+    applyExitConfig: async () => routerReads.push('provisioned') });
+  await assert.rejects(connection.connectProvisionedTunnel({ protocol: 'wireguard', session: 1 }, { config: '{}' }), /روی CHR قابل provision نیست/);
+  await assert.rejects(connection.connectProvisionedTunnel({ protocol: 'sstp', serverNode: true, session: 1 }, { config: '{}' }), /روی CHR قابل provision نیست/);
+  assert.deepEqual(routerReads, [], 'A server-only node never triggers CHR reads or writes');
 });
 
 test('creating a server node needs no outbound address, RouterOS queries or export', async () => {
@@ -470,10 +579,13 @@ test('pending server parents cannot offer outbound peer allocation', async () =>
   assert.equal(draft.connection, null, 'Creation stays unavailable until its parent is provisioned');
 });
 
-test('interface snapshots expose persisted Agent node and peer identifiers', () => {
+test('interface snapshots retain node links and classify node-only peers separately', () => {
   const runtime = { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [{ '.id': '*A', name: 'managed-peer',
     comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef12345678' },
-      serverPeerId: 'ef12345678', serverParentExitId: 'efparent01' }) }],
+      serverPeerId: 'ef12345678', serverParentExitId: 'efparent01' }) },
+    { '.id': '*B', name: 'node-peer', comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+      serverExit: { id: 'ef87654321', parent_id: 'efparent01' }, serverParentExitId: 'efparent01', peerAllowedMode: 'node' }) },
+    { '.id': '*C', name: 'server-node', comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'efparent01' } }) }],
     wgCatalog: [], interfacePingRecord: () => null, peerTests: new Map(), interfacePings: new Map(),
     peerTrafficTests: new Map(), ifaceModemPolicy: { byIface: new Map() },
     newWireguardInterfaceTag: 'Exitflow WireGuard interface', upstreamInterfaceTag: 'Exitflow WireGuard uplink',
@@ -481,8 +593,12 @@ test('interface snapshots expose persisted Agent node and peer identifiers', () 
     isNewWireguardInterface: () => true, modemKey: () => '', modemDisplayName: () => '', ifaceModemNote: () => '',
     consoleDnsRecentlyUsed: () => false, interfacePingText: () => '—' };
   interfacesSnapshot(runtime);
-  const [card] = runtime.interfacesSnapshot().cards;
+  const cards = runtime.interfacesSnapshot().cards;
+  const card = cards[0];
   assert.equal(card.serverExitId, 'ef12345678');
   assert.equal(card.serverPeerId, 'ef12345678');
   assert.equal(card.serverParentExitId, 'efparent01');
+  assert.equal(card.nodeOnlyPeer, false);
+  assert.equal(cards[1].nodeOnlyPeer, true);
+  assert.equal(cards[2].serverNode, true);
 });

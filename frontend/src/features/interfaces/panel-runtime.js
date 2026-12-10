@@ -1,4 +1,5 @@
 import { isTrue } from '../../shared/router/utilities.js';
+import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
 export function register(runtime) {
 runtime.loadInterfacePanel = async function loadInterfacePanel({ provisionDns = false } = {}, session = runtime.interfaceToolSession(null)) {
@@ -28,8 +29,8 @@ runtime.loadInterfacePanel = async function loadInterfacePanel({ provisionDns = 
             runtime.setNetworkStatus(error.message, true);
         }
         runtime.mullvadUpstream = runtime.getMullvadUpstream(interfaces, routes);
-        runtime.upstreamInterfaces = new Set(interfaces.filter(iface => runtime.isManagedWireguardInterface(iface)
-            || iface.name === runtime.mullvadUpstream).map(iface => iface.name));
+        runtime.upstreamInterfaces = new Set(interfaces.filter(iface => !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface)
+            && (runtime.isManagedWireguardInterface(iface) || iface.name === runtime.mullvadUpstream)).map(iface => iface.name));
         runtime.renderInterfaceCards(interfaces);
         const current = interfaces.find(iface => iface.name === runtime.mullvadUpstream && !isTrue(iface.disabled));
         runtime.uplinkStatus.textContent = current ? 'مسیر پیش‌فرض مولواد · ' + current.name : 'مسیر پیش‌فرض مولواد را از روی کارت اینترفیس انتخاب کنید.';

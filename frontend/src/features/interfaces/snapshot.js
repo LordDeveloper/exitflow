@@ -1,5 +1,6 @@
 import { isTrue } from '../../shared/router/utilities.js';
 import { formatBytes, formatSpeed } from '../devices/monitoring/traffic.js';
+import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
 export function register(runtime) {
 runtime.renderInterfaceCards = function renderInterfaceCards(interfaces) {
@@ -73,7 +74,8 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
             serverId: String(metadata.serverExit?.serverId || ''),
             serverHost: metadata.serverExit?.host || '', serverPort: Number(metadata.serverExit?.port) || undefined,
             serverExitId: metadata.serverExit?.id || '', serverPeerId: metadata.serverPeerId || (metadata.serverExit?.parent_id ? metadata.serverExit.id : ''),
-            serverParentExitId: metadata.serverParentExitId || metadata.serverExit?.parent_id || ''
+            serverParentExitId: metadata.serverParentExitId || metadata.serverExit?.parent_id || '',
+            serverNode: isServerNodeInterface(iface), nodeOnlyPeer: isNodeOnlyPeer(iface)
         };
     }) };
 };
@@ -84,7 +86,8 @@ runtime.publishInterfaces = function publishInterfaces() {
 
 runtime.pingAllInterfaces = async function pingAllInterfaces() {
     if (!runtime.monitoring || runtime.interfacePingAllBusy || runtime.interfaceBusy || runtime.relayBusy) return;
-    const cards = runtime.interfaceRows.filter(iface => !isTrue(iface.disabled));
+    const cards = runtime.interfaceRows.filter(iface => !isTrue(iface.disabled) && !/^mv-wg-/i.test(iface.name || '')
+        && !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface));
     if (!cards.length) return;
     const router = runtime.getBaseUrl();
     runtime.interfacePingAllBusy = true;

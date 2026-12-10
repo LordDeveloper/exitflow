@@ -99,6 +99,9 @@ export function createTunnelConnection(context) {
             || (result.parent_id != null && result.parent_id !== draft.targetId)) {
             throw new Error('کانفیگ خروجی با پروتکل، نود یا Peer درخواستی مطابقت ندارد.');
         }
+        if (draft.serverNode || (draft.protocol === 'wireguard' && !draft.target && draft.targetKind !== 'agent-interface')) {
+            throw new Error('اینترفیس نود فقط روی سرور ساخته می‌شود و روی CHR قابل provision نیست.');
+        }
         if (draft.protocol === 'wireguard') {
             if (draft.targetKind === 'agent-interface') {
                 await connectProvisionedAgentPeer(draft, result);

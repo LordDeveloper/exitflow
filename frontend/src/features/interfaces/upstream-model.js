@@ -1,4 +1,5 @@
 import { isTrue, normPrefix } from '../../shared/router/utilities.js';
+import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
 export function register(runtime) {
 runtime.isMullvadDefaultRoute = function isMullvadDefaultRoute(route) {
@@ -8,8 +9,11 @@ runtime.isMullvadDefaultRoute = function isMullvadDefaultRoute(route) {
 
 runtime.getMullvadUpstream = function getMullvadUpstream(interfaces, routes) {
     const enabledDefaults = routes.filter(route => runtime.isMullvadDefaultRoute(route) && !isTrue(route.disabled));
-    const saved = enabledDefaults.find(route => route.comment === runtime.upstreamRouteTag);
-    const isWireGuardGateway = route => interfaces.some(iface => iface.name === route.gateway && !/^mv-wg-/i.test(iface.name));
+    const saved = enabledDefaults.find(route => route.comment === runtime.upstreamRouteTag
+        && !/^mv-wg-/i.test(route.gateway || '')
+        && !interfaces.some(iface => iface.name === route.gateway && (isNodeOnlyPeer(iface) || isServerNodeInterface(iface))));
+    const isWireGuardGateway = route => interfaces.some(iface => iface.name === route.gateway
+        && !/^mv-wg-/i.test(iface.name) && !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface));
     const current = saved || routes.find(route => runtime.isDirectMullvadEndpointRoute(route) && isWireGuardGateway(route))
         || enabledDefaults.find(isWireGuardGateway);
     return current?.gateway || '';

@@ -24,10 +24,14 @@ const results: string[] = [];
 async function interfaces() {
   const opened: string[] = [];
   const cards = [
-    { id: '*A', name: 'new-wg', isNew: true, serverPeerId: 'ef12345678' },
+    { id: '*A', name: 'new-wg', isNew: true, serverPeerId: 'ef12345678', serverNode: false, nodeOnlyPeer: true },
     { id: '*B', name: 'legacy-wg', isNew: false },
-    { id: '*C', name: 'mv-wg-de-test', isNew: true, serverExitId: 'ef12345679' },
+    { id: '*C', name: 'mv-wg-de-test', isNew: true, serverExitId: 'ef12345679', serverNode: true },
     { id: '*D', name: 'disabled-wg', isNew: false, disabled: true },
+    { id: '*E', name: 'mv-wg-unmanaged', isNew: true },
+    { id: '*F', name: 'chr-peer', isNew: true, serverExitId: 'ef12345680', serverPeerId: 'ef12345680',
+      serverParentExitId: 'efparent01', serverNode: false, nodeOnlyPeer: false },
+    { id: '*G', name: 'server-node', isNew: true, serverExitId: 'ef12345681', serverNode: true },
   ].map(card => ({ ...card, dns: {}, modem: '', state: 'ready' }));
   const snapshot = { session: 1, connected: true, cards, modems: [], busy: false };
   Object.assign(window, { exitflowInterfaces: {
@@ -38,10 +42,11 @@ async function interfaces() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['wireguard-interfaces'], snapshot);
   await act(async () => root.render(<QueryClientProvider client={client}><InterfacesPanel /></QueryClientProvider>));
-   check(document.querySelectorAll('article.client-card').length === 2, 'Only legacy interfaces must render');
+   check(document.querySelectorAll('article.client-card').length === 3, 'Mullvad, server nodes, and node-only peers stay out of normal WireGuard cards');
   for (const card of cards) {
     const article = [...document.querySelectorAll('article.client-card')].find(node => node.querySelector('strong')?.textContent === card.name)!;
-    if ('serverPeerId' in card || 'serverExitId' in card) { check(!article, 'Managed interfaces stay outside legacy cards'); continue; }
+    if (card.serverNode || card.nodeOnlyPeer || card.name.startsWith('mv-wg-')) { check(!article, 'Managed interfaces stay outside normal cards'); continue; }
+    check(Boolean(article), `Real CHR interface remains visible: ${card.name}`);
     const peers = article.querySelector<HTMLButtonElement>('button[data-icon="peers"]');
     check(Boolean(peers) === card.isNew, `Peer management classification: ${card.name}`);
     if (peers) {

@@ -10,6 +10,7 @@ export interface InterfaceCard {
   modem: string; modemNote: string; dns: { ips?: string[]; ip?: string; state?: string; detail?: string }; dnsLive: boolean;
   serverId?: string; serverHost?: string; serverPort?: number;
   serverExitId?: string; serverPeerId?: string; serverParentExitId?: string;
+  serverNode?: boolean; nodeOnlyPeer?: boolean;
 }
 export interface InterfacesSnapshot {
   session: number; connected: boolean; busy: boolean; pingAllBusy: boolean; status: string;

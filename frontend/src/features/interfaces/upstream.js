@@ -1,5 +1,5 @@
 import { isTrue, isIpv4, ipOnly, normPrefix, assertId, asId } from '../../shared/router/utilities.js';
-import { isNodeOnlyPeer } from '../server-agents/routing.js';
+import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 import { endpointTag as relayEndpointRouteTag } from '../relays/state.js';
 
 export function register(runtime) {
@@ -19,13 +19,15 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
     }) : new Map();
     const sstpInterfaces = [...sstpConfigs.values()].filter(config => config.serverExit?.parent_id);
     const sstp = sstpInterfaces.find(config => config.row.name === name && !isTrue(config.row.disabled));
-    if (isNodeOnlyPeer(interfaces.find(iface => iface.name === name))) {
+    const selected = interfaces.find(iface => iface.name === name);
+    if (isNodeOnlyPeer(selected) || isServerNodeInterface(selected)) {
         throw new Error('برای مسیر Mullvad، از Peer با حالت کل اینترنت IPv4 استفاده کنید.');
     }
     if (/^mv-wg-/i.test(name) || (!sstp && !interfaces.some(iface => iface.name === name && !isTrue(iface.disabled)))) {
         throw new Error('یک اینترفیس WireGuard یا SSTP فعال انتخاب کنید.');
     }
-    const uplinks = new Set(interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)).map(iface => iface.name));
+    const uplinks = new Set(interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)
+        && !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface)).map(iface => iface.name));
     for (const config of sstpInterfaces) uplinks.add(config.row.name);
     const selectedPeers = sstp ? [{ 'endpoint-address': sstp.endpoint }] :
         peers.filter(peer => peer.interface === name && !isTrue(peer.disabled));

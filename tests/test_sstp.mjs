@@ -515,12 +515,24 @@ test('lost server responses retry with the same provisioning identity', async ()
     assert.equal(context.live.tunnelDraft, null);
 });
 
-test('router listen port conflicts fail before Linux exit provisioning', async () => {
-    const { context, draft, values, calls } = provisioningFixture();
-    context.sstpList = async (session, path) => path.startsWith('/interface/wireguard') ? [{ 'listen-port': '51820' }] : [];
-    await assert.rejects(context.createTunnel(draft, { ...values, listen_port: '51820' }, () => {}), /Listen Port/);
-    assert.equal(calls.length, 0);
-    assert.equal(draft.createRequest, undefined);
+test('server interface creation ignores router listen ports and leaves the router untouched', async () => {
+    const { context, draft, calls, writes } = provisioningFixture();
+    const routerReads = [];
+    context.sstpList = async (session, path) => {
+        routerReads.push(path);
+        return [{ 'listen-port': '51820' }];
+    };
+    assert.equal(await context.createTunnel(draft, { listen_port: '51820', port: '51821' }, () => {}), true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].action, 'create');
+    assert.equal(calls[0].server_interface, true);
+    assert.equal(calls[0].port, '51821');
+    for (const field of ['listen_port', 'address', 'interface', 'endpoint']) {
+        assert.equal(Object.hasOwn(calls[0], field), false, `Server interface request excludes ${field}`);
+    }
+    assert.deepEqual(routerReads, []);
+    assert.deepEqual(writes, []);
+    assert.equal(context.live.tunnelDraft, null);
 });
 
 function deletionFixture({ servers = [{ id: 1, host: 'server.example', port: 8443 }], exits = [], failRemove = false } = {}) {

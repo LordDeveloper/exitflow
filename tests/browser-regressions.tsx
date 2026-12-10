@@ -22,7 +22,6 @@ const input = (name: string) => document.querySelector<HTMLInputElement>(`[name=
 const results: string[] = [];
 
 async function interfaces() {
-  const opened: string[] = [];
   const cards = [
     { id: '*A', name: 'new-wg', isNew: true, serverPeerId: 'ef12345678', serverNode: false, nodeOnlyPeer: true },
     { id: '*B', name: 'legacy-wg', isNew: false },
@@ -36,37 +35,22 @@ async function interfaces() {
   const snapshot = { session: 1, connected: true, cards, modems: [], busy: false };
   Object.assign(window, { exitflowInterfaces: {
     snapshot: async () => snapshot,
-    peers: async (_session: number, name: string) => { opened.push(name); return { token: name, name, peers: [] }; },
     release() {},
   } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['wireguard-interfaces'], snapshot);
   await act(async () => root.render(<QueryClientProvider client={client}><InterfacesPanel /></QueryClientProvider>));
-   check(document.querySelectorAll('article.client-card').length === 3, 'Mullvad, server nodes, and node-only peers stay out of normal WireGuard cards');
+  check(document.querySelectorAll('article.client-card').length === 3, 'Mullvad, server nodes, and node-only peers stay out of normal WireGuard cards');
   for (const card of cards) {
     const article = [...document.querySelectorAll('article.client-card')].find(node => node.querySelector('strong')?.textContent === card.name)!;
     if (card.serverNode || card.nodeOnlyPeer || card.name.startsWith('mv-wg-')) { check(!article, 'Managed interfaces stay outside normal cards'); continue; }
     check(Boolean(article), `Real CHR interface remains visible: ${card.name}`);
-    const peers = article.querySelector<HTMLButtonElement>('button[data-icon="peers"]');
-    check(Boolean(peers) === card.isNew, `Peer management classification: ${card.name}`);
-    if (peers) {
-      check(peers.querySelector('svg') && peers.title && peers.getAttribute('aria-label'), 'Peer icon has an accessible label and title');
-      await act(async () => peers.click());
-      check(opened.at(-1) === card.name, 'Peer manager must receive the selected interface');
-      check(document.getElementById('wireguardPeerManager')?.hasAttribute('open'), 'Peer manager must open');
-      const dialog = document.getElementById('wireguardPeerManager')!;
-      const add = [...dialog.querySelectorAll('button')].find(button => button.type === 'button' && button.classList.contains('success'))!;
-      await act(async () => add.click());
-      for (const name of ['allowed-address', 'public-key', 'persistent-keepalive', 'endpoint-address']) {
-        check(input(name), `Peer editor field ${name}`);
-      }
-      await act(async () => [...dialog.querySelectorAll('button')].at(-1)!.click());
-    }
+    check(!article.querySelector('button[data-icon="peers"]'), `Peer management stays in the Nodes panel: ${card.name}`);
   }
   check(!document.getElementById('wireguard-new-panel'), 'Managed peer panel is removed from legacy interfaces');
   await act(async () => root.render(null));
   client.clear();
-  results.push('Legacy interfaces exclude Agent nodes and peer egress cards');
+  results.push('WireGuard cards retain CHR egress and leave peer management in Nodes');
 }
 
 async function sstp() {

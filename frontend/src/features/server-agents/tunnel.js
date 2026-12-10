@@ -282,7 +282,10 @@ export function createTunnelProvisioning(context) {
         if (action === 'route' && !attached) throw new Error('اینترفیس SSTP روی CHR پیدا نشد.');
         if (attached && action === 'stop') await context.sstpAction(attached.id, 'disconnect', session);
         let current = node;
-        if (action !== 'attach' && action !== 'route') current = await agentCall({ action, id: peerId }, connection);
+        if (action !== 'attach' && action !== 'route') {
+            const serverAction = action === 'restart' && !node.active ? 'start' : action;
+            current = await agentCall({ action: serverAction, id: peerId }, connection);
+        }
         if ((attached || action === 'attach') && action !== 'stop') {
             if (!current.active && action !== 'route') throw new Error('ابتدا Peer را روی سرور روشن کنید.');
             const result = await agentCall({ action: 'export', id: peerId }, connection);

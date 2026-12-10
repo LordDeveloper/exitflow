@@ -410,6 +410,7 @@ def resume_node(node):
         if changed:
             save_node(node)
     activate_node(node)
+    return node
 
 
 def parent_for(node):
@@ -1442,12 +1443,14 @@ def operate(payload):
                 **({"ca": ca_pem, "ca_sha256": hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca_pem)).hexdigest()}
                    if ca_pem else {})}
     if action == "start":
-        resume_node(node)
+        node = resume_node(node)
     elif action == "stop":
         stop_node(node)
     elif action == "restart":
-        if not public(node)["active"]:
-            raise AgentError("Start the node before restarting.")
+        if service(node, "is-active", check=False).returncode != 0:
+            if node.get("kind") != "peer":
+                raise AgentError("Start the node before restarting.")
+            return public(resume_node(node))
         if node.get("kind") == "peer" and node["protocol"] == "wireguard":
             parent = parent_for(node)
             sync_wireguard_peer(parent, node, remove=True)

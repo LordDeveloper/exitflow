@@ -825,6 +825,19 @@ class AgentTests(unittest.TestCase):
         self.provisioning_host(listeners="LISTEN 0 128 203.0.113.9:443 0.0.0.0:*\n")
         self.assertEqual(agent.select_port([], "sstp", "203.0.113.8", "203.0.113.8", None), 443)
 
+    def test_restart_starts_an_inactive_sstp_peer_and_returns_refreshed_settings(self):
+        peer = {"id": "efcd61cf70", "kind": "peer", "protocol": "sstp", "endpoint_port": 443}
+        updated = {**peer, "endpoint_port": 8443}
+        stopped = subprocess.CompletedProcess([], 3)
+        with patch.object(agent, "read_node", return_value=peer), \
+                patch.object(agent, "service", return_value=stopped) as service, \
+                patch.object(agent, "refresh_sstp_member", return_value=updated), \
+                patch.object(agent, "save_node"), patch.object(agent, "public", side_effect=dict):
+            result = agent.operate({"action": "restart", "id": peer["id"]})
+        self.assertEqual(result["endpoint_port"], 8443)
+        service.assert_any_call(updated, "enable", "--now")
+        self.assertEqual(service.call_count, 2)
+
     def test_sstp_node_creates_isolated_peer_and_restarts_with_inherited_defaults(self):
         command = self.provisioning_host()
 

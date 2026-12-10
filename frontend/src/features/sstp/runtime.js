@@ -65,11 +65,16 @@ export function createSstpRuntime(context) {
                 for (const id of live.sstpLive.keys()) {
                     if (!interfaces.has(id)) { live.sstpLive.delete(id); live.sstpProbes.delete(id); }
                 }
+                live.sstpReadError = '';
                 live.sstpInterfaces = interfaces;
                 paintSstp();
                 return true;
             } catch (error) {
-                if (sstpSessionCurrent(session) && live.sstpReading === pending) sstpStatus(error.message);
+                if (sstpSessionCurrent(session) && live.sstpReading === pending
+                    && (force || live.sstpReadError !== error.message)) {
+                    context.showRelayToast?.('دریافت وضعیت SSTP', error.message, true);
+                }
+                if (sstpSessionCurrent(session)) live.sstpReadError = error.message;
                 return false;
             }
         })();
@@ -164,7 +169,9 @@ export function createSstpRuntime(context) {
                 if (!config) throw new Error('Peer نود SSTP پیدا نشد.');
                 if (action === 'publicIp') {
                     const measured = await context.testPublicIp(config.row.name);
-                    return measured && context.publicIp(config.row.name) || 'IP خروجی قابل دریافت نبود.';
+                    const address = measured && context.publicIp(config.row.name);
+                    if (!address) throw new Error('IP خروجی قابل دریافت نبود.');
+                    return address;
                 }
                 if (action === 'traffic') {
                     const before = await context.readTraffic(config.row.name);

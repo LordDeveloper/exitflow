@@ -1,3 +1,4 @@
+import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState } from 'react';
 import { SstpEditor } from './SstpEditor';
 import { SstpTools } from './SstpTools';
@@ -50,7 +51,7 @@ export function SstpPanel({ individualOnly = false }: { individualOnly?: boolean
       await action(active);
       if (token === generation.current && active.isCurrent()) setMessage('');
     } catch (error) {
-      if (token === generation.current) setMessage(error instanceof Error ? error.message : 'درخواست ناموفق');
+      if (token === generation.current) { setMessage(''); reportError('عملیات SSTP انجام نشد', error); }
     } finally {
       if (owned) active?.release();
       running.current = false;
@@ -74,7 +75,7 @@ export function SstpPanel({ individualOnly = false }: { individualOnly?: boolean
           <button type="button" className="compact" disabled={busy} onClick={() => void run(async (session) => { const data = await session.editor(card.id); if (session.isCurrent()) { editorSession.current = session; setEditorStatus('RouterOS ' + data.version); setEditor(data); } })}>ویرایش</button>
           <button type="button" className="compact" disabled={busy} onClick={() => act(card.id, card.disabled ? 'connect' : 'disconnect')}>{card.disabled ? 'اتصال' : 'قطع'}</button>
           <button type="button" className="compact" disabled={busy} onClick={() => act(card.id, 'restart')}>اتصال مجدد</button>
-          <button type="button" className="compact" disabled={busy} onClick={() => { try { setTool({ id: card.id, name: card.name, session: bridge.startSession() }); } catch (error) { setStatus(error instanceof Error ? error.message : 'درخواست ناموفق'); } }}>پینگ و عیب‌یابی</button>
+          <button type="button" className="compact" disabled={busy} onClick={() => { try { setTool({ id: card.id, name: card.name, session: bridge.startSession() }); } catch (error) { reportError('عیب‌یابی SSTP', error); } }}>پینگ و عیب‌یابی</button>
           <button type="button" className="compact" disabled={busy} onClick={() => act(card.id, 'repair')}>همگام‌سازی تنظیمات</button>
           <button type="button" className="compact" onClick={bridge.clients}>دستگاه‌ها</button>
           {!card.disabled && <button type="button" className="compact" onClick={() => bridge.addClient(card.id)}>افزودن دستگاه</button>}

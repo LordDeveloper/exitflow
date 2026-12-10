@@ -1,3 +1,4 @@
+import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState } from 'react';
 import type { SstpSession, SstpTool } from './types';
 
@@ -26,7 +27,7 @@ export function SstpTools({ id, name, session, open, close }: { id: string; name
       if (!owned) return;
       update('در حال بررسی…');
       update(await session.tool(id, mode, new FormData(form.current), update));
-    } catch (error) { if (active.current) setResult(error instanceof Error ? error.message : 'درخواست ناموفق'); }
+    } catch (error) { if (active.current) { setResult(''); reportError('آزمایش SSTP انجام نشد', error); } }
     finally { if (owned) session.release(); running.current = false; if (active.current) setBusy(false); }
   }
   return <dialog ref={dialog} id="sstpTools" className="card" onCancel={close}>

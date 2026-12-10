@@ -93,6 +93,27 @@ test('device reassignment moves between WireGuard, two SSTP exits, and direct', 
     assert.equal(get(v6).length, 0);
 });
 
+test('SSTP restart repairs an owned FIB table without re-reading every firewall rule', async () => {
+    const saved = config();
+    const { ctx, get, calls } = fixture({ interfaces: [saved] });
+    const session = ctx.sstpSession();
+    await ctx.sstpTransaction(undo => ctx.sstpEnsurePath(session, saved, undo, true));
+    const table = get('/routing/table').find(row => row.name === id);
+    table.fib = 'false';
+    calls.length = 0;
+    await ctx.sstpAction(id, 'restart', session);
+    assert.equal(table.fib, 'yes');
+    for (const resource of [mangle, '/ip/firewall/nat', '/ip/firewall/filter', list, '/routing/rule']) {
+        assert.equal(calls.filter(([method, url]) => method === 'GET' && url === resource).length, 1, resource);
+    }
+    assert.equal(get(path)[0].disabled, 'no');
+
+    table.fib = 'false';
+    get('/routing/rule').push({ '.id': '*F0', table: id, comment: 'unrelated rule' });
+    await assert.rejects(ctx.sstpAction(id, 'restart', session), /مالکیت جدول مسیریابی تأیید نشد/);
+    assert.equal(table.fib, 'false');
+});
+
 test('managed SSTP defaults to the current main WAN and pins only an explicitly selected modem', async () => {
     const { ctx, get } = fixture();
     get(route).push({ 'dst-address': '0.0.0.0/0', 'routing-table': 'main', active: 'true',

@@ -67,15 +67,18 @@ export function createSstpPolicy(context) {
         return row;
     }
 
-    async function sstpEnsure(session, path, id, key, fields, undo, before) {
+    async function sstpEnsure(session, path, id, key, fields, undo, before, snapshot) {
         const comment = SSTP_OWN + id + ' ' + key;
         const body = { ...fields, comment };
         const matches = row => row.comment === comment;
-        let rows = await sstpList(session, path);
+        const rows = snapshot || await sstpList(session, path);
         const owned = rows.filter(matches);
         if (owned.length > 1) throw new Error('تنظیمات تکراری روی روتر: ' + key);
         let row = owned[0];
-        if (!row) row = await sstpAddRow(session, path, body, matches, undo);
+        if (!row) {
+            row = { ...body, ...await sstpAddRow(session, path, body, matches, undo) };
+            rows.push(row);
+        }
         else {
             const same = (name, value) => ['yes', 'no'].includes(value) ? isTrue(row[name]) === isTrue(value)
                 : ['src-address', 'dst-address', 'address'].includes(name)
@@ -86,10 +89,10 @@ export function createSstpPolicy(context) {
                 const previous = Object.fromEntries(Object.keys(patch).map(name => [name, row[name] ?? '']));
                 undo.push(() => sstpApi(session, sstpRowPath(path, row), 'PATCH', previous));
                 await sstpApi(session, sstpRowPath(path, row), 'PATCH', patch);
+                Object.assign(row, patch);
             }
         }
         if (!before) return;
-        rows = await sstpList(session, path);
         const index = rows.findIndex(matches);
         if (index < 0) throw new Error('قانون پیدا نشد: ' + key);
         const anchor = rows.findIndex((item, position) => position !== index && before(item));
@@ -101,24 +104,45 @@ export function createSstpPolicy(context) {
         await sstpApi(session, path + '/move', 'POST', {
             numbers: assertId(row['.id']), destination: assertId(rows[anchor]['.id'])
         });
+        rows.splice(index, 1);
+        rows.splice(anchor, 0, row);
     }
 
     async function sstpEnsurePath(session, config, undo, creating = false, ifaceName = config.row.name) {
         const { id, endpoint, port, gateway, uplink, dns, fallback, lan } = config;
         const tables = sstpTables(id);
-        const other = await readSstp(session);
+        const resources = [SSTP_TABLE, SSTP_ROUTE, SSTP_RULE, SSTP_MANGLE, SSTP_NAT, SSTP_FILTER, SSTP_LIST];
+        const [other, ...snapshots] = await Promise.all([readSstp(session),
+            ...resources.map(resource => sstpList(session, resource)),
+            sstpList(session, '/ip/address?.proplist=address,interface,disabled,dynamic'),
+            sstpList(session, '/interface?.proplist=name,type')
+        ]);
+        const rows = new Map(resources.map((resource, index) => [resource, snapshots[index]]));
+        const [addresses, interfaces] = snapshots.slice(resources.length);
         if ([...other.values()].some(item => item.id !== id && item.endpoint === endpoint && item.port === port
             && (item.gateway !== gateway || item.uplink !== uplink))) {
             throw new Error('برای یک سرور و پورت باید از خروجی مستقیم یکسان استفاده شود.');
         }
-        const installed = await sstpList(session, SSTP_TABLE);
+        const references = [...rows.get(SSTP_ROUTE), ...rows.get(SSTP_RULE), ...rows.get(SSTP_MANGLE)];
         for (const name of Object.values(tables)) {
-            const row = installed.find(item => item.name === name);
-            if (row && (creating || !isTrue(row.fib))) throw new Error('جدول مسیریابی در تداخل است: ' + name);
-            if (!row) await sstpAddRow(session, SSTP_TABLE, { name, fib: 'yes' }, item => item.name === name, undo);
+            const row = rows.get(SSTP_TABLE).find(item => item.name === name);
+            if (!row) {
+                await sstpAddRow(session, SSTP_TABLE, { name, fib: 'yes' }, item => item.name === name, undo);
+                continue;
+            }
+            if (creating) throw new Error('جدول مسیریابی در تداخل است: ' + name);
+            if (isTrue(row.fib)) continue;
+            const linked = references.filter(item => ['routing-table', 'routing-mark', 'new-routing-mark', 'table']
+                .some(field => item[field] === name));
+            if (!other.has(id) || !linked.length || linked.some(item => !sstpOwns(id, item))) {
+                throw new Error('مالکیت جدول مسیریابی تأیید نشد: ' + name);
+            }
+            const path = sstpRowPath(SSTP_TABLE, row);
+            undo.push(() => sstpApi(session, path, 'PATCH', { fib: row.fib ?? 'no' }));
+            await sstpApi(session, path, 'PATCH', { fib: 'yes' });
         }
         const ensure = (path, key, fields, before) =>
-            sstpEnsure(session, path, id, key, { ...fields, disabled: fields.disabled || 'no' }, undo, before);
+            sstpEnsure(session, path, id, key, { ...fields, disabled: fields.disabled || 'no' }, undo, before, rows.get(path));
         const route = (key, table, next, distance, disabled = 'no') => ensure(SSTP_ROUTE, key, {
             'dst-address': '0.0.0.0/0', gateway: next, 'routing-table': table, distance, disabled
         });
@@ -152,10 +176,6 @@ export function createSstpPolicy(context) {
             'dst-address': endpoint + '/32', 'out-interface': uplink, disabled: config.modem === '' ? 'yes' : 'no'
         }, early('srcnat'));
 
-        const [addresses, interfaces] = await Promise.all([
-            sstpList(session, '/ip/address?.proplist=address,interface,disabled,dynamic'),
-            sstpList(session, '/interface?.proplist=name,type')
-        ]);
         const lanInterfaces = new Set(interfaces.filter(row => sstpUplinkTypes.has(row.type)).map(row => row.name));
         const local = [...new Set([
             ...live.GAME_LAN_PREFIXES, '169.254.0.0/16', '224.0.0.0/4', '100.64.0.0/10',
@@ -171,7 +191,7 @@ export function createSstpPolicy(context) {
         for (const prefix of local) {
             await ensure(SSTP_LIST, 'local ' + prefix, { list: localList, address: prefix });
         }
-        for (const row of await sstpList(session, SSTP_LIST)) {
+        for (const row of rows.get(SSTP_LIST)) {
             if (row.list !== localList || !sstpOwns(id, row) || local.includes(row.comment.split(' ').at(-1))) continue;
             const fields = { list: row.list, address: row.address, comment: row.comment };
             undo.push(() => sstpAddRow(session, SSTP_LIST, fields, item => item.comment === row.comment));
@@ -322,11 +342,13 @@ export function createSstpPolicy(context) {
 
     async function deleteSstp(session, config) {
         const id = config.id;
-        const memberships = await sstpList(session, SSTP_LIST + '?.proplist=.id,list,address,comment,disabled');
+        const [memberships, routes] = await Promise.all([
+            sstpList(session, SSTP_LIST + '?.proplist=.id,list,address,comment,disabled'),
+            sstpList(session, SSTP_ROUTE)
+        ]);
         if (memberships.some(row => row.list === id)) {
             throw new Error('ابتدا مسیر همهٔ دستگاه‌های این اینترفیس را در تب کلاینت‌ها تغییر دهید.');
         }
-        const routes = await sstpList(session, SSTP_ROUTE);
         if (routes.some(row => row.gateway === config.row.name && !isTrue(row.disabled)
             && row['routing-table'] === 'mv2tr')) {
             throw new Error('ابتدا مسیر Mullvad را به اینترفیس دیگری منتقل کنید.');
@@ -340,8 +362,10 @@ export function createSstpPolicy(context) {
         await sstpApi(session, path, 'PATCH', { disabled: 'yes' });
         try {
             await removeServerExits(serverExits);
-            for (const resource of [SSTP_MANGLE, SSTP_NAT, SSTP_FILTER, SSTP_V6, SSTP_LIST, SSTP_RULE, SSTP_ROUTE]) {
-                for (const row of (await sstpList(session, resource)).filter(item => sstpOwns(id, item))) {
+            const resources = [SSTP_MANGLE, SSTP_NAT, SSTP_FILTER, SSTP_V6, SSTP_LIST, SSTP_RULE, SSTP_ROUTE];
+            const snapshots = await Promise.all(resources.map(resource => sstpList(session, resource)));
+            for (const [index, resource] of resources.entries()) {
+                for (const row of snapshots[index].filter(item => sstpOwns(id, item))) {
                     await sstpApi(session, sstpRowPath(resource, row), 'DELETE');
                 }
             }

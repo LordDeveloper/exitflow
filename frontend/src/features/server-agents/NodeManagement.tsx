@@ -1,3 +1,4 @@
+import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { SstpPanel } from '../sstp/SstpPanel';
 import type { SstpSnapshot, SstpCard } from '../sstp/types';
@@ -93,9 +94,13 @@ export function NodeManagement() {
       setEditing(current => current ? result.find(node => node.id === current.id && node.server.id === current.server.id)
         || (unavailable.has(current.server.id) ? { ...current, unavailable: true } : null) : null);
       setInventoryError(failures.join(' · '));
+      if (failures.length) reportError('دریافت وضعیت نودها', failures.join(' · '));
       return result;
     } catch (error) {
-      if (mounted.current && token === refreshRequest.current) setInventoryError(error instanceof Error ? error.message : String(error));
+      if (mounted.current && token === refreshRequest.current) {
+        setInventoryError(String(error));
+        reportError('دریافت وضعیت نودها', error);
+      }
     } finally { if (mounted.current && token === refreshRequest.current) setBusy(false); }
   }
 
@@ -107,7 +112,8 @@ export function NodeManagement() {
       await bridge.read();
     } catch (error) {
       if (mounted.current && token === refreshRequest.current) {
-        setInventoryError(error instanceof Error ? error.message : String(error));
+        setInventoryError(String(error));
+        reportError('دریافت سرورها', error);
       }
     } finally {
       if (mounted.current && token === refreshRequest.current) setBusy(false);
@@ -175,7 +181,7 @@ export function NodeManagement() {
         const enabled = peer.enabled && !card?.disabled;
         try {
           await window.exitflowInterfaces.manageAgentPeer(snapshot.session, node.server, node.id, peer.id,
-            action === 'restart' ? action : enabled ? 'stop' : 'start', card?.name);
+            action === 'restart' ? (peer.active ? 'restart' : 'start') : enabled ? 'stop' : 'start', card?.name);
         } finally { await refresh(); }
       } else if (action === 'remove' && !card) {
         if (!snapshot.connected) throw new Error('ابتدا برای بررسی مسیر خروجی به روتر متصل شوید.');
@@ -187,7 +193,7 @@ export function NodeManagement() {
         await window.exitflowInterfaces.action(action, snapshot.session, card.name, value);
         if (action === 'remove') await refresh();
       }
-    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { setBusy(false); }
   }
 
@@ -214,7 +220,7 @@ export function NodeManagement() {
             action === 'power' ? peer.enabled && !card?.disabled ? 'stop' : 'start' : action);
         } finally { await refresh(); }
       }
-    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { setBusy(false); }
   }
 
@@ -225,7 +231,7 @@ export function NodeManagement() {
       await window.exitflowInterfaces.openTunnelCreate(snapshot.session, node.protocol, {
         ...node, agentParent: true, serverId: node.server.id
       });
-    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
   }
 
   async function remove(node: NodeRecord) {
@@ -249,13 +255,13 @@ export function NodeManagement() {
       }
       await bridge.request(node.server.id, { action: 'remove', id: node.id, confirm_dependents: true });
       await refresh();
-    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { setBusy(false); }
   }
 
   return <section className="card node-management" aria-busy={busy}>
     <div className="relay-board-head"><div><h2>مدیریت نودها</h2><p className="muted">مدیریت نودهای WireGuard و SSTP و Peerهای خروجی آن‌ها.</p></div><button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={async () => { try { await (tab === 'sstp' ? window.exitflowInterfaces.openTunnelCreate(snapshot.session, 'sstp', undefined, true)
-        : window.exitflowInterfaces.action('createTunnel', snapshot.session)); } catch (error) { setStatus(String(error instanceof Error ? error.message : error)); } }}>ایجاد نود {tab === 'sstp' ? 'SSTP' : 'WireGuard'}</button></div>
+        : window.exitflowInterfaces.action('createTunnel', snapshot.session)); } catch (error) { reportError('ساخت نود انجام نشد', error); } }}>ایجاد نود {tab === 'sstp' ? 'SSTP' : 'WireGuard'}</button></div>
     <div className="wireguard-subtabs" role="tablist" aria-label="مدیریت نودها"><button type="button" role="tab" aria-selected={tab === 'wireguard'} onClick={() => setTab('wireguard')}>WireGuard</button><button type="button" role="tab" aria-selected={tab === 'sstp'} onClick={() => { setTab('sstp'); void window.exitflowSstp?.refresh(); }}>SSTP</button></div>
     <div role="tabpanel" className="client-cards">{nodes.filter(node => node.protocol === tab).map(node => <article className="client-card node-card" key={node.server.id + ':' + node.id}>
       <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active && !node.unavailable && !node.activation_pending ? '' : ' is-offline'}`}>{node.unavailable ? 'سرور در دسترس نیست؛ آخرین وضعیت' : node.activation_pending ? 'در انتظار تکمیل ساخت' : node.active ? 'فعال' : 'متوقف'}</span></header>
@@ -271,7 +277,7 @@ export function NodeManagement() {
       action={(kind, peer, value) => void peerAction(managing, peer, kind, value)} />}
     {peerEditing && <NameEditDialog node={peerEditing.peer} serverId={peerEditing.node.server.id}
       close={() => setPeerEditing(null)} saved={() => { setPeerEditing(null); void refresh(); }} />}
-    {inventoryError && <p role="alert">{inventoryError} <button type="button" className="compact"
+    {inventoryError && <p><button type="button" className="compact" data-retry-nodes
       disabled={busy} onClick={() => void readServers()}>تلاش دوباره برای دریافت نودها</button></p>}
     <p role="status">{status}</p>
   </section>;
@@ -307,7 +313,7 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
           const card = sstpCard(sstp.cards, node, peer);
           const actions: [PeerAction, string, boolean][] = [
             ['edit', 'ویرایش Peer', false], ['power', peer.enabled && !card?.disabled ? 'غیرفعال‌کردن Peer' : 'فعال‌کردن Peer', !snapshot.connected || (!card && routerRead !== 'ready')],
-            ['restart', 'ریستارت', !snapshot.connected || !peer.active || (!card && routerRead !== 'ready')], ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
+            ['restart', 'ریستارت', !snapshot.connected || (!card && routerRead !== 'ready')], ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
           ];
           if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
             [kind, title, !snapshot.connected || card.disabled]));
@@ -333,7 +339,7 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
         const actions: [PeerAction, string, boolean][] = [
           ['edit', 'ویرایش Peer', false],
           ['power', peer.enabled && !card?.disabled ? 'غیرفعال‌کردن Peer' : 'فعال‌کردن Peer', !snapshot.connected || (!card && routerRead !== 'ready')],
-          ['restart', 'ریستارت', !snapshot.connected || !peer.active || (!card && routerRead !== 'ready')],
+          ['restart', 'ریستارت', !snapshot.connected || (!card && routerRead !== 'ready')],
           ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
         ];
         if (!card) actions.unshift(['install', 'اتصال به روتر', routerRead !== 'ready' || !peer.active]);
@@ -366,7 +372,6 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const submitting = useRef(false);
   const [value, setValue] = useState(label(node));
-  const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [inheritDefaults, setInheritDefaults] = useState(false);
   const [allowedMode, setAllowedMode] = useState(node.kind === 'peer' ? node.allowed_mode ?? 'internet' : 'internet');
@@ -381,7 +386,6 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
     if (submitting.current || unavailable || !value.trim()) return;
     submitting.current = true;
     setBusy(true);
-    setStatus('');
     const changes: Record<string, unknown> = { label: value.trim() };
     const data = new FormData(event.currentTarget);
     if (node.kind === 'interface') {
@@ -401,7 +405,7 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
     }
     if (node.kind === 'peer' && allowedMode !== (node.allowed_mode ?? 'internet')) changes.allowed_mode = allowedMode;
     try { await window.exitflowServers.request(serverId, { action: 'update', id: node.id, ...changes }); saved(); }
-    catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { submitting.current = false; setBusy(false); }
   }
   return <dialog ref={dialog} className="interface-tool-dialog" aria-labelledby="nodeEditTitle"
@@ -438,7 +442,7 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
             اعمال Endpoint، پورت و Keepalive پیش‌فرض نود در شروع یا ریستارت بعدی
           </label>
         </>}
-        <p role="status">{unavailable ? 'سرور در دسترس نیست.' : status}</p>
+        {unavailable && <p className="muted">سرور در دسترس نیست.</p>}
       </div>
       <footer className="interface-edit-footer"><div className="interface-edit-actions">
         <button type="submit" className="success" disabled={busy || unavailable || !value.trim()}>ذخیره</button>

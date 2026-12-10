@@ -335,11 +335,11 @@ async function agentNodeLifecycle() {
     load = async () => { throw new Error('Agent inventory unavailable'); };
     await act(async () => navigation.showTab!('nodes'));
     check(!loaded.includes('tabNodes'), 'Node navigation does not run a second registry loader');
-    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+    const retry = container.querySelector<HTMLButtonElement>('[data-retry-nodes]')!;
     check(retry?.textContent?.includes('تلاش دوباره'), 'Inventory failures display a local retry action');
     load = async () => inventory('Recovered node');
     await act(async () => retry.click());
-    check(container.textContent?.includes('Recovered node') && !container.querySelector('[role="alert"]'), 'Retry refreshes both registry and live inventories');
+    check(container.textContent?.includes('Recovered node') && !container.querySelector('[data-retry-nodes]'), 'Retry refreshes both registry and live inventories');
     results.push('Agent nodes preserve partial inventories, mark unavailable state and reject stale responses');
   } finally {
     await act(async () => root.render(null));

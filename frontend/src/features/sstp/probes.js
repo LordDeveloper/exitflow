@@ -179,7 +179,7 @@ export function createSstpProbes(context) {
                 const results = [];
                 for (const [label, kind] of [['WireGuard', 'wireguard'], ['SSTP', 'tunnel'], ['Direct', 'direct']]) {
                     try { results.push(label + ' · ' + await probe(kind)); }
-                    catch (error) { results.push(label + ' · ' + error.message); }
+                    catch (error) { context.showRelayToast?.('آزمایش ' + label + ' انجام نشد', error.message, true); }
                     if (sstpSessionCurrent(session)) progress(results.join('\n'));
                 }
                 return results.join('\n');

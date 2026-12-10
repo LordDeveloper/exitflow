@@ -1,3 +1,4 @@
+import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { DialogPicker } from './DialogPicker';
 import { preferredPath } from '../sstp/SstpEditor';
@@ -59,7 +60,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
       setReady(true);
       if (controller.selected) await loadAddresses(controller.selected);
       else setLoading(false);
-    }).catch((error: unknown) => { if (current) { setLoading(false); setStatus(error instanceof Error ? error.message : 'دریافت مسیرها ناموفق بود'); } });
+    }).catch((error: unknown) => { if (current) { setLoading(false); reportError('دریافت مسیرهای CHR', error); setStatus(''); } });
     return () => { current = false; active.current = false; inventoryRequest.current++; };
   }, [controller]);
 
@@ -74,7 +75,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
       setDefaults(inventory.defaults); setAddresses(inventory.addresses); setCapacity({ total: inventory.total, available: inventory.available, used: inventory.used }); setHint(inventory.hint);
       if (inventory.addresses.length === 1) setAddress('0');
     } catch (error) {
-      if (active.current && token === inventoryRequest.current) setStatus(error instanceof Error ? error.message : 'دریافت آدرس‌ها ناموفق بود');
+      if (active.current && token === inventoryRequest.current) reportError('دریافت آدرس‌های Peer', error);
     } finally { if (active.current && token === inventoryRequest.current) setLoading(false); }
   }
   function dismiss() {
@@ -93,7 +94,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
       const success = await controller.create(values, (message) => { if (active.current && controller.isCurrent()) setStatus(message); });
       if (success && active.current) close(true);
     } catch (error) {
-      if (active.current) setStatus(error instanceof Error ? error.message : 'ساخت اتصال ناموفق بود');
+      if (active.current) { setStatus(''); reportError('ساخت اتصال انجام نشد', error); }
     } finally {
       delete values.password;
       if (password) password.value = '';

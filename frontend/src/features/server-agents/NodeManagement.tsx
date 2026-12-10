@@ -327,7 +327,9 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
         {node.kind === 'peer' && <>
           <div>مقصدهای مجاز CHR
             <DialogPicker name="allowed_mode" label="مقصدهای مجاز CHR" value={allowedMode}
-              disabled={busy || unavailable} onChange={setAllowedMode} options={[
+              disabled={busy || Boolean(unavailable)} onChange={value => {
+                if (value === 'node' || value === 'internet') setAllowedMode(value);
+              }} options={[
                 { value: 'node', label: 'فقط آدرس تونلی نود (/32)' },
                 { value: 'internet', label: 'کل اینترنت IPv4' },
               ]} />

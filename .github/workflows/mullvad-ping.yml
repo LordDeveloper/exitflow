@@ -202,11 +202,15 @@ jobs:
           python -m unittest discover -s tests -p 'test_agent*.py'
           python -m unittest discover -s tests -p test_server_agent.py
           python -m unittest discover -s tests -p test_terminal.py
-      - name: Validate backend and installed update contracts
+      - name: Validate backend and desktop update API
         if: needs.changes.outputs.backend_tests == 'true'
         run: |
           python -m unittest discover -s tests -p test_sstp_proxy.py
-          python -m unittest discover -s tests -p 'test_desktop_update*.py'
+          python -m unittest discover -s tests -p test_desktop_update_api.py
+      - name: Validate update contracts when pipeline tests are skipped
+        if: needs.changes.outputs.backend_tests == 'true' && needs.changes.outputs.pipeline != 'true'
+        run: |
+          python -m unittest discover -s tests -p test_desktop_update.py
           python -m unittest discover -s tests -p test_update_manifest.py
 
   ping:

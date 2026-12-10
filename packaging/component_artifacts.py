@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -123,7 +124,34 @@ def pipeline_validation():
     return fingerprint(ROOT, names, python="3.12.9")
 
 
-def candidate_inventories():
+def await_main_build(commit):
+    """Give a concurrent main push time to publish the artifacts for this exact commit."""
+    endpoint = (f"repos/{REPOSITORY}/actions/workflows/mullvad-ping.yml/runs"
+                f"?branch=main&event=push&head_sha={commit}&per_page=10")
+    discovery = time.monotonic() + 12
+    deadline = time.monotonic() + 240
+    waiting = False
+    while True:
+        try:
+            runs = [run for run in api(endpoint)["workflow_runs"] if run.get("head_sha") == commit
+                    and run.get("head_branch") == "main" and run.get("event") == "push"]
+        except (subprocess.CalledProcessError, ValueError, KeyError) as error:
+            print(f"Could not check the concurrent main build: {error}")
+            return None
+        for run in runs:
+            if trusted_run(run):
+                return run
+        pending = any(run.get("status") != "completed" for run in runs)
+        if pending and not waiting:
+            print(f"Waiting for the main build of {commit[:12]} to finish before planning the tag.", flush=True)
+            waiting = True
+        now = time.monotonic()
+        if now >= deadline or (not pending and (runs or waiting or now >= discovery)):
+            return None
+        time.sleep(min(10 if pending else 3, deadline - now))
+
+
+def candidate_inventories(main_build=None):
     """Only successful first-party main/tag workflows may supply production inputs."""
     prefix = f"repos/{REPOSITORY}"
     try:
@@ -145,7 +173,9 @@ def candidate_inventories():
         runs = api(f"{prefix}/actions/workflows/mullvad-ping.yml/runs?status=success&per_page=15")["workflow_runs"]
     except (subprocess.CalledProcessError, ValueError, KeyError) as error:
         print(f"No available workflow inventory: {error}")
-        return
+        runs = []
+    if main_build:
+        runs = [main_build, *(run for run in runs if run["id"] != main_build["id"])]
     for run in runs:
         if not trusted_run(run):
             continue
@@ -251,9 +281,13 @@ def plan(args):
     frontend_validation = dashboard_validation()
     current_version = tuple(map(int, version.split(".")))
     if not args.full and not args.cold and selected and os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
-        for inventory, source in candidate_inventories():
+        main_build = None
+        if args.release and os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF", "").startswith("refs/tags/"):
+            main_build = await_main_build(result["commit"])
+        for inventory, source in candidate_inventories(main_build):
             validated_pipeline |= (inventory.get("validation") == validation
-                                   and (quick or set(inventory.get("components", {})) == set(BUILD_COMPONENTS)))
+                                   and (quick or inventory.get("commit") == result["commit"]
+                                        or set(inventory.get("components", {})) == set(BUILD_COMPONENTS)))
             for component in selected:
                 entry = result["components"][component]
                 receipt = inventory.get("components", {}).get(component, {})

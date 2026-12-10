@@ -302,6 +302,28 @@ class ComponentArtifactsTests(unittest.TestCase):
             artifacts.plan(args)
         return artifacts.read_json(".ci/plan.json"), emitted.call_args.args[0], candidates_mock, fetch_mock
 
+    def test_tag_waits_for_the_successful_main_run_of_the_same_commit(self):
+        commit = "a" * 40
+        pending = {"id": 42, "head_branch": "main", "event": "push", "head_sha": commit,
+                   "status": "in_progress", "conclusion": None}
+        finished = {**pending, "status": "completed", "conclusion": "success"}
+        with mock.patch.object(artifacts, "api", side_effect=[
+            {"workflow_runs": []}, {"workflow_runs": [pending]}, {"workflow_runs": [finished]},
+        ]) as lookup, mock.patch.object(artifacts.time, "sleep"), mock.patch.object(
+            artifacts, "trusted_run", side_effect=lambda run: run["conclusion"] == "success",
+        ), redirect_stdout(io.StringIO()):
+            self.assertEqual(artifacts.await_main_build(commit), finished)
+        self.assertEqual(lookup.call_count, 3)
+        self.assertIn(f"branch=main&event=push&head_sha={commit}", lookup.call_args.args[0])
+
+    def test_tag_does_not_wait_for_a_failed_main_run(self):
+        run = {"id": 42, "head_branch": "main", "event": "push", "head_sha": "a" * 40,
+               "status": "completed", "conclusion": "failure"}
+        with mock.patch.object(artifacts, "api", return_value={"workflow_runs": [run]}), \
+                mock.patch.object(artifacts.time, "sleep") as sleep:
+            self.assertIsNone(artifacts.await_main_build(run["head_sha"]))
+        sleep.assert_not_called()
+
     def test_plan_corrupt_cache_rebuilds_only_affected_component(self):
         receipts = {name: self.receipt(name) for name in ("agent-amd64", "agent-arm64")}
 

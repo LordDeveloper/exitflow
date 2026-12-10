@@ -305,14 +305,16 @@ test('server peer provisioning creates only its dedicated managed interface', as
   assert.equal(metadata.serverExit.id, draft.node.id);
 });
 
-test('creating a server node performs no RouterOS mutations or export', async () => {
+test('creating a server node needs no outbound address, RouterOS queries or export', async () => {
   const server = { id: 'server-a', host: 'agent.example', port: 8443 };
   const calls = { agent: [], router: [], connect: 0, shown: [] };
-  const draft = { protocol: 'wireguard', session: 1, connection: server, values: {},
-    createRequest: { action: 'create', protocol: 'wireguard', server_interface: true, request_id: 'a'.repeat(32) } };
-  const live = { tunnelDraft: draft, tunnelCreating: false, agentServers: [server] };
+  const draft = { protocol: 'wireguard', session: 1 };
+  const live = { tunnelDraft: draft, tunnelCreating: false, tunnelInventoryRequest: 0, agentServers: [server] };
   const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
-    agentCall: async request => { calls.agent.push(request); return { id: 'ef12345678', label: 'Node' }; },
+    agentCall: async request => {
+      if (request.action === 'list') return { create_options: ['request_id'], interfaces: [{ address: '203.0.113.9', interface: 'eth0' }] };
+      calls.agent.push(request); return { id: 'ef12345678', label: 'Node' };
+    },
     sstpList: async (...args) => { calls.router.push(args); return []; },
     connectProvisionedTunnel: async () => { calls.connect++; }, readAgentServers: async () => {},
     showTab: name => calls.shown.push(name), showRelayToast() {}, sstpSession: () => 1,
@@ -320,13 +322,55 @@ test('creating a server node performs no RouterOS mutations or export', async ()
     sstpPathChoices: () => [], refreshSstp: async () => {}, peerDestinationRanges: () => [],
     readPeerTarget: async () => ({}), isIpv4: () => true, validateInterfaceName: value => value,
     loadInterfacePanel: async () => {}, agentPeerSlots: () => [], publicServers: () => [server] });
-  const result = await provisioning.createTunnel(draft, {}, () => {});
+  const inventory = await provisioning.loadTunnelAddresses(draft, server.id);
+  assert.deepEqual(inventory.addresses, [], 'Interface creation never offers an outbound allocation');
+  const result = await provisioning.createTunnel(draft, { node_label: 'Node' }, () => {});
   assert.equal(result, true);
   assert.equal(calls.agent.length, 1);
   assert.equal(calls.agent[0].action, 'create');
+  assert.equal(calls.agent[0].server_interface, true);
+  assert.equal(calls.agent[0].label, 'Node');
+  for (const key of ['address', 'interface', 'endpoint']) assert.equal(Object.hasOwn(calls.agent[0], key), false);
   assert.equal(calls.router.length, 0);
   assert.equal(calls.connect, 0);
   assert.deepEqual(calls.shown, ['nodes']);
+});
+
+test('each child peer requires its own selected outbound IP and retains the parent endpoint', async () => {
+  const server = { id: 'server-a' };
+  const parent = { id: 'efparent01', endpoint: '203.0.113.1' };
+  const requests = [];
+  for (const selected of ['', '0', '1']) {
+    const draft = { protocol: 'wireguard', session: 1, target: parent, targetId: parent.id, targetKind: 'agent-interface' };
+    const live = { tunnelDraft: draft, tunnelCreating: false, tunnelInventoryRequest: 0, agentServers: [server] };
+    const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
+      agentCall: async request => {
+        if (request.action === 'list') return { create_options: ['request_id'], peer_slots: [
+          { parent_id: parent.id, address: '203.0.113.9', available: true, uplinks: ['eth0'] },
+          { parent_id: parent.id, address: '203.0.113.10', available: true, uplinks: ['eth1'] },
+          { parent_id: parent.id, address: '203.0.113.11', available: false, uplinks: ['eth0'] },
+          { parent_id: 'another-parent', address: '203.0.113.12', available: true, uplinks: ['eth0'] },
+        ] };
+        if (request.action === 'create') { requests.push(request); return { id: 'ef12345678' }; }
+        return { config: 'server-generated' };
+      },
+      sstpPublicIp: () => true, validateInterfaceName: value => value,
+      connectProvisionedTunnel: async () => {}, readAgentServers: async () => {},
+      showTab() {}, loadInterfacePanel: async () => {}, showRelayToast() {},
+    });
+    const inventory = await provisioning.loadTunnelAddresses(draft, server.id);
+    assert.equal(inventory.available, 2);
+    if (!selected) {
+      await assert.rejects(provisioning.createTunnel(draft, { address: selected }, () => {}), /آدرس خروجی/);
+      assert.equal(requests.length, 0);
+    } else {
+      assert.equal(await provisioning.createTunnel(draft, { address: selected }, () => {}), true);
+    }
+  }
+  assert.deepEqual(requests.map(row => [row.parent_id, row.address, row.interface, row.endpoint]), [
+    [parent.id, '203.0.113.9', 'eth0', parent.endpoint],
+    [parent.id, '203.0.113.10', 'eth1', parent.endpoint],
+  ]);
 });
 
 test('peer retry resumes only its matching dedicated interface and preserves unrelated interfaces', async () => {

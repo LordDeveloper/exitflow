@@ -36,8 +36,9 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
   const [advanced, setAdvanced] = useState(false);
   const [state, setState] = useState(controller.getState);
   const sstp = controller.protocol === 'sstp';
-  const target = Boolean(controller.targetName);
-  const needsEndpoint = addresses[Number(address)]?.needsEndpoint && address !== '';
+  const target = Boolean(controller.targetId || controller.targetName);
+  const serverInterface = !sstp && !target;
+  const needsEndpoint = !serverInterface && addresses[Number(address)]?.needsEndpoint && address !== '';
 
   useEffect(() => {
     if (open) { if (!dialog.current?.open) dialog.current?.showModal(); }
@@ -100,18 +101,18 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
   const input = (name: string, label: string, props: InputHTMLAttributes<HTMLInputElement> = {}) => <label>{label}<input name={name} dir="ltr" disabled={busy || locked} {...props} /></label>;
   return <dialog ref={dialog} id="tunnelCreateDialog" className="interface-tool-dialog" aria-labelledby="tunnelCreateTitle" aria-describedby="tunnelCreateHint" onCancel={(event) => { event.preventDefault(); dismiss(); }}>
     <form ref={form} id="tunnelCreateForm" onSubmit={(event) => void submit(event)} onInvalid={() => setAdvanced(true)}>
-      <header><h2 id="tunnelCreateTitle">{target ? 'افزودن peer به ' + controller.targetName : 'ایجاد اینترفیس جدید ' + (sstp ? 'SSTP' : 'WireGuard')}</h2><p id="tunnelCreateHint" className="tunnel-help">{target ? 'سرور و آی‌پی خروجی این peer را انتخاب کنید. کلید و تنظیمات اینترفیس فعلی حفظ می‌شوند.' : 'سرور ExitFlow را انتخاب کنید. اینترفیس روی سرور ساخته می‌شود و روتر به آن متصل می‌شود.'}</p></header>
+      <header><h2 id="tunnelCreateTitle">{target ? 'افزودن peer به ' + (controller.targetName || controller.targetId) : 'ایجاد اینترفیس جدید ' + (sstp ? 'SSTP' : 'WireGuard')}</h2><p id="tunnelCreateHint" className="tunnel-help">{target ? 'سرور و آی‌پی خروجی این peer را انتخاب کنید. کلید و تنظیمات اینترفیس فعلی حفظ می‌شوند.' : serverInterface ? 'اینترفیس روی سرور ساخته می‌شود. آی‌پی خروجی هنگام افزودن هر peer انتخاب خواهد شد.' : 'سرور ExitFlow را انتخاب کنید. اینترفیس روی سرور ساخته می‌شود و روتر به آن متصل می‌شود.'}</p></header>
       <div className="interface-edit-body"><div className="tunnel-fields">
          <label className="tunnel-wide">سرور ExitFlow <select name="server" required disabled={busy || locked || Boolean(target)} value={server} onChange={(event) => { const id = event.currentTarget.value; setServer(id); void loadAddresses(id); }}><option value="">انتخاب سرور ثبت‌شده</option>{controller.servers.map((row) => <option key={row.id} value={row.id}>{row.label + ' · ' + row.host}</option>)}</select><small>سرورها را از بخش «سرورهای ExitFlow» و با لینک اتصال ثبت کنید.</small></label>
-        <label className="tunnel-wide">آدرس خروجی سرور <select name="address" required disabled={busy || locked || loading || !addresses.length} value={address} onChange={(event) => {
+        {!serverInterface && <fieldset className="tunnel-addresses tunnel-wide" disabled={busy || locked || loading}><legend>آدرس خروجی {target ? 'peer' : 'سرور'}</legend><div className="tunnel-address-list">{addresses.map((row, index) => <label key={row.address}><input type="radio" name="address" required value={String(index)} checked={address === String(index)} onChange={(event) => {
           setAddress(event.currentTarget.value);
           const endpoint = form.current?.elements.namedItem('endpoint') as HTMLInputElement | null;
           if (endpoint) endpoint.value = '';
-        }}><option value="">{loading ? 'در حال دریافت آدرس‌های سرور…' : 'انتخاب آدرس خروجی'}</option>{addresses.map((row, index) => <option key={row.address} value={String(index)}>{row.address + ' · ' + row.interface + (row.interfaces.length > 1 ? ' (مسیرهای دیگر: ' + row.interfaces.slice(1).join('، ') + ')' : '')}</option>)}</select><small>{hint}</small></label>
-        <div className="tunnel-capacity tunnel-wide" aria-live="polite"><div><strong>{capacity.available}</strong><span>IP آزاد</span></div><div><strong>{capacity.used}</strong><span>IP متصل</span></div><div><strong>{capacity.total}</strong><span>کل IPهای سرور</span></div><p>هر IP خروجی حداکثر به یک peer برای این پروتکل اختصاص می‌یابد.</p></div>
-        <label className="tunnel-wide" hidden={!needsEndpoint}>IPv4 عمومی سرور <input name="endpoint" dir="ltr" placeholder="203.0.113.10" required={Boolean(needsEndpoint)} disabled={busy || locked} /><small>برای سرور پشت NAT، آدرس عمومی متناظر با خروجی انتخاب‌شده را وارد کنید.</small></label>
+        }} /><span dir="ltr">{row.address + ' · ' + row.interface}{row.interfaces.length > 1 && <small>مسیرهای دیگر: {row.interfaces.slice(1).join('، ')}</small>}</span></label>)}</div>{!addresses.length && <p role="status">{loading ? 'در حال دریافت آدرس‌های سرور…' : 'آدرس خروجی آزاد وجود ندارد.'}</p>}<small>{hint}</small></fieldset>}
+        {!serverInterface && <div className="tunnel-capacity tunnel-wide" aria-live="polite"><div><strong>{capacity.available}</strong><span>IP آزاد</span></div><div><strong>{capacity.used}</strong><span>IP متصل</span></div><div><strong>{capacity.total}</strong><span>کل IPهای سرور</span></div><p>هر peer از IP خروجی انتخاب‌شدهٔ خود استفاده می‌کند. هر IP در این اینترفیس به یک peer اختصاص می‌یابد.</p></div>}
+        {!serverInterface && <label className="tunnel-wide" hidden={!needsEndpoint}>IPv4 عمومی سرور <input name="endpoint" dir="ltr" placeholder="203.0.113.10" required={Boolean(needsEndpoint)} disabled={busy || locked} /><small>برای سرور پشت NAT، آدرس عمومی متناظر با خروجی انتخاب‌شده را وارد کنید.</small></label>}
          {!target && input('node_label', 'نام نمایشی node', { maxLength: 60, placeholder: 'مثلاً Amsterdam primary', autoComplete: 'off' })}
-         {!target && input('name', 'نام اینترفیس روی روتر (اختیاری)', { pattern: '[A-Za-z0-9._\\-]{1,30}', maxLength: 30, placeholder: 'خودکار', autoComplete: 'off' })}
+         {!target && !serverInterface && input('name', 'نام اینترفیس روی روتر (اختیاری)', { pattern: '[A-Za-z0-9._\\-]{1,30}', maxLength: 30, placeholder: 'خودکار', autoComplete: 'off' })}
         {target && input('allowed_address', 'مقصدهای این peer (Allowed IPs)', { defaultValue: '0.0.0.0/0', required: true })}
       </div>
       {sstp && <div className="tunnel-router-path"><div className="tunnel-fields">
@@ -119,16 +120,16 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
         <label>دروازهٔ اینترنت <input name="gateway" dir="ltr" placeholder="192.168.1.1" required disabled={busy} value={gateway} onChange={(event) => setGateway(event.currentTarget.value)} /></label>
       </div><small>مسیر اتصال روتر به سرور؛ از مسیر فعال اینترنت تشخیص داده می‌شود و قابل تغییر است.</small></div>}
       <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}><summary>تنظیمات اختیاری اتصال</summary><div className="tunnel-fields">
+        {serverInterface && <label>آدرس عمومی اتصال به سرور (اختیاری)<input name="endpoint" dir="ltr" placeholder="203.0.113.10" disabled={busy || locked} /><small>خالی: تشخیص خودکار روی سرور. این آدرس برای اتصال به اینترفیس است.</small></label>}
         {input('port', 'پورت سرور', { type: 'number', min: 1, max: 65535, placeholder: 'انتخاب خودکار پورت آزاد' })}
         {!target && input('mtu', 'MTU', { type: 'number', min: 1280, max: 1500, placeholder: 'مقدار مناسب پروتکل' })}
         {!target && <label>DNS <input name="dns" dir="ltr" placeholder="1.1.1.1" disabled={busy || locked} /><small>{sstp ? 'یک IPv4 عمومی DNS.' : 'یک یا دو IPv4 برای DNS این خروجی، جداشده با ویرگول.'}</small></label>}
-        <label>Address روتر در تونل <input name="client_address" dir="ltr" placeholder="10.245.0.2/30" disabled={busy || locked} /><small>خالی: انتخاب خودکار شبکهٔ خصوصی بدون تداخل؛ مقدار دستی یک آدرس میزبان با /30 یا /32 است.</small></label>
-        {!sstp && !target && input('listen_port', 'Listen Port روتر', { type: 'number', min: 1, max: 65535, placeholder: 'انتخاب خودکار', disabled: busy })}
+        {!serverInterface && <label>Address روتر در تونل <input name="client_address" dir="ltr" placeholder="10.245.0.2/30" disabled={busy || locked} /><small>خالی: انتخاب خودکار شبکهٔ خصوصی بدون تداخل؛ مقدار دستی یک آدرس میزبان با /30 یا /32 است.</small></label>}
         {sstp && input('username', 'نام کاربری (اختیاری)', { maxLength: 128, autoComplete: 'off', placeholder: 'ساخت خودکار' })}
         {sstp && input('password', 'رمز عبور (اختیاری)', { type: 'password', maxLength: 256, autoComplete: 'new-password', placeholder: 'ساخت خودکار' })}
       </div></details></div>
       <footer className="interface-edit-footer"><p id="tunnelCreateStatus" role="status" aria-live="polite">{status}</p><div className="interface-edit-actions">
-        <button type="submit" className="success" disabled={busy || loading || !ready || (!locked && !address)}>{state.nodeId ? 'تلاش مجدد اتصال روتر' : locked ? 'تلاش مجدد ساخت و اتصال' : target ? 'افزودن peer' : 'ساخت روی سرور و اتصال روتر'}</button>
+        <button type="submit" className="success" disabled={busy || loading || !ready || !server || (!locked && !serverInterface && !address)}>{state.nodeId ? 'تلاش مجدد اتصال روتر' : locked ? serverInterface ? 'تلاش مجدد ساخت اینترفیس' : 'تلاش مجدد ساخت و اتصال' : target ? 'افزودن peer' : serverInterface ? 'ساخت اینترفیس روی سرور' : 'ساخت روی سرور و اتصال روتر'}</button>
         <button type="button" disabled={busy} onClick={dismiss}>بستن</button>
         {locked && <button type="button" disabled={busy} onClick={() => { controller.abandon(); close(true); }}>صرف‌نظر از اتصال روتر</button>}
       </div></footer>

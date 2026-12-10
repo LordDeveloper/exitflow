@@ -23,6 +23,7 @@ export function createTunnelProvisioning(context) {
     async function loadTunnelAddresses(draft, serverId) {
         const request = ++live.tunnelInventoryRequest;
         if (!sstpSessionCurrent(draft.session) || live.tunnelDraft !== draft || draft.createRequest) throw new Error('اتصال به روتر تغییر کرده است.');
+        draft.connection = null;
         const connection = live.agentServers.find(server => String(server.id) === serverId);
         if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
         const inventory = await agentCall({ action: 'list' }, connection);
@@ -33,11 +34,8 @@ export function createTunnelProvisioning(context) {
         draft.connection = connection;
         draft.inventory = inventory;
         if (draft.protocol === 'wireguard' && !draft.target) {
-            const total = inventory.interfaces?.length || 0;
-            draft.addresses = inventory.interfaces.map(row => ({ address: row.address, interface: row.interface,
-                interfaces: [row.interface] }));
-            return { addresses: draft.addresses.map(row => ({ ...row, needsEndpoint: !sstpPublicIp(row.address) })),
-                total, available: total, used: 0,
+            draft.addresses = [];
+            return { addresses: [], total: 0, available: 0, used: 0,
                 hint: 'ساخت اینترفیس فقط روی سرور انجام می‌شود؛ پس از افزودن peer، خروجی روتر ساخته خواهد شد.' };
         }
         const allSlots = draft.targetKind === 'agent-interface'
@@ -119,9 +117,11 @@ export function createTunnelProvisioning(context) {
             if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
             if (!draft.node && !draft.createRequest) {
                 const values = submitted;
+                const serverInterface = draft.protocol === 'wireguard' && !draft.target;
                 const address = values.address === '' ? null : draft.addresses?.[Number(values.address)];
-                if (!address || !draft.connection) throw new Error('سرور و آدرس خروجی را انتخاب کنید.');
-                const interfaces = draft.targetKind === 'agent-interface' ? [] : await sstpList(draft.session, '/interface?.proplist=name');
+                if (!draft.connection) throw new Error('سرور را انتخاب کنید.');
+                if (!serverInterface && !address) throw new Error('آدرس خروجی peer را انتخاب کنید.');
+                const interfaces = serverInterface || draft.targetKind === 'agent-interface' ? [] : await sstpList(draft.session, '/interface?.proplist=name');
                 const names = new Set(interfaces.map(row => row.name));
                 let suffix = 1;
                 while (names.has(draft.protocol + '-' + suffix)) suffix++;
@@ -134,12 +134,6 @@ export function createTunnelProvisioning(context) {
                 if (draft.protocol === 'wireguard' && values.dns?.trim()) {
                     const dns = values.dns.split(',').map(value => value.trim());
                     if (dns.length > 2 || dns.some(value => !isIpv4(value))) throw new Error('یک یا دو IPv4 معتبر برای DNS وارد کنید.');
-                }
-                if (draft.protocol === 'wireguard' && !draft.target && values.listen_port) {
-                    const ports = await sstpList(draft.session, live.wireguardPath + '?.proplist=listen-port');
-                    if (ports.some(row => Number(row['listen-port']) === Number(values.listen_port))) {
-                        throw new Error('Listen Port انتخاب‌شده روی روتر در حال استفاده است؛ آن را تغییر دهید یا خالی بگذارید.');
-                    }
                 }
                 if (draft.protocol === 'sstp') {
                     const validation = new Map(Object.entries({ ...values, name: draft.name, endpoint: values.endpoint || address.address,
@@ -159,14 +153,17 @@ export function createTunnelProvisioning(context) {
                 }
                 const optional = {};
                 for (const key of ['port', 'mtu', 'dns', 'client_address', ...(draft.protocol === 'sstp' ? ['username', 'password'] : ['listen_port'])]) {
-                    if (values[key]?.trim() && !(draft.target && ['mtu', 'listen_port'].includes(key))) optional[key] = values[key].trim();
+                    if (values[key]?.trim() && !(draft.target && ['mtu', 'listen_port'].includes(key))
+                        && !(serverInterface && key === 'listen_port')) optional[key] = values[key].trim();
                 }
+                const endpoint = values.endpoint?.trim() || (serverInterface ? '' : draft.targetKind === 'agent-interface'
+                    ? draft.target.endpoint : address.address);
                 draft.createRequest = { action: 'create', protocol: draft.protocol, label: draft.label,
-                    ...(draft.protocol === 'wireguard' && !draft.target ? { server_interface: true } :
+                    ...(serverInterface ? { server_interface: true } :
                         draft.targetKind === 'agent-interface' ? { parent_id: draft.targetId } :
                             draft.targetKind === 'peer' ? { parent_id: draft.targetId } : {}),
-                    ...address, endpoint: values.endpoint?.trim() || (draft.targetKind === 'agent-interface'
-                        ? draft.target.endpoint : address.address), ...optional,
+                    ...(!serverInterface ? address : {}),
+                    ...(endpoint ? { endpoint } : {}), ...optional,
                     ...(clientPublicKey ? { client_public_key: clientPublicKey } : {}),
                     request_id: crypto.randomUUID().replaceAll('-', '') };
             } else if (draft.values) {

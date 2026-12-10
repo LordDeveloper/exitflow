@@ -5,6 +5,8 @@ import { InterfacesPanel } from '../frontend/src/features/interfaces/InterfacesP
 import { SstpEditor } from '../frontend/src/features/sstp/SstpEditor';
 import { SessionHeader } from '../frontend/src/features/session/SessionShell';
 import { getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
+import { TunnelCreateDialog } from '../frontend/src/features/server-agents/TunnelCreateDialog';
+import type { TunnelController } from '../frontend/src/features/server-agents/tunnel-types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const container = document.getElementById('test-root')!;
@@ -172,10 +174,63 @@ async function desktopUpdate() {
   }
 }
 
+async function tunnelCreation() {
+  const submissions: Record<string, string>[] = [];
+  const addresses = [
+    { address: '203.0.113.9', interface: 'eth0', interfaces: ['eth0'], needsEndpoint: false },
+    { address: '203.0.113.10', interface: 'eth1', interfaces: ['eth1'], needsEndpoint: false },
+  ];
+  let current = true;
+  const controller: TunnelController = {
+    protocol: 'wireguard', targetName: '', selected: 'server-a',
+    servers: [{ id: 'server-a', label: 'Server', host: 'agent.example', port: 8443 }],
+    isCurrent: () => current, getState: () => ({ locked: false, nodeId: '' }),
+    paths: async () => ({ uplinks: [], choices: [] }),
+    addresses: async () => ({ addresses, hint: 'Select a peer egress IP', total: 2, available: 2, used: 0 }),
+    create: async values => { submissions.push(values); return false; },
+    close() { current = false; }, abandon() {},
+  };
+  try {
+    await act(async () => root.render(<TunnelCreateDialog />));
+    await act(async () => window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', { detail: controller })));
+    const form = document.getElementById('tunnelCreateForm') as HTMLFormElement;
+    const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+    check(!form.elements.namedItem('address'), 'Server interfaces have no outbound IP field');
+    check(!form.querySelector('.tunnel-capacity'), 'Peer capacity is excluded from interface creation');
+    check(!submit.disabled, 'Interface creation is enabled without an outbound IP');
+    await act(async () => form.requestSubmit());
+    check(!Object.hasOwn(submissions[0]!, 'address'), 'Interface submission omits outbound allocation');
+    check(form.querySelectorAll('[name="endpoint"]').length === 1, 'Interface endpoint override has a single input');
+    await act(async () => [...form.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
+    current = true;
+    await act(async () => window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', {
+      detail: { ...controller, targetName: 'Node', targetId: 'efparent01', targetKind: 'agent-interface' },
+    })));
+    const peerForm = document.getElementById('tunnelCreateForm') as HTMLFormElement;
+    const choices = [...peerForm.querySelectorAll<HTMLInputElement>('input[name="address"]')];
+    const peerSubmit = peerForm.querySelector<HTMLButtonElement>('[type="submit"]')!;
+    check(choices.length === 2 && choices.every(choice => choice.type === 'radio'), 'Peer IP choices stay visible without a popup');
+    check(peerSubmit.disabled, 'Peer creation requires an outbound selection');
+    await act(async () => choices[1]!.click());
+    check(choices[1]!.checked && !choices[0]!.checked && !peerSubmit.disabled, 'Click selects exactly one IP and enables creation');
+    check(document.querySelector<HTMLDialogElement>('#tunnelCreateDialog')?.open, 'Selecting an IP keeps the dialog open');
+    await act(async () => root.render(<TunnelCreateDialog />));
+    check(peerForm.querySelectorAll('input[name="address"]')[1] === choices[1] && choices[1]!.checked, 'Rerender preserves the IP control and selection');
+    await act(async () => peerForm.requestSubmit());
+    check(submissions.at(-1)?.address === '1', 'Peer submission carries the selected outbound IP index');
+    await act(async () => choices[0]!.click());
+    check(choices[0]!.checked && !choices[1]!.checked, 'Peer outbound IP can be changed without reopening a menu');
+    results.push('Server interface creation without egress allocation and persistent per-peer IP selection');
+  } finally {
+    await act(async () => root.render(null));
+  }
+}
+
 try {
   await interfaces();
   await sstp();
   await desktopUpdate();
+  await tunnelCreation();
   Object.assign(window, { regressionResult: { passed: results } });
 } catch (error) {
   Object.assign(window, { regressionResult: { error: error instanceof Error ? error.stack : String(error) } });

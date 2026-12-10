@@ -278,6 +278,34 @@ test('controller exposes server tunnel creation and managed peer creation with d
   assert.equal(opened.length, 2);
 });
 
+test('managed peer restart keeps CHR disabled until the server and router configuration have refreshed', async () => {
+  const f = fixture();
+  const server = { id: '7', host: 'agent.example', port: 8443 };
+  const parent = 'ef12345678', peer = 'ef87654321';
+  const row = { ...iface, comment: 'Exitflow WireGuard interface ' + JSON.stringify({
+    serverExit: { host: server.host, port: server.port }, serverPeerId: peer, serverParentExitId: parent,
+  }) };
+  const calls = [];
+  f.runtime.readToolInterface = async () => row;
+  f.runtime.setPeerDisabledState = async (_name, state) => calls.push(state ? 'disabled' : 'enabled');
+  f.runtime.requestAgentPeer = async (_id, payload) => calls.push(payload.action);
+  f.runtime.attachAgentPeer = async (_id, _parent, _peer, name) => { assert.equal(name, row.name); calls.push('updated'); };
+  f.runtime.loadInterfacePanel = async () => {};
+  f.runtime.loadWireguardSection = async () => {};
+  const { bridge } = createInterfaceController({
+    state: { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [row] }, hooks: f.runtime,
+  });
+  await bridge.manageAgentPeer(1, server, parent, peer, 'restart', row.name);
+  assert.deepEqual(calls, ['disabled', 'restart', 'updated', 'enabled']);
+  calls.length = 0;
+  await bridge.manageAgentPeer(1, server, parent, peer, 'stop', row.name);
+  assert.deepEqual(calls, ['disabled', 'stop']);
+  calls.length = 0;
+  f.runtime.attachAgentPeer = async () => { throw new Error('CHR update failed'); };
+  await assert.rejects(bridge.manageAgentPeer(1, server, parent, peer, 'start', row.name), /CHR update failed/);
+  assert.deepEqual(calls, ['disabled', 'start']);
+});
+
 test('server peer provisioning creates only its dedicated managed interface', async () => {
   const applied = [];
   const config = { settings: { 'private-key': key }, addresses: [{ address: '10.245.0.2/32', path: '/ip/address' }],
@@ -336,7 +364,7 @@ test('creating a server node needs no outbound address, RouterOS queries or expo
   assert.deepEqual(calls.shown, ['nodes']);
 });
 
-test('each child peer requires its own selected outbound IP and retains the parent endpoint', async () => {
+test('each child peer requires its own selected outbound IP and inherits the parent endpoint', async () => {
   const server = { id: 1 };
   const parent = { id: 'efparent01', endpoint: '203.0.113.1' };
   const requests = [];
@@ -368,8 +396,8 @@ test('each child peer requires its own selected outbound IP and retains the pare
     }
   }
   assert.deepEqual(requests.map(row => [row.parent_id, row.address, row.interface, row.endpoint]), [
-    [parent.id, '203.0.113.9', 'eth0', parent.endpoint],
-    [parent.id, '203.0.113.10', 'eth1', parent.endpoint],
+    [parent.id, '203.0.113.9', 'eth0', undefined],
+    [parent.id, '203.0.113.10', 'eth1', undefined],
   ]);
 });
 

@@ -167,11 +167,12 @@ export function createTunnelConnection(context) {
     async function connectProvisionedAgentPeer(draft, result) {
         const config = parseExitConfig(result.config);
         if (!applyExitConfig) throw new Error('RouterOS interface provisioning is unavailable.');
-        const name = 'ef' + draft.node.id.slice(-8);
+        const name = draft.routerName || 'ef' + draft.node.id.slice(-8);
         draft.name = name;
         const interfaces = await sstpList(draft.session,
             live.wireguardPath + '?.proplist=.id,name,comment,private-key');
         const candidate = interfaces.find(row => row.name === name);
+        if (!candidate && draft.routerName) throw new Error('اینترفیس ثبت‌شده روی CHR پیدا نشد.');
         const existingPeers = await sstpList(draft.session,
             live.wireguardPeersPath + '?.proplist=.id,interface,public-key');
         const existingAddresses = await sstpList(draft.session,
@@ -186,7 +187,12 @@ export function createTunnelConnection(context) {
             } catch {
                 throw new Error('نام اینترفیس خروجی peer روی روتر استفاده شده است؛ هیچ اینترفیس موجودی تغییر نکرد.');
             }
-            if (metadata.serverPeerId !== draft.node.id || candidate['private-key'] !== config.settings['private-key']) {
+            const registered = metadata.serverExit;
+            const wrongServer = registered?.host && (registered.host !== draft.connection.host
+                || Number(registered.port) !== Number(draft.connection.port));
+            if (metadata.serverPeerId !== draft.node.id || wrongServer
+                || (metadata.serverParentExitId && metadata.serverParentExitId !== draft.targetId)
+                || candidate['private-key'] !== config.settings['private-key']) {
                 throw new Error('اینترفیس موجود با خروجی peer مطابقت ندارد؛ هیچ اینترفیس موجودی تغییر نکرد.');
             }
             const peers = existingPeers.filter(row => row.interface === name);

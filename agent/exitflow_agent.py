@@ -400,12 +400,8 @@ def resume_node(node):
                 configure_wireguard_parent(node)
                 changed = True
         elif node.get("kind") == "peer":
-            if node.get("activation_pending") or not (directory / "client.conf").is_file():
-                configure_wireguard_peer(node)
-                parent = parent_for(node)
-                configure_wireguard_parent(parent)
-                save_node(parent)
-                changed = True
+            refresh_peer_config(node, parent_for(node))
+            changed = True
         elif not all((directory / name).is_file() for name in (node["id"] + ".conf", "client.conf")):
             configure_wireguard(node)
             changed = True
@@ -459,6 +455,8 @@ def configure_wireguard_parent(node):
     lines = ["[Interface]", f"Address = {node['local']}/{ipaddress.IPv4Network(node['pool']).prefixlen}",
              f"ListenPort = {node['port']}", f"MTU = {node.get('mtu', 1420)}", f"PrivateKey = {private}", "Table = off", ""]
     for peer in child_nodes(node["id"]):
+        if peer.get("peer_suspended"):
+            continue
         lines.extend(["[Peer]", f"PublicKey = {peer['client_public_key']}",
                       f"PresharedKey = {peer['preshared_key']}", f"AllowedIPs = {peer['remote']}/32", ""])
     write(directory / (node["id"] + ".conf"), "\n".join(lines))
@@ -473,6 +471,39 @@ def sync_wireguard_peer(parent, peer, remove=False):
     else:
         args += ["preshared-key", "/dev/stdin", "allowed-ips", peer["remote"] + "/32"]
     command(*args, data=(peer.get("preshared_key", "") + "\n") if not remove else None)
+
+
+def peer_defaults(parent):
+    return {"endpoint": parent["endpoint"], "endpoint_port": parent.get("endpoint_port") or parent["port"],
+            "keepalive": parent.get("keepalive", 25)}
+
+
+def remember_peer_overrides(parent, peer):
+    if "peer_overrides" not in peer:
+        peer["peer_overrides"] = [key for key, value in peer_defaults(parent).items()
+                                  if peer.get(key, value) != value]
+
+
+def refresh_peer_config(peer, parent):
+    remember_peer_overrides(parent, peer)
+    peer.update({key: value for key, value in peer_defaults(parent).items() if key not in peer["peer_overrides"]})
+    peer["peer_suspended"] = False
+    save_node(peer)
+    configure_wireguard_peer(peer)
+    configure_wireguard_parent(parent)
+    save_node(parent)
+
+
+def stop_node(node):
+    service(node, "disable", "--now")
+    if node.get("kind") == "peer":
+        parent = parent_for(node)
+        node["peer_suspended"] = True
+        node["activation_pending"] = False
+        save_node(node)
+        sync_wireguard_peer(parent, node, remove=True)
+        configure_wireguard_parent(parent)
+        save_node(parent)
 
 
 def persistent_keepalive(value):
@@ -588,6 +619,8 @@ def create_server_peer(data):
             "address": address, "interface": host["interface"], "endpoint": endpoint, "endpoint_port": endpoint_port,
             "port": parent["port"], "pool": parent["pool"], "local": parent["local"], "remote": remote,
             "keepalive": keepalive, "allowed_mode": allowed_mode,
+            "peer_overrides": [field for field in ("endpoint", "endpoint_port", "keepalive")
+                               if field in data or (field == "endpoint_port" and "port" in data)],
             "gateway": route[0].get("gateway", ""), "table": table, "client_public_key": client_public,
             "client_private_key": client_private, "preshared_key": preshared, "mtu": fields["mtu"],
             "activation_pending": True}
@@ -629,7 +662,8 @@ AllowedIPs = {allowed}
 PersistentKeepalive = {node.get('keepalive', 25)}
 """)
     parent = parent_for(node)
-    sync_wireguard_peer(parent, node)
+    if not node.get("peer_suspended"):
+        sync_wireguard_peer(parent, node)
 
 
 def create_node(data):
@@ -1056,39 +1090,59 @@ def list_interfaces():
 def update_node(node, settings):
     if node.get("kind") in {"interface", "peer"}:
         allowed = {"label", "endpoint", "endpoint_port", "keepalive", "enabled"}
+        if node.get("kind") == "peer":
+            allowed.add("inherit_defaults")
         if not settings or set(settings) - allowed:
-            raise AgentError("Only label, endpoint, endpoint port, keepalive, and enabled can be updated.")
+            raise AgentError("Unsupported node or peer settings.")
         if "enabled" in settings:
             if len(settings) != 1 or type(settings["enabled"]) is not bool:
                 raise AgentError("Change enabled separately using a boolean value.")
             if settings["enabled"]:
                 resume_node(node)
             else:
-                service(node, "disable", "--now")
+                stop_node(node)
                 node["activation_pending"] = False
                 save_node(node)
             return public(node)
         updated = {**node}
+        inherited_fields = {key for key in ("endpoint", "endpoint_port") if key in settings and settings[key] is None
+                            and node.get("kind") == "peer"}
+        parent = parent_for(node) if node.get("kind") == "peer" and set(settings) & {"endpoint", "endpoint_port", "keepalive"} else None
+        defaults = peer_defaults(parent) if parent else {}
         if "label" in settings:
             updated["label"] = exit_label(settings["label"])
         if "endpoint" in settings:
-            updated["endpoint"] = endpoint_address(settings["endpoint"])
+            updated["endpoint"] = defaults["endpoint"] if "endpoint" in inherited_fields else endpoint_address(settings["endpoint"])
         if "endpoint_port" in settings:
             value = settings["endpoint_port"]
-            if value is None and node.get("kind") == "interface":
+            if "endpoint_port" in inherited_fields:
+                updated["endpoint_port"] = defaults["endpoint_port"]
+            elif value is None and node.get("kind") == "interface":
                 updated.pop("endpoint_port", None)
             else:
                 updated["endpoint_port"] = exit_port(value)
         if "keepalive" in settings:
             updated["keepalive"] = persistent_keepalive(settings["keepalive"])
+        if "inherit_defaults" in settings:
+            if settings["inherit_defaults"] is not True or set(settings) - {"label", "inherit_defaults"}:
+                raise AgentError("Inherit node defaults separately from endpoint and keepalive overrides.")
+            updated["peer_overrides"] = []
+            save_node(updated)
+            return public(updated)
+        if parent:
+            previous = {**node}
+            remember_peer_overrides(parent, previous)
+            updated["peer_overrides"] = sorted((set(previous["peer_overrides"]) | (set(settings) - {"label"}))
+                                               - inherited_fields)
         if updated != node:
-            if node.get("kind") == "interface" or set(settings) == {"label"}:
-                save_node(updated)
-                return public(updated)
-            if node.get("kind") == "peer":
+            if node.get("kind") == "interface":
+                if peer_defaults(node) != peer_defaults(updated):
+                    for peer in child_nodes(node["id"]):
+                        if "peer_overrides" not in peer:
+                            remember_peer_overrides(node, peer)
+                            save_node(peer)
+            elif parent:
                 configure_wireguard_peer(updated)
-            else:
-                configure_wireguard_parent(updated)
             save_node(updated)
         return public(updated)
     if not settings or set(settings) - {"label", "port", "endpoint", "enabled"}:
@@ -1192,10 +1246,14 @@ def operate(payload):
     if action == "start":
         resume_node(node)
     elif action == "stop":
-        service(node, "disable", "--now")
+        stop_node(node)
     elif action == "restart":
         if not public(node)["active"]:
             raise AgentError("Start the node before restarting.")
+        if node.get("kind") == "peer":
+            parent = parent_for(node)
+            sync_wireguard_peer(parent, node, remove=True)
+            refresh_peer_config(node, parent)
         service(node, "restart")
     else:
         children = child_nodes(node["id"]) if node.get("kind") == "interface" else []

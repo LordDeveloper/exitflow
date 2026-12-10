@@ -140,6 +140,41 @@ export function createInterfaceController(ctx) {
         check(session); void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
       });
     },
+    async manageAgentPeer(generation, server, parentId, peerId, action, name) {
+      const session = capture(generation);
+      await operation(session, async () => {
+        let current;
+        if (name) {
+          current = await hooks.readToolInterface({ ...session, iface: target(name) });
+          const comment = String(current.comment || '');
+          let metadata;
+          try { metadata = JSON.parse(comment.slice(comment.indexOf(' {') + 1)); } catch { /* No managed peer metadata. */ }
+          const registration = metadata?.serverExit;
+          if (metadata?.serverPeerId !== peerId || metadata?.serverParentExitId !== parentId
+              || (registration?.host ? registration.host !== server.host || Number(registration.port) !== server.port
+                  : String(registration?.serverId ?? '') !== server.id)) {
+            throw new Error('اینترفیس CHR به این Peer تعلق ندارد.');
+          }
+          check(session);
+          await hooks.setPeerDisabledState(name, true, [current], session);
+        }
+        try {
+          check(session);
+          await hooks.requestAgentPeer(server.id, { action, id: peerId });
+          check(session);
+          if (current && action !== 'stop') {
+            await hooks.attachAgentPeer(server.id, parentId, peerId, name);
+            check(session);
+            await hooks.setPeerDisabledState(name, false, [current], session);
+          }
+        } finally {
+          check(session);
+          await hooks.loadInterfacePanel({}, session);
+        }
+        check(session);
+        void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
+      });
+    },
     async attachAgentPeer(generation, serverId, parentId, peerId) {
       const session = capture(generation);
       await operation(session, async () => {

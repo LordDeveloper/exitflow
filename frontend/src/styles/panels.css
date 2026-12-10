@@ -640,6 +640,8 @@
         .interface-tool-dialog [hidden] { display: none; }
         .interface-tool-dialog input, .interface-tool-dialog select { width: 100%; min-width: 0; min-height: 44px; }
 
+        .interface-tool-dialog .tunnel-check { display: flex; align-items: center; }
+        .interface-tool-dialog .tunnel-check input { width: 16px; min-height: 0; height: 16px; flex: none; }
         .interface-tool-dialog p { margin: 0; }
         .interface-tool-dialog header p, .interface-tool-dialog small { color: var(--muted); font-size: 12px; }
         .interface-tool-dialog header p { margin-top: 4px; overflow-wrap: anywhere; }

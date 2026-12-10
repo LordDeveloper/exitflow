@@ -167,8 +167,7 @@ export function createTunnelProvisioning(context) {
                     if (values[key]?.trim() && !(draft.target && ['mtu', 'listen_port'].includes(key))
                         && !(serverInterface && key === 'listen_port')) optional[key] = values[key].trim();
                 }
-                const endpoint = values.endpoint?.trim() || (serverInterface ? '' : draft.targetKind === 'agent-interface'
-                    ? (draft.parent || draft.target).endpoint : address.address);
+                const endpoint = values.endpoint?.trim() || (serverInterface || draft.targetKind === 'agent-interface' ? '' : address.address);
                 for (const key of ['endpoint_port', 'keepalive', 'allowed_mode']) {
                     if (values[key]?.trim()) {
                         if (!draft.inventory?.create_options?.includes(key)) {
@@ -239,7 +238,7 @@ export function createTunnelProvisioning(context) {
         }
     }
 
-    async function attachAgentPeer(serverId, parentId, peerId) {
+    async function attachAgentPeer(serverId, parentId, peerId, routerName) {
         const session = sstpSession();
         await readAgentServers();
         if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است.');
@@ -252,7 +251,7 @@ export function createTunnelProvisioning(context) {
         const result = await agentCall({ action: 'export', id: peerId }, connection);
         if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است.');
         await connectProvisionedTunnel({ protocol: 'wireguard', targetKind: 'agent-interface',
-            target: { id: parentId }, targetId: parentId, node, connection, session }, result);
+            target: { id: parentId }, targetId: parentId, node, connection, session, routerName }, result);
     }
 
     return { loadTunnelAddresses, openTunnelCreate, createTunnel, attachAgentPeer };

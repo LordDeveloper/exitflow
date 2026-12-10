@@ -255,7 +255,8 @@ async function agentNodeLifecycle() {
     read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id),
     request: async (_id, fields) => { request = fields; } };
   window.exitflowInterfaces = { ...originalInterfaces,
-    snapshot: () => ({ session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] }) };
+    snapshot: () => ({ session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] }),
+    manageAgentPeer: async (_session, _server, _parent, id, action) => { request = { id, action }; } };
   try {
     await act(async () => root.render(<NodeManagement />));
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
@@ -267,8 +268,11 @@ async function agentNodeLifecycle() {
     await act(async () => peers.querySelector<HTMLButtonElement>('[data-icon="edit"]')!.click());
     const editor = container.querySelector<HTMLDialogElement>('[aria-labelledby="nodeEditTitle"]')!;
     check(editor.matches(':modal') && editor.querySelector('input')?.value === peer.label, 'Peer name opens in a modal form');
+    editor.querySelector<HTMLInputElement>('[name="peer_endpoint"]')!.value = 'tunnel.example';
+    editor.querySelector<HTMLInputElement>('[name="peer_endpoint_port"]')!.value = '51999';
     await act(async () => editor.querySelector<HTMLFormElement>('form')!.requestSubmit());
-    check(String(request?.action) === 'update' && request?.id === peer.id, 'Peer form saves to the selected server peer');
+    check(String(request?.action) === 'update' && request?.id === peer.id &&
+      request.endpoint === 'tunnel.example' && request.endpoint_port === 51999, 'Peer form saves its custom endpoint and port');
     await act(async () => peers.querySelector<HTMLButtonElement>('footer.interface-edit-footer button:last-child')!.click());
     load = async id => { if (id === 'server-a') throw new Error('Server unavailable'); return inventory('Node B refreshed'); };
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));

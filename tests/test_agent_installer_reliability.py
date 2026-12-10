@@ -159,7 +159,7 @@ class ProvisioningTests(unittest.TestCase):
 
     def test_pending_peer_retry_rebuilds_parent_configuration_before_activation(self):
         parent = {"id": "ef00000001", "kind": "interface", "protocol": "wireguard",
-                  "public_key": "server-public"}
+                  "public_key": "server-public", "endpoint": "203.0.113.8", "port": 51820}
         peer = {"id": "ef00000002", "kind": "peer", "parent_id": parent["id"],
                 "protocol": "wireguard", "activation_pending": True}
         calls = []

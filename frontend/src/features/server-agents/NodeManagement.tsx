@@ -135,8 +135,12 @@ export function NodeManagement() {
         await window.exitflowInterfaces.attachAgentPeer(snapshot.session, node.server.id, node.id, peer.id);
         setStatus('مسیر خروجی Peer روی روتر آماده است.');
       } else if (action === 'restart' || action === 'power') {
-        await bridge.request(node.server.id, { action: action === 'restart' ? action : peer.enabled ? 'stop' : 'start', id: peer.id });
-        await refresh();
+        if (!snapshot.connected) throw new Error('ابتدا به CHR وصل شوید تا وضعیت Peer در هر دو سمت هماهنگ شود.');
+        const enabled = peer.enabled && !card?.disabled;
+        try {
+          await window.exitflowInterfaces.manageAgentPeer(snapshot.session, node.server, node.id, peer.id,
+            action === 'restart' ? action : enabled ? 'stop' : 'start', card?.name);
+        } finally { await refresh(); }
       } else if (action === 'remove' && !card) {
         if (!snapshot.connected) throw new Error('ابتدا برای بررسی مسیر خروجی به روتر متصل شوید.');
         if (await confirmRemoval(`Peer «${label(peer)}» از سرور حذف شود؟ اگر به روتر دیگری وصل است، مسیر آن دیگر کار نمی‌کند.`)) {
@@ -226,8 +230,8 @@ function PeerEgressDialog({ node, snapshot, busy, status, close, addPeer, action
         const card = peerCard(snapshot.cards, node, peer);
         const actions: [PeerAction, string, boolean][] = [
           ['edit', 'ویرایش نام', false],
-          ['power', peer.enabled ? 'توقف' : 'شروع', false],
-          ['restart', 'ریستارت', !peer.active],
+          ['power', peer.enabled && !card?.disabled ? 'توقف' : 'شروع', !snapshot.connected],
+          ['restart', 'ریستارت', !snapshot.connected || !peer.active],
           ['remove', 'حذف', !snapshot.connected],
         ];
         if (!card) actions.unshift(['install', 'اتصال به روتر', !snapshot.connected || !peer.active]);
@@ -250,7 +254,7 @@ function PeerEgressDialog({ node, snapshot, busy, status, close, addPeer, action
           <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
             <button type="button" key={kind} className="relay-icon" data-icon={kind} title={title}
               aria-label={`${title} ${label(peer)}`} disabled={busy || disabled}
-              aria-pressed={kind === 'route' ? card?.selected : kind === 'power' ? peer.enabled : undefined}
+              aria-pressed={kind === 'route' ? card?.selected : kind === 'power' ? peer.enabled && !card?.disabled : undefined}
               onClick={() => action(kind, peer)}><InterfaceIcon name={kind} /></button>)}</footer>
         </article>;
       })}
@@ -268,6 +272,7 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
   const [value, setValue] = useState(label(node));
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [inheritDefaults, setInheritDefaults] = useState(false);
   const subject = node.kind === 'peer' ? 'Peer' : 'نود';
   useEffect(() => {
     const element = dialog.current!;
@@ -281,14 +286,21 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
     setBusy(true);
     setStatus('');
     const changes: Record<string, unknown> = { label: value.trim() };
+    const data = new FormData(event.currentTarget);
     if (node.kind === 'interface') {
-      const data = new FormData(event.currentTarget);
       const endpoint = String(data.get('endpoint') ?? '').trim();
       const port = String(data.get('endpoint_port') ?? '');
       const keepalive = Number(data.get('keepalive'));
       if (endpoint !== node.endpoint) changes.endpoint = endpoint;
       if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
       if (keepalive !== (node.keepalive ?? 25)) changes.keepalive = keepalive;
+    } else if (inheritDefaults) {
+      changes.inherit_defaults = true;
+    } else {
+      const endpoint = String(data.get('peer_endpoint') ?? '').trim();
+      const port = String(data.get('peer_endpoint_port') ?? '');
+      if (endpoint !== node.endpoint) changes.endpoint = endpoint || null;
+      if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
     }
     try { await window.exitflowServers.request(serverId, { action: 'update', id: node.id, ...changes }); saved(); }
     catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
@@ -306,6 +318,17 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
           <label>Persistent Keepalive پیش‌فرض (ثانیه)<input name="keepalive" dir="ltr" type="number" min={0} max={65535}
             defaultValue={node.keepalive ?? 25} required /></label>
           <p className="muted">این پیش‌فرض‌ها برای Peerهای جدید اعمال می‌شوند.</p>
+        </>}
+        {node.kind === 'peer' && <>
+          <label>Endpoint اختصاصی Peer<input name="peer_endpoint" dir="ltr" maxLength={253}
+            defaultValue={node.endpoint} disabled={busy || unavailable || inheritDefaults} /></label>
+          <label>پورت اختصاصی Endpoint<input name="peer_endpoint_port" dir="ltr" type="number" min={1} max={65535}
+            defaultValue={node.endpoint_port} disabled={busy || unavailable || inheritDefaults} /></label>
+          <p className="muted">برای ارث‌بری از نود، فیلد موردنظر را خالی کنید. تنظیمات در شروع یا ریستارت بعدی روی CHR اعمال می‌شوند.</p>
+          <label className="tunnel-check"><input type="checkbox" name="inherit_defaults" disabled={busy || unavailable}
+            checked={inheritDefaults} onChange={event => setInheritDefaults(event.target.checked)} />
+            اعمال Endpoint، پورت و Keepalive پیش‌فرض نود در شروع یا ریستارت بعدی
+          </label>
         </>}
         <p role="status">{unavailable ? 'سرور در دسترس نیست.' : status}</p>
       </div>

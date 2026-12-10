@@ -1,6 +1,8 @@
 """Exercise the actual HTTP scheduler without requiring privileged networking."""
 
 import asyncio
+import json
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -23,6 +25,21 @@ class OperationTests(unittest.IsolatedAsyncioTestCase):
         await runtime.start()
         self.addAsyncCleanup(runtime.close)
         return runtime
+
+    async def test_legacy_journal_migrates_and_prunes_without_sqlite_json_functions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "operations.sqlite3"
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE operations (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
+                db.execute("INSERT INTO operations VALUES (?, ?)",
+                           ("old", json.dumps({"id": "old", "state": "completed", "finished_at": 1})))
+            runtime = await self.setup_runtime(lambda request: {"ok": True}, directory)
+            record = await runtime.submit({"action": "restart"})
+            await runtime.wait(record)
+            self.assertEqual(record["state"], "completed")
+            with sqlite3.connect(path) as db:
+                rows = db.execute("SELECT id, finished_at FROM operations").fetchall()
+            self.assertEqual(rows, [(record["id"], record["finished_at"])])
 
     async def test_queued_running_completed_and_duplicate_request(self):
         entered, release = threading.Event(), threading.Event()

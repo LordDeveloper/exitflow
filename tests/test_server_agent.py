@@ -608,6 +608,41 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.child_nodes(first["id"]), [])
         self.assertEqual(sum(call.args[:2] == ("wg", "genkey") for call in command.call_args_list), 1)
 
+    def test_suspending_peer_detaches_membership_and_start_reloads_inherited_defaults(self):
+        command = self.provisioning_host()
+        parent = self.create_server_interface()
+        peer = agent.operate({"action": "create", "parent_id": parent["id"], "protocol": "wireguard",
+                              "label": "Peer", **self.addresses[0]})
+        parent_config = agent.node_dir(parent) / (parent["id"] + ".conf")
+        self.assertIn("[Peer]", parent_config.read_text())
+        agent.operate({"action": "update", "id": peer["id"], "enabled": False})
+        self.assertTrue(agent.read_node(peer["id"])["peer_suspended"])
+        self.assertNotIn("[Peer]", parent_config.read_text())
+        self.assertTrue(any(call.args[0:3] == ("wg", "set", parent["id"]) and call.args[-1] == "remove"
+                            for call in command.call_args_list))
+        agent.operate({"action": "update", "id": parent["id"], "endpoint": "10.12.0.8", "keepalive": 0})
+        agent.operate({"action": "update", "id": peer["id"], "enabled": True})
+        self.assertIn("[Peer]", parent_config.read_text())
+        self.assertFalse(agent.read_node(peer["id"])["peer_suspended"])
+        exported = agent.operate({"action": "export", "id": peer["id"]})["config"]
+        self.assertIn(f"Endpoint = 10.12.0.8:{parent['port']}", exported)
+        self.assertIn("PersistentKeepalive = 0", exported)
+        agent.operate({"action": "update", "id": parent["id"], "endpoint_port": 51829})
+        agent.operate({"action": "restart", "id": peer["id"]})
+        self.assertIn("Endpoint = 10.12.0.8:51829",
+                      agent.operate({"action": "export", "id": peer["id"]})["config"])
+        agent.operate({"action": "update", "id": peer["id"], "endpoint": "proxy.example", "endpoint_port": 51999})
+        agent.operate({"action": "restart", "id": peer["id"]})
+        self.assertIn("Endpoint = proxy.example:51999",
+                      agent.operate({"action": "export", "id": peer["id"]})["config"])
+        agent.operate({"action": "update", "id": peer["id"], "endpoint": None})
+        agent.operate({"action": "restart", "id": peer["id"]})
+        self.assertIn("Endpoint = 10.12.0.8:51999",
+                      agent.operate({"action": "export", "id": peer["id"]})["config"])
+        agent.operate({"action": "update", "id": peer["id"], "inherit_defaults": True})
+        agent.operate({"action": "restart", "id": peer["id"]})
+        self.assertEqual(agent.read_node(peer["id"])["endpoint"], "10.12.0.8")
+
     def test_server_peer_inherits_chr_defaults_and_exports_selected_allowed_ips(self):
         self.provisioning_host()
         parent = self.create_server_interface()

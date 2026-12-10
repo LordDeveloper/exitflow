@@ -88,6 +88,7 @@ runtime.interfaceController = createInterfaceController({
           testPeerTraffic: runtime.testPeerTraffic, testUplinkPublicIp: runtime.testUplinkPublicIp, saveMullvadUpstream: runtime.saveMullvadUpstream, setPeerDisabledState: runtime.setPeerDisabledState,
            bounceWireGuardInterface: runtime.bounceWireGuardInterface, removeUplink: runtime.removeUplink, loadWireguardSection: runtime.loadWireguardSection, setPollStatus: runtime.setPollStatus,
            openTunnelCreate: (...args) => runtime.sstpService.openTunnelCreate(...args),
+           requestAgentPeer: (...args) => runtime.serverRegistry.bridge.request(...args),
            attachAgentPeer: (...args) => runtime.sstpService.attachAgentPeer(...args) }
   });
 window.exitflowInterfaces = runtime.interfaceController.bridge;

@@ -228,6 +228,13 @@ async function tunnelCreation() {
     await act(async () => peerForm.requestSubmit());
     check(submissions.at(-1)?.address === '1' && submissions.at(-1)?.allowed_mode === 'node',
       'Peer submission carries the selected IP and defaults to node-only traffic');
+    const allowed = peerForm.querySelector<HTMLButtonElement>('[aria-label="مقصدهای مجاز CHR"]')!;
+    await act(async () => allowed.click());
+    check(allowed.getAttribute('aria-expanded') === 'true', 'Allowed destinations stay open inside the dialog');
+    await act(async () => [...peerForm.querySelectorAll<HTMLButtonElement>('.peer-option')]
+      .find(button => button.textContent === 'کل اینترنت IPv4')!.click());
+    await act(async () => peerForm.requestSubmit());
+    check(submissions.at(-1)?.allowed_mode === 'internet', 'Allowed destinations can be changed inside the modal');
     results.push('Server interface creation without egress allocation and persistent per-peer IP selection');
   } finally {
     await act(async () => root.render(null));

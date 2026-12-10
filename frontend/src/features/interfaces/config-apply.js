@@ -70,7 +70,7 @@ runtime.applyExitConfig = async function applyExitConfig(config, name, target = 
         }
     }
 
-    let comment = iface?.comment || interfaceTag;
+    let comment = config.interfaceComment || iface?.comment || interfaceTag;
     if (config.dns?.length) {
         const tag = comment.startsWith(runtime.newWireguardInterfaceTag) ? runtime.newWireguardInterfaceTag
             : comment.startsWith(runtime.upstreamInterfaceTag) ? runtime.upstreamInterfaceTag : interfaceTag;

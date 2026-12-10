@@ -72,7 +72,7 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
             test: traffic?.running ? 'در حال تست ترافیک…' : traffic?.text || '',
             serverId: String(metadata.serverExit?.serverId || ''),
             serverHost: metadata.serverExit?.host || '', serverPort: Number(metadata.serverExit?.port) || undefined,
-            serverExitId: metadata.serverExit?.id || '', serverPeerId: metadata.serverPeerId || '',
+            serverExitId: metadata.serverExit?.id || '', serverPeerId: metadata.serverPeerId || (metadata.serverExit?.parent_id ? metadata.serverExit.id : ''),
             serverParentExitId: metadata.serverParentExitId || metadata.serverExit?.parent_id || ''
         };
     }) };

@@ -311,7 +311,7 @@ test('server peer provisioning creates only its dedicated managed interface', as
   const config = { settings: { 'private-key': key }, addresses: [{ address: '10.245.0.2/32', path: '/ip/address' }],
     dns: ['1.1.1.1'], peer: { 'public-key': otherKey, 'allowed-address': '0.0.0.0/0' } };
   const draft = { protocol: 'wireguard', targetKind: 'agent-interface', targetId: 'efparent01', session: 1,
-    node: { id: 'ef12345678', address: '203.0.113.9', label: '203.0.113.9' },
+    node: { id: 'ef12345678', address: '203.0.113.9', remote: '10.245.0.2', label: '203.0.113.9' },
     connection: { id: 'server-a', host: 'agent.example', port: 8443 } };
   const lists = {
     [wg]: [], [wg + '/peers']: [], '/ip/address': [],
@@ -320,8 +320,11 @@ test('server peer provisioning creates only its dedicated managed interface', as
     live: { wireguardPath: wg, wireguardPeersPath: wg + '/peers', newWireguardInterfaceTag: 'Exitflow WireGuard interface' },
     sstpSessionCurrent: () => true,
     sstpList: async (_session, path) => structuredClone(lists[path.split('?')[0]] || []),
-    parseExitConfig: () => config,
-    applyExitConfig: async (...args) => applied.push(args),
+    parseExitConfig: () => config, isIpv4: () => true,
+    applyExitConfig: async (...args) => {
+      applied.push(args);
+      lists['/ip/address'].push({ interface: args[1], address: args[0].addresses[0].address });
+    },
   });
   await connection.connectProvisionedTunnel(draft, { config: 'server-generated' });
   assert.equal(applied.length, 1, 'Provisioning applies one interface configuration');
@@ -329,7 +332,8 @@ test('server peer provisioning creates only its dedicated managed interface', as
   assert.equal(applied[0][2], null);
   assert.equal(applied[0][3], true);
   const metadata = JSON.parse(applied[0][4].slice('Exitflow WireGuard interface '.length));
-  assert.equal(metadata.serverPeerId, draft.node.id);
+  assert.equal(metadata.serverPeerId, undefined);
+  assert.equal(metadata.serverExit.parent_id, draft.targetId);
   assert.equal(metadata.serverExit.id, draft.node.id);
 });
 

@@ -12,6 +12,7 @@ export function createTunnelConnection(context) {
     const createSstpRouter = (...args) => context.createSstpRouter(...args);
     const assertId = (...args) => context.assertId(...args);
     const chrIpNumber = (...args) => context.chrIpNumber(...args);
+    const isIpv4 = (...args) => context.isIpv4(...args);
     const isTrue = (...args) => context.isTrue(...args);
     const parseExitConfig = (...args) => context.parseExitConfig(...args);
     const isNewWireguardInterface = (...args) => context.isNewWireguardInterface(...args);
@@ -167,6 +168,11 @@ export function createTunnelConnection(context) {
     async function connectProvisionedAgentPeer(draft, result) {
         const config = parseExitConfig(result.config);
         if (!applyExitConfig) throw new Error('RouterOS interface provisioning is unavailable.');
+        const address = draft.node.remote ? draft.node.remote + '/32' : '';
+        if (address && (!isIpv4(draft.node.remote)
+            || !config.addresses.some(row => row.path === '/ip/address' && row.address === address))) {
+            throw new Error('آدرس تونلی Peer در کانفیگ دریافتی با آدرس سرور مطابقت ندارد.');
+        }
         const name = draft.routerName || 'ef' + draft.node.id.slice(-8);
         draft.name = name;
         const interfaces = await sstpList(draft.session,
@@ -190,8 +196,9 @@ export function createTunnelConnection(context) {
             const registered = metadata.serverExit;
             const wrongServer = registered?.host && (registered.host !== draft.connection.host
                 || Number(registered.port) !== Number(draft.connection.port));
-            if (metadata.serverPeerId !== draft.node.id || wrongServer
-                || (metadata.serverParentExitId && metadata.serverParentExitId !== draft.targetId)
+            const parent = registered?.parent_id || metadata.serverParentExitId;
+            const peerId = metadata.serverPeerId || (parent ? registered?.id : '');
+            if (peerId !== draft.node.id || wrongServer || (parent && parent !== draft.targetId)
                 || candidate['private-key'] !== config.settings['private-key']) {
                 throw new Error('اینترفیس موجود با خروجی peer مطابقت ندارد؛ هیچ اینترفیس موجودی تغییر نکرد.');
             }
@@ -204,12 +211,18 @@ export function createTunnelConnection(context) {
             target = candidate;
         }
         const tag = live.newWireguardInterfaceTag + ' ' + JSON.stringify({
-            dns: config.dns || ['1.1.1.1', '1.0.0.1'],
-            serverExit: provisionedServerExit(draft), serverPeerId: draft.node.id,
-            serverParentExitId: draft.targetId,
-            ...(draft.node.allowed_mode ? { peerAllowedMode: draft.node.allowed_mode } : {})
+            serverExit: { ...provisionedServerExit(draft), parent_id: draft.targetId },
+            ...(draft.node.allowed_mode === 'node' ? { peerAllowedMode: 'node' } : {})
         });
-        await applyExitConfig(config, name, target, !target, tag, draft.session);
+        const dns = config.dns?.length ? config.dns : ['1.1.1.1', '1.0.0.1'];
+        await applyExitConfig({ ...config, dns, interfaceComment: tag }, name, target, !target, tag, draft.session);
+        if (address) {
+            const assigned = await sstpList(draft.session, '/ip/address?.proplist=interface,address,disabled');
+            if (!assigned.some(row => row.interface === name && row.address === address
+                && row.disabled !== 'true' && row.disabled !== true)) {
+                throw new Error('ثبت آدرس تونلی Peer در IP → Addresses روتر تأیید نشد.');
+            }
+        }
     }
 
     async function connectProvisionedPeer(draft, result) {

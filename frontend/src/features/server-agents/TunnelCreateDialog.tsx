@@ -1,61 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
+import { DialogPicker } from './DialogPicker';
 import { preferredPath } from '../sstp/SstpEditor';
 import type { PathChoice } from '../sstp/types';
 import type { TunnelAddress, TunnelController } from './tunnel-types';
-
-function ExitAddressPicker({ addresses, value, disabled, onChange }: {
-  addresses: TunnelAddress[]; value: string; disabled: boolean; onChange(value: string): void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const button = useRef<HTMLButtonElement>(null);
-  const search = useRef<HTMLInputElement>(null);
-  const selected = value === '' ? undefined : addresses[Number(value)];
-  const matches = addresses.map((row, index) => ({ row, key: String(index) })).filter(({ row }) =>
-    query.toLowerCase().trim().split(/\s+/).every(term => `${row.address} ${row.interfaces.join(' ')}`.toLowerCase().includes(term)));
-  useEffect(() => { if (open) search.current?.focus(); }, [open]);
-  function choose(key: string) {
-    onChange(key);
-    setOpen(false);
-    button.current?.focus();
-  }
-
-  return <div className="peer-picker tunnel-address-picker tunnel-wide"
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
-    onKeyDown={event => {
-      if (open && event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-        button.current?.focus();
-      }
-    }}>
-    <button ref={button} className="peer-picker-btn" type="button" disabled={disabled}
-      aria-label="آدرس خروجی Peer" aria-expanded={open} aria-controls="tunnelAddressOptions"
-      onClick={() => { setQuery(''); setOpen(!open); }}>
-      <span className="peer-picker-name" dir={selected ? 'ltr' : undefined}>{selected?.address || 'انتخاب آدرس خروجی'}</span>
-      {selected && <span className="peer-picker-meta" dir="ltr">{selected.interface}</span>}
-    </button>
-    <input type="hidden" name="address" value={value} />
-    {open && <div className="peer-picker-menu">
-      <input ref={search} type="search" className="peer-picker-search" aria-label="جست‌وجوی آدرس خروجی"
-        placeholder="جست‌وجوی IP یا اینترفیس" value={query} onChange={event => setQuery(event.target.value)}
-        onKeyDown={event => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            if (matches[0]) choose(matches[0].key);
-          }
-        }} />
-      <div className="peer-picker-list" id="tunnelAddressOptions">
-        {matches.map(({ row, key }) => <button type="button" className={`peer-option${key === value ? ' active' : ''}`}
-          key={row.address} onClick={() => choose(key)} aria-pressed={key === value}>
-          <span className="peer-option-name" dir="ltr">{row.address}</span><span className="peer-option-hs" dir="ltr">{row.interfaces.join(' · ')}</span>
-        </button>)}
-        {!matches.length && <p className="peer-picker-empty">موردی پیدا نشد.</p>}
-      </div>
-    </div>}
-  </div>;
-}
 
 export function TunnelCreateDialog() {
   const [controller, setController] = useState<TunnelController | null>(null);
@@ -81,6 +28,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
   const [status, setStatus] = useState(controller.servers.length ? '' : 'ابتدا سرور ExitFlow را در بخش سرورها ثبت کنید.');
   const [hint, setHint] = useState('هر آدرس سرور برای هر پروتکل یک خروجی دارد.');
   const [server, setServer] = useState(controller.selected);
+  const [allowedMode, setAllowedMode] = useState('node');
   const [address, setAddress] = useState('');
   const [addresses, setAddresses] = useState<TunnelAddress[]>([]);
   const [defaults, setDefaults] = useState<{ endpoint: string; port: number; keepalive: number }>();
@@ -162,7 +110,9 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
          <label className="tunnel-wide">سرور ExitFlow <select name="server" required disabled={busy || locked || Boolean(target)} value={server} onChange={(event) => { const id = event.currentTarget.value; setServer(id); void loadAddresses(id); }}><option value="">انتخاب سرور ثبت‌شده</option>{controller.servers.map((row) => <option key={row.id} value={row.id}>{row.label + ' · ' + row.host}</option>)}</select><small>سرورها را از بخش «سرورهای ExitFlow» و با لینک اتصال ثبت کنید.</small></label>
         {!serverInterface && <fieldset className="tunnel-addresses tunnel-wide" disabled={busy || locked || loading}>
           <legend>آدرس خروجی {target ? 'Peer' : 'سرور'}</legend>
-          <ExitAddressPicker key={server} addresses={addresses} value={address} disabled={!addresses.length}
+          <DialogPicker key={server} name="address" label="آدرس خروجی Peer" placeholder="انتخاب آدرس خروجی" searchable
+            options={addresses.map((row, index) => ({ value: String(index), label: row.address, detail: row.interfaces.join(' · ') }))}
+            value={address} disabled={!addresses.length}
             onChange={next => {
               setAddress(next);
               const endpoint = form.current?.elements.namedItem('endpoint') as HTMLInputElement | null;
@@ -176,12 +126,14 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
          {!target && input('node_label', 'نام نمایشی node', { maxLength: 60, placeholder: 'مثلاً Amsterdam primary', autoComplete: 'off' })}
          {!target && !serverInterface && input('name', 'نام اینترفیس روی روتر (اختیاری)', { pattern: '[A-Za-z0-9._\\-]{1,30}', maxLength: 30, placeholder: 'خودکار', autoComplete: 'off' })}
         {controller.targetKind === 'agent-interface' && input('peer_label', 'نام نمایشی Peer', { dir: 'auto', maxLength: 60, placeholder: 'پیش‌فرض: آدرس خروجی' })}
-        {managedPeer && <label>مقصدهای مجاز CHR
-          <select name="allowed_mode" defaultValue="node" disabled={busy || locked}>
-            <option value="node">فقط آدرس تونلی نود (/32)</option><option value="internet">کل اینترنت IPv4</option>
-          </select>
+        {managedPeer && <div>مقصدهای مجاز CHR
+          <DialogPicker name="allowed_mode" label="مقصدهای مجاز CHR" value={allowedMode} disabled={busy || locked}
+            onChange={setAllowedMode} options={[
+              { value: 'node', label: 'فقط آدرس تونلی نود (/32)' },
+              { value: 'internet', label: 'کل اینترنت IPv4' },
+            ]} />
           <small>برای خروجی اینترنت DHCP یا Mullvad، حالت «کل اینترنت IPv4» را انتخاب کنید.</small>
-        </label>}
+        </div>}
         {target && controller.targetKind !== 'agent-interface'  && input('allowed_address', 'مقصدهای این peer (Allowed IPs)', { defaultValue: '0.0.0.0/0', required: true })}
       </div>
       {sstp && <div className="tunnel-router-path"><div className="tunnel-fields">

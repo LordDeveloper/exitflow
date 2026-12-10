@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { DialogPicker } from './DialogPicker';
 import { InterfaceIcon } from '../interfaces/InterfaceIcon';
 import type { InterfaceCard, InterfacesSnapshot } from '../interfaces/types';
 import type { AgentInventory, AgentParent, AgentPeer, AgentServer } from './types';
@@ -240,17 +241,19 @@ function PeerEgressDialog({ node, snapshot, busy, status, close, addPeer, action
         return <article className={`client-card${card?.offline ? ' is-offline' : ''}`} key={peer.id}>
           <header className="client-card-header"><div><strong>{label(peer)}</strong><small className="muted" dir="ltr">{peer.address} · {card?.name || peer.interface}</small></div><span className="badge">{peer.activation_pending ? 'در انتظار تکمیل' : card?.state || (peer.active ? 'فعال' : 'متوقف')}</span></header>
           <div className="relay-metrics"><div><strong title={card?.pingTitle}>{card?.ping || '—'}</strong><span>آخرین پینگ</span></div><div><strong dir="ltr">{card?.publicIp || '—'}</strong><span>IP خروجی</span></div><div className="relay-metric-wide"><strong>{card?.handshake || '—'}</strong><span>آخرین هندشیک</span></div></div>
+          {peer.remote && <div className="relay-meta">آدرس تونلی CHR <bdi>{peer.remote}/32</bdi></div>}
           {card?.test && <div className="relay-meta">{card.test}</div>}
           {!card && <p className="muted">به این روتر متصل نشده است.</p>}
-          {card && <label className="uplink-modem">مودم خروجی CHR
-            <select aria-label={`مودم خروجی ${label(peer)}`} value={card.modem} disabled={busy || !snapshot.connected || snapshot.busy}
-              onChange={event => action('modem', peer, event.target.value)}>
-              <option value="">مودم پیش‌فرض</option><option value="smart">انتخاب هوشمند</option>
-              {snapshot.modems.map(modem => <option value={modem.value} key={modem.value}>{modem.label}</option>)}
-              {card.modem && card.modem !== 'smart' && !snapshot.modems.some(modem => modem.value === card.modem)
-                && <option value={card.modem}>{card.modem} (در دسترس نیست)</option>}
-            </select><small>{card.modemNote}</small>
-          </label>}
+          {card && <div className="uplink-modem">مودم خروجی CHR
+            <DialogPicker label={`مودم خروجی ${label(peer)}`} value={card.modem}
+              disabled={busy || !snapshot.connected || snapshot.busy} onChange={value => action('modem', peer, value)}
+              options={[
+                { value: '', label: 'مودم پیش‌فرض' }, { value: 'smart', label: 'انتخاب هوشمند' },
+                ...snapshot.modems,
+                ...(card.modem && card.modem !== 'smart' && !snapshot.modems.some(modem => modem.value === card.modem)
+                  ? [{ value: card.modem, label: card.modem + ' (در دسترس نیست)' }] : []),
+              ]} /><small>{card.modemNote}</small>
+          </div>}
           <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
             <button type="button" key={kind} className="relay-icon" data-icon={kind} title={title}
               aria-label={`${title} ${label(peer)}`} disabled={busy || disabled}

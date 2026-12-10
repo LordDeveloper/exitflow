@@ -150,7 +150,9 @@ export function createInterfaceController(ctx) {
           let metadata;
           try { metadata = JSON.parse(comment.slice(comment.indexOf(' {') + 1)); } catch { /* No managed peer metadata. */ }
           const registration = metadata?.serverExit;
-          if (metadata?.serverPeerId !== peerId || metadata?.serverParentExitId !== parentId
+          const parent = registration?.parent_id || metadata?.serverParentExitId;
+          const managedPeer = metadata?.serverPeerId || (parent ? registration?.id : '');
+          if (managedPeer !== peerId || parent !== parentId
               || (registration?.host ? registration.host !== server.host || Number(registration.port) !== server.port
                   : String(registration?.serverId ?? '') !== server.id)) {
             throw new Error('اینترفیس CHR به این Peer تعلق ندارد.');

@@ -32,7 +32,7 @@ export interface InterfacesBridge {
   peers(session: number, name: string): Promise<PeerDraft>;
   savePeer(token: number, id: string | undefined, values: Record<string, string | boolean>): Promise<PeerDraft>;
   removePeer(token: number, id: string): Promise<PeerDraft>;
-  peerAction(token: number, action: 'route' | 'ping' | 'traffic' | 'publicIp', name: string): Promise<void>;
+  peerAction(token: number, action: 'route' | 'ping' | 'traffic' | 'publicIp', name?: string): Promise<void>;
   managedPeer(token: number): Promise<void>;
   import(session: number, files: File[], name: string, keepalive: string, progress: (text: string) => void): Promise<File[]>;
   release(token: number): void;

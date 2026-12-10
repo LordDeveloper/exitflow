@@ -72,6 +72,7 @@ export function createInterfaceController(ctx) {
     },
     async peerAction(token, action, name) {
       const draft = getDraft(token);
+      if (!name || name !== draft.target.name) throw new Error('Peer interface does not match the current draft.');
       await operation(draft.session, async () => {
         const tests = { ping: hooks.testUplinkInternetPing, traffic: hooks.testPeerTraffic, publicIp: hooks.testUplinkPublicIp };
         if (tests[action]) await tests[action](name);

@@ -511,7 +511,7 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(all(slot["available"] for slot in sstp_slots))
         self.assertEqual(next(slot for slot in sstp_slots if slot["address"] == "203.0.113.8")["peer_id"],
                          "ef00000003")
-        self.assertTrue(all(slot["peer_id"] is None for slot in slots if slot["protocol"] == "wireguard"))
+        self.assertTrue(all(slot["peer_id"] is not None for slot in slots if slot["protocol"] == "wireguard"))
 
     def provisioning_host(self, routes=(), listeners=""):
         def host_command(*args, **kwargs):

@@ -89,7 +89,7 @@ export function NodeManagement() {
         if (egresses.some(card => !card)) throw new Error('یک خروجی peer روی RouterOS پیدا نشد؛ برای جلوگیری از منابع یتیم، node حفظ شد.');
         for (const card of egresses) await window.exitflowInterfaces.action('remove', snapshot.session, card!.name);
         const inventory = await bridge.inventory(node.server.id);
-        if (inventory.exits.some(peer => peer.parent_id === node.id)) {
+        if (inventory.exits.filter(isPeer).some(peer => peer.parent_id === node.id)) {
           throw new Error('حذف خروجی‌های peer کامل نشد؛ node حفظ شد.');
         }
       }

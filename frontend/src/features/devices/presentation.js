@@ -130,6 +130,7 @@ runtime.renderClientCards = function renderClientCards() {
     });
     runtime.clientPanelSnapshot = { monitoring: runtime.monitoring, busy: runtime.busy, rows, peers };
     window.dispatchEvent(new CustomEvent('exitflow:clients-update', { detail: runtime.clientPanelSnapshot }));
+    runtime.paintModemSpeeds();
     runtime.publishNavigation({ clients: runtime.monitoring ? runtime.latestClientRows.filter((row) => !row.offline).length : 0 });
 };
 }

@@ -1,3 +1,4 @@
+import { modemAttachments, modemTrafficStatus } from '../frontend/src/features/network/modem-status.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createInterfaceRequests } from '../frontend/src/features/interfaces/requests.js';
@@ -31,6 +32,41 @@ const nat = '/ip/firewall/nat';
 const key = 'A'.repeat(43) + '=';
 const otherKey = 'B'.repeat(43) + '=';
 const managedComment = 'ExitFlow peer ef12345678 SNAT 203.0.113.8';
+
+test('modem Status follows the current sample and distinguishes an unsampled port', () => {
+  assert.equal(modemTrafficStatus({ rxSpeed: 10, txSpeed: 2 }, false), 'online');
+  assert.equal(modemTrafficStatus({ rxSpeed: 5, txSpeed: 0 }, false), 'online');
+  assert.equal(modemTrafficStatus({ rxSpeed: 0, txSpeed: 2 }, false), 'upload-only');
+  assert.equal(modemTrafficStatus({ rxSpeed: 0, txSpeed: 0 }, false), 'unreachable');
+  assert.equal(modemTrafficStatus({ rxSpeed: 5, txSpeed: 0 }, true), 'unreachable');
+  assert.equal(modemTrafficStatus(undefined, false), 'sampling');
+});
+
+test('modem cards group online clients by their routed egress and list the attached interfaces', () => {
+  const first = { gateway: '192.168.1.1', iface: 'ether1' };
+  const second = { gateway: '192.168.2.1', iface: 'ether2' };
+  const modemKey = modem => modem.gateway + '%' + modem.iface;
+  const rows = [
+    { ip: '10.0.0.2', name: 'Direct', route: '' },
+    { ip: '10.0.0.3', name: 'VPN', route: 'mv-wg-relay' },
+    { ip: '10.0.0.4', name: 'Manual', route: 'modem:' + modemKey(second) },
+    { ip: '10.0.0.5', name: 'Inactive', route: '', offline: true },
+    { ip: '10.0.0.6', name: 'SSTP', route: 'sstp-id' },
+  ];
+  const runtime = {
+    modemKey, interfaceRows: [{ name: 'exit' }, { name: 'mv-wg-relay' }, { name: 'disabled', disabled: true }],
+    relayServices: { state: { policy: { byIface: new Map() } } }, mullvadUpstream: 'exit',
+    resolvedIfaceModem: name => ({ modem: name === 'exit' ? second : null }),
+    sstpService: { state: { sstpInterfaces: new Map([['sstp-id', { row: { name: 'sstp-exit' }, modem: modemKey(first) }]]) } },
+    latestClientRows: rows, clientRouteKey: row => row.route, clientDisplayName: row => row.name,
+    clientModemKey: route => route.startsWith('modem:') ? route.slice(6) : '', modemForClient: () => null,
+  };
+  const groups = modemAttachments(runtime, [first, second], first, null, null);
+  assert.deepEqual(groups.get(modemKey(first)).clients.map(row => row.name), ['Direct', 'SSTP']);
+  assert.deepEqual(groups.get(modemKey(first)).interfaces, ['sstp-exit']);
+  assert.deepEqual(groups.get(modemKey(second)).clients.map(row => row.name), ['VPN', 'Manual']);
+  assert.deepEqual(groups.get(modemKey(second)).interfaces, ['exit', 'mv-wg-relay']);
+});
 
 test('node and peer metadata distinguishes server interfaces from real CHR peers', () => {
   const node = { comment: 'Exitflow WireGuard interface ' + JSON.stringify({ serverExit: { id: 'ef-node' } }) };

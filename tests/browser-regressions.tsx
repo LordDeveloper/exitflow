@@ -1,3 +1,5 @@
+import { ModemsPanel } from '../frontend/src/features/network/NetworkPanels';
+import type { NetworkSnapshot } from '../frontend/src/features/network/types';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -20,6 +22,37 @@ function check(value: unknown, message: string): asserts value {
 }
 const input = (name: string) => document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
 const results: string[] = [];
+
+async function modemCards() {
+  const previous = window.exitflowNetwork;
+  const snapshot: NetworkSnapshot = {
+    session: 1, connected: true, busy: false, status: '', modemStatus: '', addStatus: '', empty: '',
+    lan: { iface: 'ether3', address: '10.0.0.1/24', count: 10, egress: '', dns: [], exists: true },
+    modems: (['online', 'upload-only', 'unreachable'] as const).map((trafficStatus, index) => ({
+      key: String(index), name: 'Modem ' + index, gateway: '192.168.1.1', address: '192.168.1.2',
+      port: 'ether' + index, subnet: '192.168.1.0/24', down: false, selected: index === 0, dhcpEgress: false,
+      seen: true, download: '0 B/s', upload: '0 B/s', rateNote: '', trafficStatus,
+      clients: index === 0 ? [{ ip: '10.0.0.2', name: 'Desktop client' }] : [],
+      interfaces: index === 0 ? ['exit-peer'] : [],
+    })),
+  };
+  window.exitflowNetwork = { ...previous, getSnapshot: () => snapshot };
+  try {
+    await act(async () => root.render(<ModemsPanel />));
+    const cards = [...container.querySelectorAll('.client-card')];
+    check(cards.length === 3 && cards[0]?.querySelector('[data-traffic-status="online"]')?.textContent?.includes('آنلاین'),
+      'Online modem has a traffic status badge');
+    check(cards[1]?.querySelector('[data-traffic-status="upload-only"]')?.textContent === 'اتمام ترافیک'
+      && cards[2]?.querySelector('[data-traffic-status="unreachable"]')?.textContent === 'عدم دسترسی',
+      'Upload-only and idle modem states have distinct labels');
+    check(cards[0]?.querySelector('.modem-attachments')?.textContent?.includes('Desktop client')
+      && cards[0]?.querySelector('.modem-attachments')?.textContent?.includes('exit-peer'), 'Modem cards list connected names');
+    results.push('Modem cards show traffic status and client/interface names');
+  } finally {
+    await act(async () => root.render(null));
+    window.exitflowNetwork = previous;
+  }
+}
 
 async function interfaces() {
   const cards = [
@@ -486,6 +519,7 @@ async function serverCards() {
 
 try {
   await interfaces();
+  await modemCards();
   await sstp();
   await desktopUpdate();
   await tunnelCreation();

@@ -62,6 +62,13 @@ export function ChrDhcpPanel() {
   </section>;
 }
 
+const modemStatusLabels = {
+  online: 'در دسترس و آنلاین',
+  'upload-only': 'اتمام ترافیک',
+  unreachable: 'عدم دسترسی',
+  sampling: 'در انتظار نمونه',
+};
+
 export function ModemsPanel() {
   const snapshot = useNetwork();
   const [open, setOpen] = useState(false);
@@ -104,6 +111,17 @@ export function ModemsPanel() {
       }}>{modem.name}</button></div><span className="badge">{modem.selected ? 'مودم پیش‌فرض' : modem.down ? 'قطع' : modem.seen ? 'آماده' : 'بدون همسایه'}</span></header>
       <div className="relay-meta">{modem.seen ? 'همسایه دیده شد' : 'همسایه دیده نشد'} · {modem.subnet}</div><div className="relay-metrics">{[[modem.port, 'پورت مودم'], [modem.gateway, 'گیت‌وی'], [modem.address, 'آدرس CHR'], [modem.dhcpEgress ? 'فعال' : '—', 'خروجی DHCP']].map(([value, label]) => <div key={label}><strong dir="ltr">{value}</strong><span>{label}</span></div>)}</div>
       <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دانلود</span><strong>{modem.download}</strong></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> آپلود</span><strong>{modem.upload}</strong></div><small className="modem-rate-note" hidden={!modem.rateNote}>{modem.rateNote}</small></div>
+      <div className="modem-status-row"><span>وضعیت</span><span className="badge" data-traffic-status={modem.trafficStatus}
+        title={modem.trafficStatus === 'upload-only' ? 'در نمونهٔ فعلی فقط آپلود ثبت شده است.' : undefined}>
+        {modemStatusLabels[modem.trafficStatus]}</span></div>
+      <div className="relay-metrics modem-attachments">
+        <div><strong>{modem.clients.length}</strong><span>کلاینت‌های متصل</span>
+          {modem.clients.length > 0 && <ul aria-label="نام کلاینت‌ها">{modem.clients.map(client =>
+            <li key={client.ip}><bdi title={client.ip}>{client.name}</bdi></li>)}</ul>}</div>
+        <div><strong>{modem.interfaces.length}</strong><span>اینترفیس‌های متصل</span>
+          {modem.interfaces.length > 0 && <ul aria-label="نام اینترفیس‌ها">{modem.interfaces.map(name =>
+            <li key={name}><bdi>{name}</bdi></li>)}</ul>}</div>
+      </div>
       <footer className="relay-actions">{([
         ['ping', 'پینگ اینترنت این مودم (8.8.8.8)'],
         ['route', 'خروجی اینترنت از این مودم'],

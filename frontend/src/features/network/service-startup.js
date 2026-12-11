@@ -1,3 +1,4 @@
+import { modemAttachments } from './modem-status.js';
 import { isTrue, isIpv4, isPrivateLan, ipOnly, normPrefix, assertId, asList, asId } from '../../shared/router/utilities.js';
 import { parseRosDuration } from '../../shared/router/formatting.js';
 import { createNetworkService } from './service.js';
@@ -57,6 +58,7 @@ runtime.networkService = createNetworkService({
           confirmPanel: (...args) => runtime.confirmPanel(...args),
           parseRosDuration: (...args) => parseRosDuration(...args),
           makeLeaseStatic: (...args) => runtime.makeLeaseStatic(...args),
+          modemAttachments: (...args) => modemAttachments(runtime, ...args),
           formatSpeed: (...args) => formatSpeed(...args),
           loadInterfacePanel: (...args) => runtime.loadInterfacePanel(...args),
           publishInterfaces: (...args) => runtime.publishInterfaces(...args),

@@ -14,7 +14,7 @@ export function createDiscovery(ctx) {
           apiList('/ip/dhcp-server/lease?.proplist=.id,address,active-address,mac-address,active-mac-address,server,active-server,dynamic,status,host-name'),
           apiList('/ip/arp?.proplist=address,interface'),
           apiList('/ip/dhcp-server/network?.proplist=.id,address,gateway,dns-server,comment'),
-          apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment'),
+          apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance'),
           apiList('/ip/firewall/nat?.proplist=.id,chain,action,disabled,out-interface,src-address,dst-address,to-addresses,comment'),
           apiList('/routing/rule?.proplist=.id,src-address,action,table,comment,disabled')
       ]);

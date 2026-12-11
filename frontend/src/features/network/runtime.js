@@ -1,3 +1,4 @@
+import { modemTrafficStatus } from './modem-status.js';
 import { CHR_DNS_PRESETS, MODEM_GATEWAY_TAG } from './constants.js';
 
 export function createRuntime(ctx) {
@@ -127,7 +128,6 @@ export function createRuntime(ctx) {
       }
       store.modemConnectionSample = { at: now, available, counters, sources };
       store.modemConnectionRates = rates;
-      paintModemSpeeds();
   }
 
   function paintModemSpeeds() {
@@ -165,6 +165,13 @@ export function createRuntime(ctx) {
       const dns = String(network?.['dns-server'] || '').split(',').map(item => item.trim()).filter(isIpv4)
           .map(ip => ip.split('.').map(Number).join('.'));
       const egress = cidr ? egressModemFor(state, modems, cidr.subnet) : null;
+      const preferred = ctx.live.ifaceModemPolicy.fallback;
+      const mainRoutes = state?.routes.filter(route => ctx.isMainDefault(route) && isTrue(route.active)) || [];
+      const gateways = mainRoutes.sort((a, b) => Number(a.distance || 1) - Number(b.distance || 1))
+          .map(ctx.parseRouteGateway).filter(Boolean);
+      const defaultModem = modemByKey(modems, preferred) || gateways.map(gateway =>
+          modems.find(modem => modem.gateway === gateway.gateway && (!gateway.iface || modem.iface === gateway.iface))).find(Boolean);
+      const attachments = modems.length ? ctx.modemAttachments(modems, defaultModem, egress, cidr) : new Map();
       const lan = {
           iface: visibleClientPort(state, modems),
           address: lanAddressRow(state)?.address || '10.48.0.1/16',
@@ -190,10 +197,13 @@ export function createRuntime(ctx) {
               ));
               const portRate = !shared ? store.modemPortRates.get(port) : null;
               const rates = portRate || store.modemConnectionRates.get(modem.chrAddress);
+              const down = state.running.get(modem.port || modem.iface) === false;
               return {
+                  ...attachments.get(modemKey(modem)),
+                  trafficStatus: modemTrafficStatus(rates, down),
                   key: modemKey(modem), name: modemDisplayName(modem), port: port || modem.iface,
                   gateway: modem.gateway, address: modem.chrAddress, subnet: modem.subnet,
-                  seen: Boolean(modem.seen), down: state.running.get(modem.port || modem.iface) === false,
+                  seen: Boolean(modem.seen), down,
                   selected: ctx.live.ifaceModemPolicy.fallback === modemKey(modem),
                   dhcpEgress: Boolean(egress && modemKey(egress) === modemKey(modem)),
                   download: Number.isFinite(rates?.rxSpeed) ? formatSpeed(rates.rxSpeed) : '—',

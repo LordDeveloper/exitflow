@@ -12,6 +12,7 @@ import { register as dnsProvisioning } from '../frontend/src/features/interfaces
 import { register as dnsCleanup } from '../frontend/src/features/interfaces/dns-cleanup.js';
 import { register as dnsGame } from '../frontend/src/features/interfaces/dns-game-routing.js';
 import { register as catalog } from '../frontend/src/features/interfaces/catalog-runtime.js';
+import { register as publicIp } from '../frontend/src/features/interfaces/public-ip.js';
 import { register as upstream } from '../frontend/src/features/interfaces/upstream.js';
 import { register as removal } from '../frontend/src/features/interfaces/removal.js';
 import { register as upstreamModel } from '../frontend/src/features/interfaces/upstream-model.js';
@@ -328,6 +329,34 @@ test('upstream rollback restores existing default routes without deleting them',
   assert.deepEqual(f.tables.get(nat), []);
 });
 
+test('a CHR HTTPS reset retries the public IP probe through the same Peer with certificate checks', async () => {
+  const name = 'efc2eac76e';
+  const f = fixture({ '/ip/address': [{ address: '10.245.0.2/32', interface: name }] });
+  const targets = [];
+  const original = f.runtime.apiFetch;
+  Object.assign(f.runtime, {
+    getAuthHeaders: () => ({}), uplinkIpTests: new Set(), interfacePublicIps: new Map(),
+    placeFirstRouterRule: async () => {}, showRelayToast() {}, saveInterfacePublicIps() {}, updateInterfaceCardStats() {},
+    apiFetch: async (path, method, body, timeout) => {
+      if (path !== '/tool/fetch') return original(path, method, body, timeout);
+      const target = new URL(body.url).hostname;
+      targets.push(target);
+      assert.equal(body['src-address'], '10.245.0.2');
+      assert.equal(body['check-certificate'], 'yes-without-crl');
+      assert.deepEqual(f.tables.get('/ip/route').map(row => [row.gateway, row['dst-address']]), [[name, target + '/32']]);
+      if (targets.length === 1) throw new Error('HTTP 500: failure: SSL: internal error: Connection reset by peer (6)');
+      return [{ data: 'ip=203.0.113.8\n' }];
+    },
+  });
+  publicIp(f.runtime);
+  assert.equal(await f.runtime.testUplinkPublicIp(name), true);
+  assert.deepEqual(targets, ['1.1.1.1', '1.0.0.1']);
+  assert.equal(f.runtime.interfacePublicIps.get(name), '203.0.113.8');
+  for (const resource of ['/routing/table', '/ip/route', '/routing/rule', '/ip/firewall/mangle']) {
+    assert.deepEqual(f.tables.get(resource), []);
+  }
+});
+
 test('generic masquerade repair never moves ahead of managed source NAT', async () => {
   const f = fixture({ [wg + '/peers']: [peer], [nat]: [{ '.id': '*D', chain: 'srcnat', action: 'src-nat', 'out-interface': iface.name }] });
   const attemptedMoves = [];
@@ -538,6 +567,67 @@ test('server-side node interfaces are rejected by CHR provisioning while attache
   await assert.rejects(connection.connectProvisionedTunnel({ protocol: 'wireguard', session: 1 }, { config: '{}' }), /روی CHR قابل provision نیست/);
   await assert.rejects(connection.connectProvisionedTunnel({ protocol: 'sstp', serverNode: true, session: 1 }, { config: '{}' }), /روی CHR قابل provision نیست/);
   assert.deepEqual(routerReads, [], 'A server-only node never triggers CHR reads or writes');
+});
+
+test('bulk peer provisioning uses every unique free IPv4 and safely retries only failed peers', async () => {
+  const parent = { id: 'ef00000001', label: 'Server node', agentParent: true, serverId: '1', bulkPeers: true };
+  const server = { id: '1' };
+  const live = { monitoring: true, tunnelInventoryRequest: 0, agentServers: [server] };
+  const previousWindow = globalThis.window;
+  const requests = [];
+  const exports = [];
+  const attached = [];
+  const states = [];
+  let reads = 0;
+  let refreshes = 0;
+  const slots = ['203.0.113.8', '203.0.113.9', '203.0.113.8', '203.0.113.10'].map(address => ({
+    parent_id: parent.id, address, uplinks: ['eth0'], available: address !== '203.0.113.10'
+  }));
+  const provisioning = createTunnelProvisioning({
+    live, sstpSession: () => 1, sstpSessionCurrent: () => true, validateInterfaceName: name => name,
+    sstpPublicIp: () => true, publicServers: () => [server],
+    readAgentServers: async () => { reads++; }, loadInterfacePanel: async () => { refreshes++; },
+    agentCall: async (request, connection) => {
+      assert.equal(connection, server);
+      if (request.action === 'list') return { create_options: ['request_id'], server_interfaces: [parent], peer_slots: slots };
+      if (request.action === 'export') {
+        exports.push(request.id);
+        return { config: request.id };
+      }
+      requests.push(request);
+      return { id: request.address.endsWith('.8') ? 'ef00000008' : 'ef00000009' };
+    },
+    connectProvisionedTunnel: async (_draft, result) => {
+      attached.push(result.config);
+      if (result.config === 'ef00000008' && attached.length === 1) throw new Error('Temporary CHR error');
+    },
+  });
+  const window = new EventTarget();
+  globalThis.window = window;
+  try {
+    let controller;
+    window.addEventListener('exitflow:tunnel-open', event => { controller = event.detail; });
+    await provisioning.openTunnelCreate('wireguard', parent);
+    assert.equal(controller.bulk, true);
+    const first = await controller.createAll(rows => states.push(rows));
+    assert.deepEqual(first.map(row => row.state), ['failed', 'done']);
+    assert.ok(states.some(rows => rows.some(row => row.state === 'running')));
+    assert.deepEqual(requests.map(request => request.address), ['203.0.113.8', '203.0.113.9']);
+    assert.ok(requests.every(request => request.parent_id === parent.id && /^[a-f0-9]{32}$/.test(request.request_id)));
+    assert.equal(new Set(requests.map(request => request.request_id)).size, requests.length);
+    assert.equal(refreshes, 1);
+    const second = await controller.createAll(() => {});
+    assert.deepEqual(second.map(row => row.state), ['done', 'done']);
+    assert.deepEqual(exports, ['ef00000008', 'ef00000009', 'ef00000008']);
+    assert.equal(requests.length, 2, 'The Agent does not recreate a Peer whose CHR provisioning failed');
+    assert.equal(reads, 3);
+    assert.equal(refreshes, 2);
+    controller.close();
+    assert.equal(live.tunnelDraft, null);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
 });
 
 test('creating a server node needs no outbound address, RouterOS queries or export', async () => {

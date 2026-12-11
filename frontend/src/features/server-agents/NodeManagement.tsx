@@ -26,6 +26,15 @@ function peerCard(cards: InterfaceCard[], node: NodeRecord, peer: AgentPeer) {
   }, node.server, node.id, peer.id));
 }
 
+function pingTargets(node: NodeRecord, cards: InterfaceCard[]) {
+  return node.peers.flatMap(peer => {
+    const card = peerCard(cards, node, peer);
+    if (!card || card.disabled || !peer.enabled || peer.activation_pending
+      || (peer.allowed_mode === 'node' && !node.local)) return [];
+    return [{ name: card.name, target: peer.allowed_mode === 'node' ? node.local : undefined }];
+  });
+}
+
 async function confirmRemoval(message: string) {
   return await window.exitflowFeedback?.confirm(message, {
     title: 'تأیید حذف', acceptLabel: 'حذف', destructive: true,
@@ -187,6 +196,8 @@ export function NodeManagement() {
           await bridge.request(node.server.id, { action: 'remove', id: peer.id });
           applyRemoval(node, peer.id);
         }
+      } else if (action === 'ping' && peer.allowed_mode === 'node' && card && node.local && snapshot.connected) {
+        await window.exitflowInterfaces.pingNodePeers(snapshot.session, [{ name: card.name, target: node.local }], () => {});
       } else if (card && snapshot.connected) {
         const completed = await window.exitflowInterfaces.action(action, snapshot.session, card.name, value);
         if (action === 'remove' && completed === true) applyRemoval(node, peer.id);
@@ -195,12 +206,27 @@ export function NodeManagement() {
     finally { setBusy(false); }
   }
 
-  async function addPeer(node: NodeRecord) {
+  async function pingAllPeers(node: NodeRecord) {
+    if (busy || node.unavailable || !snapshot.connected) return;
+    const peers = pingTargets(node, snapshot.cards);
+    if (!peers.length) return;
+    setBusy(true);
+    try {
+      await window.exitflowInterfaces.pingNodePeers(snapshot.session, peers, (done, total) =>
+        setStatus(done === total ? `پینگ همگانی پایان یافت · ${done} Peer بررسی شد.`
+          : `پینگ همگانی · ${done + 1} از ${total}`));
+    } catch (error) {
+      setStatus('');
+      reportError('پینگ همگانی انجام نشد', error);
+    } finally { setBusy(false); }
+  }
+
+  async function addPeer(node: NodeRecord, bulkPeers = false) {
     if (node.unavailable || node.activation_pending) return;
     setStatus('');
     try {
       await window.exitflowInterfaces.openTunnelCreate(snapshot.session, node.protocol, {
-        ...node, agentParent: true, serverId: node.server.id
+        ...node, agentParent: true, serverId: node.server.id, bulkPeers
       });
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
   }
@@ -253,7 +279,7 @@ export function NodeManagement() {
     </article>)}{!nodes.length && !busy && !inventoryError && <p className="empty">نود WireGuard وجود ندارد.</p>}</div>
     {editing && <NameEditDialog node={editing} serverId={editing.server.id} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} routerRead={routerRead} busy={busy || Boolean(managing.unavailable) || routerRead === 'pending'}
-      status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)}
+      status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)} addAllPeers={() => void addPeer(managing, true)} pingAll={() => void pingAllPeers(managing)}
       action={(kind, peer, value) => void peerAction(managing, peer, kind, value)} />}
     {peerEditing && <NameEditDialog node={peerEditing.peer} serverId={peerEditing.node.server.id}
       close={() => setPeerEditing(null)} saved={() => { setPeerEditing(null); void refresh(); }} />}
@@ -269,8 +295,8 @@ const routerActions = [
 type PeerAction = (typeof routerActions)[number][0] | 'install' | 'modem' | 'edit' | 'power' | 'restart' | 'remove';
 
 
-function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, addPeer, action }: {
-  node: NodeRecord; snapshot: InterfacesSnapshot; routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; status: string; close(): void; addPeer(): void;
+function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, addPeer, addAllPeers, pingAll, action }: {
+  node: NodeRecord; snapshot: InterfacesSnapshot; routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; status: string; close(): void; addPeer(): void; addAllPeers(): void; pingAll(): void;
   action(action: PeerAction, peer: AgentPeer, value?: string): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -279,12 +305,17 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
     element.showModal();
     return () => element.close();
   }, []);
+  const canAdd = !busy && snapshot.connected && !node.activation_pending && node.capacity > node.peers.length;
   const linkMessage = routerRead === 'pending' ? 'در حال بررسی اتصال روی CHR…'
     : routerRead === 'ready' ? 'به این روتر متصل نشده است.'
       : snapshot.connected ? 'وضعیت اتصال Peer از CHR دریافت نشد.' : 'ابتدا به CHR متصل شوید.';
   return <dialog ref={dialog} className="interface-tool-dialog node-peer-dialog" aria-labelledby="nodePeersTitle"
     onCancel={event => { event.preventDefault(); close(); }}>
-    <header><h2 id="nodePeersTitle">Peerهای {label(node)}</h2></header>
+    <header className="peer-manager-header">
+      <h2 id="nodePeersTitle">Peerهای {label(node)}</h2>
+      <button type="button" className="compact" disabled={busy || snapshot.busy || !snapshot.connected
+        || !pingTargets(node, snapshot.cards).length} onClick={pingAll}>پینگ همگانی</button>
+    </header>
     <div className="interface-edit-body"><div className="client-cards">
       {node.peers.map(peer => {
         const card = peerCard(snapshot.cards, node, peer);
@@ -296,7 +327,7 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
         ];
         if (!card) actions.unshift(['install', 'اتصال به روتر', routerRead !== 'ready' || !peer.active]);
         if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
-          [kind, title, !snapshot.connected || card.disabled || (peer.allowed_mode === 'node' && kind !== 'ping')]));
+          [kind, title, !snapshot.connected || card.disabled || (peer.allowed_mode === 'node' && (kind !== 'ping' || !node.local))]));
         return <article className={`client-card${card?.offline ? ' is-offline' : ''}`} key={peer.id}>
           <header className="client-card-header"><div><strong>{label(peer)}</strong><small className="muted" dir="ltr">{peer.address} · {card?.name || peer.interface}</small></div><span className="badge">{peer.activation_pending ? 'در انتظار تکمیل' : card?.state || (peer.active ? 'فعال' : 'متوقف')}</span></header>
           <div className="relay-metrics"><div><strong title={card?.pingTitle}>{card?.ping || '—'}</strong><span>آخرین پینگ</span></div><div><strong dir="ltr">{card?.publicIp || '—'}</strong><span>IP خروجی</span></div><div className="relay-metric-wide"><strong>{card?.handshake || '—'}</strong><span>آخرین هندشیک</span></div></div>
@@ -314,7 +345,7 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
       })}
       {!node.peers.length && <p className="empty">هنوز Peerای برای این نود ساخته نشده است.</p>}
     </div></div>
-    <footer className="interface-edit-footer"><p role="status">{status}</p><div className="interface-edit-actions"><button type="button" className="success" disabled={busy || !snapshot.connected || node.activation_pending || node.capacity <= node.peers.length} onClick={addPeer}>افزودن Peer و خروجی</button><button type="button" onClick={close}>بستن</button></div></footer>
+    <footer className="interface-edit-footer"><p role="status">{status}</p><div className="interface-edit-actions"><button type="button" className="success" disabled={!canAdd} onClick={addPeer}>افزودن Peer و خروجی</button><button type="button" disabled={!canAdd} onClick={addAllPeers}>افزودن تمام ظرفیت</button><button type="button" onClick={close}>بستن</button></div></footer>
   </dialog>;
 }
 

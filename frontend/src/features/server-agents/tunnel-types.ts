@@ -1,7 +1,17 @@
 import type { AgentServer } from './types';
 import type { PathChoice } from '../sstp/types';
 
+export interface BulkPeerProgress {
+  address: string;
+  interface: string;
+  state: 'pending' | 'running' | 'done' | 'failed';
+  message: string;
+}
+
 export interface TunnelController {
+  bulk?: boolean;
+  bulkStatus?: () => BulkPeerProgress[];
+  createAll?: (progress: (items: BulkPeerProgress[]) => void) => Promise<BulkPeerProgress[]>;
   protocol: 'wireguard' | 'sstp';
   serverNode?: boolean;
   targetName: string;

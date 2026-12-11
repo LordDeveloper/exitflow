@@ -1,3 +1,4 @@
+import { BulkPeerDialog } from './BulkPeerDialog';
 import { Icon } from '../../shared/Icon';
 import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
@@ -14,6 +15,8 @@ export function TunnelCreateDialog() {
     window.addEventListener('exitflow:tunnel-open', show);
     return () => window.removeEventListener('exitflow:tunnel-open', show);
   }, []);
+  if (controller?.bulk) return open && <BulkPeerDialog key={controller.targetId} controller={controller}
+    close={() => { setOpen(false); setController(null); }} />;
   // Keep a pending request mounted so reopening preserves its retry fields.
   return controller && <TunnelForm key={controller.protocol + ':' + Boolean(controller.serverNode) + ':' + (controller.targetId || controller.targetName)} controller={controller} open={open} close={(discard) => { setOpen(false); if (discard) setController(null); }} />;
 }

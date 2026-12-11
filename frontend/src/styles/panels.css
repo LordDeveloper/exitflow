@@ -562,6 +562,17 @@
         .node-peer-dialog .interface-edit-body { overflow: auto; min-height: 0; }
         .node-peer-dialog .client-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
         .node-peer-dialog .client-card-header { padding: 0; background: transparent; border: 0; }
+        .bulk-peer-dialog[open] { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); margin: auto; }
+        .bulk-peer-progress { display: grid; gap: 8px; }
+        .bulk-peer-progress p { margin: 0; color: var(--muted); }
+        .bulk-peer-progress progress { display: block; width: 100%; accent-color: var(--accent); }
+        .bulk-peer-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
+        .bulk-peer-list li { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev); overflow-wrap: anywhere; }
+        .bulk-peer-list li[data-state="running"] { border-color: var(--accent); }
+        .bulk-peer-list li[data-state="done"] .badge { color: var(--green); }
+        .bulk-peer-list li[data-state="failed"] .badge { color: var(--red); }
+        .bulk-peer-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+        .bulk-peer-row bdi { direction: ltr; font-variant-numeric: tabular-nums; }
         #wireguardPeerManager { width: min(720px, calc(100% - 24px)); }
         #interfaceEditForm, .interface-tool-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 26px); }
         :is(#interfaceEditor, .interface-tool-dialog) header, .interface-edit-footer { padding: 12px 20px; background: var(--bg-elev); }

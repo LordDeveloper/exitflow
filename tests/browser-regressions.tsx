@@ -249,6 +249,29 @@ async function tunnelCreation() {
   }
 }
 
+async function bulkPeerProgress() {
+  const addresses = ['203.0.113.8', '203.0.113.9'].map(address => ({
+    address, interface: 'eth0', interfaces: ['eth0'], needsEndpoint: false,
+  }));
+  const items = addresses.map(row => ({ ...row, state: 'done' as const, message: '' }));
+  const controller = {
+    bulk: true, targetId: 'ef00000001', targetName: 'Node A', selected: 'server-a',
+    isCurrent: () => true, bulkStatus: () => [], close() {},
+    addresses: async () => ({ addresses }),
+    createAll: async (progress: (rows: typeof items) => void) => { progress(items); return items; },
+  } as TunnelController;
+  try {
+    await act(async () => root.render(<TunnelCreateDialog />));
+    await act(async () => window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', { detail: controller })));
+    const modal = container.querySelector<HTMLDialogElement>('.bulk-peer-dialog')!;
+    check(modal.matches(':modal') && modal.querySelectorAll('li').length === 2, 'Bulk Peer modal previews all free addresses');
+    const start = modal.querySelector<HTMLButtonElement>('.interface-edit-actions .success')!;
+    await act(async () => start.click());
+    check(modal.querySelector('progress')?.value === 2 && modal.querySelectorAll('[data-state="done"]').length === 2, 'Bulk progress reports each configured Peer');
+    results.push('Bulk Peer modal previews free addresses and shows completed Peer progress');
+  } finally { await act(async () => root.render(null)); }
+}
+
 async function agentNodeLifecycle() {
   const originalFeedback = window.exitflowFeedback;
   const originalServers = window.exitflowServers;
@@ -286,6 +309,11 @@ async function agentNodeLifecycle() {
       }] } }));
       return true;
     },
+    pingNodePeers: async (_session, peers, progress) => {
+      request = { action: 'pingAll', peers };
+      progress(0, peers.length);
+      progress(peers.length, peers.length);
+    },
     manageAgentPeer: async (_session, _server, _parent, id, action, name) => {
       request = { id, action };
       peerInterface = name;
@@ -298,8 +326,12 @@ async function agentNodeLifecycle() {
     check(peers.matches(':modal') && peers.textContent?.includes('Peer A'), 'Peers open in the native top layer');
     check(peers.textContent?.includes('10s') && !peers.textContent.includes('به این روتر متصل نشده است.'),
       'Opening peers reads CHR interfaces and recognizes the saved link after an enrollment address change');
+    await act(async () => [...peers.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'پینگ همگانی')!.click());
+    check(request?.action === 'pingAll' && JSON.stringify(request.peers) === '[{"name":"ef87654321"}]',
+      'Ping all targets only the enabled Peer of the open node');
     await act(async () => peers.querySelector<HTMLButtonElement>('[data-icon="restart"]')!.click());
-    check(request?.action === 'restart' && request.id === peer.id && peerInterface === 'ef87654321', 'Peer restart targets the selected server peer and its CHR interface');
+    check(String(request?.action) === 'restart' && request?.id === peer.id && peerInterface === 'ef87654321', 'Peer restart targets the selected server peer and its CHR interface');
     await act(async () => peers.querySelector<HTMLButtonElement>('[data-icon="edit"]')!.click());
     const editor = container.querySelector<HTMLDialogElement>('[aria-labelledby="nodeEditTitle"]')!;
     check(editor.matches(':modal') && editor.querySelector('input')?.value === peer.label, 'Peer name opens in a modal form');
@@ -457,6 +489,7 @@ try {
   await sstp();
   await desktopUpdate();
   await tunnelCreation();
+  await bulkPeerProgress();
   await agentNodeLifecycle();
   await serverCards();
   Object.assign(window, { regressionResult: { passed: results } });

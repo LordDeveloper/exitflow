@@ -74,25 +74,27 @@ export function createTunnelProvisioning(context) {
 
     async function openTunnelCreate(protocol, target = null, serverNode = false) {
         if (!live.monitoring) throw new Error('ابتدا به روتر متصل شوید.');
-        if ((live.tunnelDraft?.node || live.tunnelDraft?.createRequest) && live.tunnelDraft.protocol !== protocol) {
-            throw new Error('اتصال قبلی روی سرور ساخته شده است؛ ابتدا اتصال همان پروتکل را تکمیل کنید.');
-        }
-        if (live.tunnelDraft?.node || live.tunnelDraft?.createRequest) {
-            if ((live.tunnelDraft.target?.['.id'] || live.tunnelDraft.target?.id)
-                !== (target?.['.id'] || target?.id) || Boolean(live.tunnelDraft.serverNode) !== serverNode) {
-                throw new Error('ابتدا افزودن peer قبلی را تکمیل کنید یا از اتصال آن صرف‌نظر کنید.');
+        const pending = live.tunnelDraft;
+        const bulk = protocol === 'wireguard' && Boolean(target?.agentParent && target.bulkPeers);
+        if (live.tunnelCreating) throw new Error('عملیات ساخت Peer در حال اجراست.');
+        if (pending?.node || pending?.createRequest || pending?.bulkItems?.some(item => item.state !== 'done')) {
+            if (pending.protocol !== protocol || Boolean(pending.bulk) !== bulk
+                || pending.targetId !== (target?.['.id'] || target?.id || '')
+                || String(pending.target?.serverId || '') !== String(target?.serverId || '')
+                || Boolean(pending.serverNode) !== serverNode) {
+                throw new Error('ابتدا افزودن Peerهای قبلی را تکمیل کنید یا از ادامهٔ آن صرف‌نظر کنید.');
             }
-            window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', { detail: live.tunnelDraft.controller }));
+            window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', { detail: pending.controller }));
             return;
         }
         const session = sstpSession();
         await readAgentServers();
         if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است.');
-        const draft = live.tunnelDraft = { protocol, session, target, serverNode,
+        const draft = live.tunnelDraft = { protocol, session, target, serverNode, bulk,
             targetId: target?.['.id'] || target?.id || '',
             targetKind: target?.agentParent ? 'agent-interface' : target?.kind || (target ? 'interface' : undefined) };
         draft.controller = {
-             protocol, serverNode, targetName: target?.label || target?.name || '', targetId: target?.['.id'] || target?.id || '',
+             protocol, serverNode, bulk, targetName: target?.label || target?.name || '', targetId: target?.['.id'] || target?.id || '',
              targetKind: target?.agentParent ? 'agent-interface' : target?.kind || (target ? 'interface' : undefined),
               servers: context.publicServers ? context.publicServers() : [], selected: String(target?.serverId || live.selectedAgentId || ''),
             isCurrent: () => live.tunnelDraft === draft && sstpSessionCurrent(session),
@@ -111,9 +113,12 @@ export function createTunnelProvisioning(context) {
                 return { uplinks: capabilities.uplinks.map(row => row.name), choices };
             },
             create: (values, progress) => createTunnel(draft, values, progress),
+            bulkStatus: () => bulkStatus(draft),
+            createAll: progress => createAllPeers(draft, progress),
             close() {
                 live.tunnelInventoryRequest++;
-                if (!draft.createRequest && !live.tunnelCreating && live.tunnelDraft === draft) live.tunnelDraft = null;
+                if (!draft.createRequest && !draft.bulkItems?.some(item => item.state !== 'done')
+                    && !live.tunnelCreating && live.tunnelDraft === draft) live.tunnelDraft = null;
             },
             abandon() {
                 if (live.tunnelCreating) return;
@@ -126,9 +131,66 @@ export function createTunnelProvisioning(context) {
         window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', { detail: draft.controller }));
     }
 
-    async function createTunnel(draft, submitted, progress) {
-        if (live.tunnelCreating || live.tunnelDraft !== draft) return false;
+    function bulkStatus(draft) {
+        return (draft.bulkItems || []).map(({ address, interface: uplink, state, message }) =>
+            ({ address, interface: uplink, state, message }));
+    }
+
+    async function createAllPeers(draft, progress) {
+        if (!draft.bulk || live.tunnelCreating || live.tunnelDraft !== draft || !sstpSessionCurrent(draft.session)) {
+            throw new Error('اتصال به روتر تغییر کرده یا عملیات دیگری در حال اجراست.');
+        }
         live.tunnelCreating = true;
+        try {
+            if (!draft.bulkItems) {
+                await loadTunnelAddresses(draft, String(draft.target.serverId));
+                const unique = new Map(draft.addresses.map(address => [address.address, address]));
+                draft.bulkItems = [...unique.values()].map(address => ({
+                    address: address.address, interface: address.interface, state: 'pending', message: '',
+                    draft: { protocol: draft.protocol, session: draft.session, target: draft.target,
+                        targetId: draft.targetId, targetKind: draft.targetKind, connection: draft.connection,
+                        inventory: draft.inventory, parent: draft.parent, addresses: [address] }
+                }));
+            }
+            const publish = () => progress(bulkStatus(draft));
+            publish();
+            for (const item of draft.bulkItems) {
+                if (item.state === 'done') continue;
+                if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرد. ساخت Peerهای باقی‌مانده متوقف شد.');
+                item.state = 'running';
+                item.message = '';
+                publish();
+                try {
+                    const created = await createTunnel(item.draft, { address: '0' }, message => {
+                        item.message = message;
+                        publish();
+                    }, draft);
+                    if (!created) throw new Error('عملیات ساخت Peer کامل نشد.');
+                    item.state = 'done';
+                    item.message = '';
+                } catch (error) {
+                    item.state = 'failed';
+                    item.message = error.message;
+                }
+                publish();
+            }
+            return bulkStatus(draft);
+        } finally {
+            try {
+                if (draft.bulkItems?.length && sstpSessionCurrent(draft.session)) {
+                    await readAgentServers();
+                    if (sstpSessionCurrent(draft.session)) await loadInterfacePanel();
+                }
+            } finally {
+                live.tunnelCreating = false;
+            }
+        }
+    }
+
+    async function createTunnel(draft, submitted, progress, owner = draft) {
+        const single = owner === draft;
+        if ((single && live.tunnelCreating) || live.tunnelDraft !== owner) return false;
+        if (single) live.tunnelCreating = true;
         try {
             if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
             if (!draft.node && !draft.createRequest) {
@@ -222,6 +284,7 @@ export function createTunnelProvisioning(context) {
             if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
             await connectProvisionedTunnel(draft, result);
             if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
+            if (!single) return true;
             live.tunnelDraft = null;
             draft.values = draft.createRequest = null;
             await readAgentServers();
@@ -244,7 +307,7 @@ export function createTunnelProvisioning(context) {
                 ? ' · خروجی سرور حفظ شده است. پس از رفع خطای گزارش‌شده، همین اتصال را دوباره امتحان کنید. شناسه: ' + draft.node.id
                 : draft.createRequest ? ' · تلاش مجدد همان درخواست را بازیابی می‌کند. برای تغییر تنظیمات سرور، از اتصال صرف‌نظر کرده و فرم تازه باز کنید.' : ''));
         } finally {
-            live.tunnelCreating = false;
+            if (single) live.tunnelCreating = false;
         }
     }
 

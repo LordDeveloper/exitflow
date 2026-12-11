@@ -10,6 +10,9 @@ import threading
 import time
 
 
+LOGGER = logging.getLogger("exitflow.execution")
+
+
 class OperationCancelled(Exception):
     pass
 
@@ -89,7 +92,7 @@ def run(args, *, data=None, live=False, env=None, timeout=90):
     )
     try:
         message = f"Running {name} (PID {process.pid}, timeout {timeout}s)"
-        logging.getLogger("exitflow.execution").info(message)
+        LOGGER.debug(message)
         report(message)
         if live:
             print(message, file=sys.stderr, flush=True)
@@ -120,8 +123,12 @@ def run(args, *, data=None, live=False, env=None, timeout=90):
         terminate(process)
         raise
     finally:
-        message = f"Finished {name} (PID {process.pid}, exit {process.returncode}, {time.monotonic() - started:.1f}s)"
-        logging.getLogger("exitflow.execution").info(message)
+        elapsed = time.monotonic() - started
+        message = f"Finished {name} (PID {process.pid}, exit {process.returncode}, {elapsed:.3f}s)"
+        if elapsed >= 1:
+            LOGGER.info(message)
+        else:
+            LOGGER.debug(message)
         if live:
             print(message, file=sys.stderr, flush=True)
         for stream in (process.stdin, process.stdout, process.stderr):

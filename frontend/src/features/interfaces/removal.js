@@ -91,6 +91,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
         await runtime.removeConsoleDns(iface.name, session);
         await deleteById(runtime.wireguardPath, iface['.id']);
         void runtime.refreshAll().catch(error => runtime.setPollStatus(error.message));
+        return true;
     } finally {
         runtime.setBusy(false);
     }

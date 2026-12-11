@@ -152,6 +152,18 @@ export function NodeManagement() {
     return () => { current = false; };
   }, [managingId, routerSession, routerConnected]);
 
+  function applyRemoval(node: NodeRecord, peerId?: string) {
+    const matches = (current: NodeRecord) => current.server.id === node.server.id && current.id === node.id;
+    const update = (current: NodeRecord) => ({ ...current, peers: current.peers.filter(peer => peer.id !== peerId) });
+    const updateOpen = (current: NodeRecord | null) => current && matches(current)
+      ? peerId ? update(current) : null : current;
+    setNodes(current => peerId
+      ? current.map(item => matches(item) ? update(item) : item)
+      : current.filter(item => !matches(item)));
+    setManaging(updateOpen);
+    setEditing(updateOpen);
+  }
+
   async function peerAction(node: NodeRecord, peer: AgentPeer, action: PeerAction, value?: string) {
     if (node.unavailable || busy) return;
     if (action === 'edit') { setPeerEditing({ node, peer }); return; }
@@ -173,11 +185,11 @@ export function NodeManagement() {
         if (!snapshot.connected) throw new Error('ابتدا برای بررسی مسیر خروجی به روتر متصل شوید.');
         if (await confirmRemoval(`Peer «${label(peer)}» از سرور حذف شود؟ اگر به روتر دیگری وصل است، مسیر آن دیگر کار نمی‌کند.`)) {
           await bridge.request(node.server.id, { action: 'remove', id: peer.id });
-          await refresh();
+          applyRemoval(node, peer.id);
         }
       } else if (card && snapshot.connected) {
-        await window.exitflowInterfaces.action(action, snapshot.session, card.name, value);
-        if (action === 'remove') await refresh();
+        const completed = await window.exitflowInterfaces.action(action, snapshot.session, card.name, value);
+        if (action === 'remove' && completed === true) applyRemoval(node, peer.id);
       }
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { setBusy(false); }
@@ -202,14 +214,19 @@ export function NodeManagement() {
         if (!snapshot.connected) throw new Error('برای پاک‌سازی خروجی‌های peer، ابتدا به RouterOS وصل شوید.');
         const egresses = node.peers.map(peer => peerCard(snapshot.cards, node, peer));
         if (egresses.some(card => !card)) throw new Error('یک خروجی peer روی RouterOS پیدا نشد؛ برای جلوگیری از منابع یتیم، node حفظ شد.');
-        for (const card of egresses) await window.exitflowInterfaces.action('remove', snapshot.session, card!.name);
+        for (const [index, card] of egresses.entries()) {
+          const removed = await window.exitflowInterfaces.action('remove', snapshot.session, card!.name);
+          if (removed !== true) { await refresh(); return; }
+          const peer = node.peers[index]!;
+          applyRemoval(node, peer.id);
+        }
         const inventory = await bridge.inventory(node.server.id);
         if (inventory.exits.filter(isPeer).some(peer => peer.parent_id === node.id)) {
           throw new Error('حذف خروجی‌های peer کامل نشد؛ node حفظ شد.');
         }
       }
       await bridge.request(node.server.id, { action: 'remove', id: node.id, confirm_dependents: true });
-      await refresh();
+      applyRemoval(node);
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { setBusy(false); }
   }

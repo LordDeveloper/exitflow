@@ -936,6 +936,19 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((second["pool"], second["table"], second["port"]),
                           (first["pool"], first["table"], first["port"]))
 
+    def test_remove_skips_cleanup_already_completed_by_systemd(self):
+        self.provisioning_host()
+        peer = self.create_peer()
+
+        def stop(node, *args):
+            self.assertEqual(args, ("disable", "--now"))
+            (agent.node_dir(node) / "cleanup-complete").touch()
+
+        with patch.object(agent, "service", side_effect=stop), patch.object(agent, "down") as down:
+            self.assertEqual(agent.operate({"action": "remove", "id": peer["id"]}), {"removed": peer["id"]})
+        down.assert_not_called()
+        self.assertFalse(agent.node_dir(peer).exists())
+
     def test_create_request_id_recovers_a_lost_response_without_reprovisioning(self):
         self.provisioning_host()
         request_id = "1234567890abcdef" * 2
@@ -1066,8 +1079,12 @@ class AgentTests(unittest.TestCase):
         with patch.object(agent, "inventory", return_value=[{"address": peer["address"], "interface": "eth1"}]), \
                 patch.object(agent, "command", return_value=route), patch.object(agent, "policy") as policy, \
                 patch.object(agent, "firewall") as firewall:
+            complete = agent.node_dir(peer) / "cleanup-complete"
+            complete.touch()
             agent.up(peer)
+            self.assertFalse(complete.exists())
             agent.down(peer)
+            self.assertTrue(complete.is_file())
         live = {**peer, "interface": "eth1", "gateway": "203.0.113.254"}
         self.assertEqual([call.args for call in policy.call_args_list], [(live, True), (live, False)])
         self.assertEqual([call.args for call in firewall.call_args_list], [(live, True), (live, False)])

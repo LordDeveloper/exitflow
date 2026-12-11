@@ -195,8 +195,8 @@ class Operations:
                 acquired = True
                 context.check()
                 record.update(state="running", started_at=time.time(), progress="Executing operation")
-                await self._persist(record)
-
+                # Admission is already durable. Recovery marks both queued and
+                # running records interrupted, so only expose this transition in memory.
                 def invoke():
                     token = execution.current.set(context)
                     try:

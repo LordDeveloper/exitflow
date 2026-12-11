@@ -185,7 +185,14 @@ def nodes():
 
 
 def child_nodes(parent_id):
-    return [node for node in nodes() if node.get("parent_id") == parent_id]
+    with peer_database() as db:
+        # Legacy v1 migrations may have left the indexed parent column empty.
+        rows = db.execute_sql(
+            """SELECT config, id FROM peers WHERE parent_id=?
+               UNION ALL SELECT config, id FROM peers WHERE parent_id IS NULL AND kind='legacy'
+               ORDER BY id""", (parent_id,))
+        return [node for raw, _ in rows if (node := json.loads(raw)).get("parent_id") == parent_id]
+
 
 def read_node(node_id):
     if not isinstance(node_id, str) or not state.NODE_ID.fullmatch(node_id):
@@ -464,7 +471,7 @@ def configure_wireguard_parent(node):
 
 
 def sync_wireguard_peer(parent, peer, remove=False):
-    if not public(parent)["active"]:
+    if service(parent, "is-active", check=False).returncode != 0:
         return
     args = ["wg", "set", parent["id"], "peer", peer["client_public_key"]]
     if remove:
@@ -1058,6 +1065,7 @@ def up(node):
     if is_sstp_group(node):
         raise AgentError("An SSTP node has no listener outside its peers.")
     directory = node_dir(node)
+    (directory / "cleanup-complete").unlink(missing_ok=True)
     if node.get("kind") == "interface":
         firewall(node, True)
         command("wg-quick", "up", str(directory / (node["id"] + ".conf")))
@@ -1144,6 +1152,20 @@ def down(node):
             if marker.exists():
                 policy(node, False)
     marker.unlink(missing_ok=True)
+    if directory.is_dir():
+        (directory / "cleanup-complete").touch(mode=0o600)
+
+
+def remove_exit(node):
+    service(node, "disable", "--now")
+    directory = node_dir(node)
+    # The unit's ExecStopPost does the same cleanup. Retry it here for
+    # already-stopped legacy units or when cleanup did not complete.
+    if not (directory / "cleanup-complete").is_file():
+        down(node)
+    if directory.exists():
+        shutil.rmtree(directory)
+    delete_node(node["id"])
 
 
 def public(node, statuses=None):
@@ -1485,21 +1507,11 @@ def operate(payload):
             raise ExitConflict("This server interface has peers. Confirm dependent peer cleanup before removing it.")
         for child in children:
             sync_wireguard_peer(node, child, remove=True)
-            service(child, "disable", "--now")
-            down(child)
-            child_dir = node_dir(child)
-            if child_dir.exists():
-                shutil.rmtree(child_dir)
-            delete_node(child["id"])
+            remove_exit(child)
         parent = parent_for(node) if node.get("kind") == "peer" and node["protocol"] == "wireguard" else None
         if parent:
             sync_wireguard_peer(parent, node, remove=True)
-        service(node, "disable", "--now")
-        down(node)
-        directory = node_dir(node)
-        if directory.exists():
-            shutil.rmtree(directory)
-        delete_node(node["id"])
+        remove_exit(node)
         if parent:
             configure_wireguard_parent(parent)
             save_node(parent)
@@ -1726,8 +1738,13 @@ async def watch_wireguard_addresses():
                 await asyncio.to_thread(reconcile_wireguard_egress, initial)
             previous = baseline
             while await monitor.stdout.readline():
-                # Allow the host network manager to finish changing routes.
-                await asyncio.sleep(1)
+                # Drain a burst while the host network manager settles.
+                try:
+                    async with asyncio.timeout(1):
+                        while await monitor.stdout.readline():
+                            pass
+                except TimeoutError:
+                    pass
                 addresses = await asyncio.to_thread(inventory)
                 current = {(row["interface"], row["address"]) for row in addresses}
                 if current != previous:

@@ -30,7 +30,7 @@ export interface InterfaceSave {
 export interface InterfacesBridge {
   snapshot(): InterfacesSnapshot;
   refresh(session: number): Promise<boolean>;
-  action(action: 'route' | 'power' | 'restart' | 'ping' | 'traffic' | 'publicIp' | 'continuous' | 'mtu' | 'game' | 'remove' | 'dns' | 'modem' | 'pingAll' | 'createTunnel', session: number, name?: string, value?: string): Promise<void>;
+  action(action: 'route' | 'power' | 'restart' | 'ping' | 'traffic' | 'publicIp' | 'continuous' | 'mtu' | 'game' | 'remove' | 'dns' | 'modem' | 'pingAll' | 'createTunnel', session: number, name?: string, value?: string): Promise<boolean | void>;
   manageAgentPeer(session: number, server: AgentServer, parentId: string, peerId: string, action: 'start' | 'stop' | 'restart', name?: string): Promise<void>;
   attachAgentPeer(session: number, serverId: string, parentId: string, peerId: string): Promise<void>;
   openTunnelCreate(session: number, protocol: 'wireguard' | 'sstp', target?: Record<string, unknown>, serverNode?: boolean): Promise<void>;

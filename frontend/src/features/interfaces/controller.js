@@ -133,11 +133,16 @@ export function createInterfaceController(ctx) {
       if (action === 'modem') return hooks.changeInterfaceModem(name, value, session);
       const tests = { ping: hooks.testUplinkInternetPing, traffic: hooks.testPeerTraffic, publicIp: hooks.testUplinkPublicIp };
       if (tests[action]) { await tests[action](name); check(session); return; }
-      await operation(session, async () => {
+      return operation(session, async () => {
         if (action === 'route') await hooks.saveMullvadUpstream(name, session);
         else if (action === 'power') await hooks.setPeerDisabledState(name, !hooks.isTrue(row.disabled), undefined, session);
         else if (action === 'restart') await hooks.bounceWireGuardInterface(name, session);
-        else if (action === 'remove') await hooks.removeUplink(row, session);
+        else if (action === 'remove') {
+          if (!await hooks.removeUplink(row, session)) return false;
+          check(session);
+          await hooks.loadInterfacePanel({}, session);
+          return true;
+        }
         else throw new Error('Unknown interface action.');
         check(session); await hooks.loadInterfacePanel({}, session);
         check(session); void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));

@@ -586,6 +586,22 @@ def wireguard_peer_egress(address, host):
     return {"interface": host["interface"], "gateway": route[0].get("gateway", "")}
 
 
+def wait_for_wireguard_egress(address):
+    # network-online can precede secondary addresses and provider routes.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            host = next((row for row in inventory() if row["address"] == address), None)
+            if host is None:
+                raise AgentError(f"The saved WireGuard peer IPv4 {address} is not assigned to the host.")
+            return wireguard_peer_egress(address, host)
+        except AgentError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(1, remaining))
+
+
 def create_server_peer(data):
     parent = parent_for({"parent_id": data.get("parent_id")})
     label = exit_label(data.get("label"))
@@ -1079,10 +1095,7 @@ def up(node):
         return
     egress = None
     if node.get("kind") == "peer" and node["protocol"] == "wireguard":
-        host = next((row for row in inventory() if row["address"] == node["address"]), None)
-        if host is None:
-            raise AgentError("The WireGuard peer's public IPv4 is no longer assigned to the host.")
-        egress = wireguard_peer_egress(node["address"], host)
+        egress = wait_for_wireguard_egress(node["address"])
         node = {**node, **egress}
     policy(node, True)
     try:
@@ -1176,7 +1189,8 @@ def public(node, statuses=None):
     if is_sstp_group(node):
         out.update(active=bool(accel_binary()), enabled=bool(accel_binary()))
     elif statuses is not None:
-        out.update(statuses.get(node["id"], {"active": False, "enabled": False}))
+        status = statuses.get(node["id"], {})
+        out.update(active=status.get("active", False), enabled=status.get("enabled", False))
     else:
         out.update({"active": service(node, "is-active", check=False).returncode == 0,
                     "enabled": service(node, "is-enabled", check=False).returncode == 0})
@@ -1695,7 +1709,9 @@ def management_firewall(port, add):
         command(*prefix, "-D", "INPUT", *rule)
 
 
-def reconcile_wireguard_egress(addresses):
+def reconcile_wireguard_egress(addresses=None):
+    if addresses is None:
+        addresses = inventory()
     hosts = {row["address"]: row for row in addresses}
     with locked(ROOT / "operation.lock"):
         peers = [node for node in nodes() if node["protocol"] == "wireguard" and node.get("kind") == "peer"
@@ -1704,7 +1720,7 @@ def reconcile_wireguard_egress(addresses):
         statuses = service_manager.exit_statuses(command, [peer["id"] for peer in peers])
         for peer in peers:
             status = statuses.get(peer["id"], {})
-            if not status.get("enabled"):
+            if not status.get("enabled") or status.get("transitioning"):
                 continue
             try:
                 current = wireguard_peer_egress(peer["address"], hosts[peer["address"]])
@@ -1713,45 +1729,43 @@ def reconcile_wireguard_egress(addresses):
                 installed = json.loads(saved) if saved.startswith("{") else {
                     key: peer[key] for key in ("interface", "gateway")
                 }
-                if not status.get("active") or installed != current:
+                if not status.get("active") or not saved or installed != current:
                     # Restart this peer's routing unit without replacing its keys or touching the parent tunnel.
                     service(peer, "restart")
             except (AgentError, OSError, ValueError) as error:
                 print(f"WireGuard egress reconciliation failed for {peer['id']}: {error}", file=sys.stderr, flush=True)
 
 
-async def watch_wireguard_addresses():
+def wireguard_network_event(line):
+    # A peer's own routes must not trigger another recovery pass.
+    return bool(line) and not re.search(rb"\bproto 242\b|\bdev ef[0-9a-f]{8}\b", line)
+
+
+async def watch_wireguard_network():
     env = {**os.environ, "PATH": PATH, "LC_ALL": "C"}
     if getattr(sys, "frozen", False):
         env.pop("LD_LIBRARY_PATH", None)
         if "LD_LIBRARY_PATH_ORIG" in env:
             env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
-    previous = None
     while True:
         monitor = None
         try:
-            monitor = await asyncio.create_subprocess_exec("ip", "-4", "monitor", "address",
+            monitor = await asyncio.create_subprocess_exec("ip", "-4", "monitor", "address", "route",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
-            initial = await asyncio.to_thread(inventory)
-            baseline = {(row["interface"], row["address"]) for row in initial}
-            if previous is not None and baseline != previous:
-                await asyncio.to_thread(reconcile_wireguard_egress, initial)
-            previous = baseline
-            while await monitor.stdout.readline():
-                # Drain a burst while the host network manager settles.
+            await asyncio.to_thread(reconcile_wireguard_egress)
+            while line := await monitor.stdout.readline():
+                if not wireguard_network_event(line):
+                    continue
+                # Coalesce address and route updates from the same network change.
                 try:
                     async with asyncio.timeout(1):
                         while await monitor.stdout.readline():
                             pass
                 except TimeoutError:
                     pass
-                addresses = await asyncio.to_thread(inventory)
-                current = {(row["interface"], row["address"]) for row in addresses}
-                if current != previous:
-                    await asyncio.to_thread(reconcile_wireguard_egress, addresses)
-                    previous = current
+                await asyncio.to_thread(reconcile_wireguard_egress)
         except (AgentError, OSError, ValueError) as error:
-            print(f"WireGuard address monitor: {error}", file=sys.stderr, flush=True)
+            print(f"WireGuard network monitor: {error}", file=sys.stderr, flush=True)
         finally:
             if monitor is not None and monitor.returncode is None:
                 try:
@@ -1782,7 +1796,7 @@ def serve_http():
 
     update = start_agent_update if BINARY.is_file() and Path(sys.executable).resolve() == BINARY else None
     asyncio.run(http_service.run(config, ROOT / "https.pem", ROOT / "https.key", operation, AgentError, ready,
-                                 version=agent_version(), start_update=update, monitor=watch_wireguard_addresses))
+                                 version=agent_version(), start_update=update, monitor=watch_wireguard_network))
 
 
 def stop_http():

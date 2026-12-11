@@ -1062,6 +1062,10 @@ class AgentTests(unittest.TestCase):
                     for row in (changed, unchanged, disabled)}
         addresses = [{"address": row["address"], "interface": "eth0"} for row in (changed, unchanged, disabled)]
         addresses.append({"address": "203.0.113.11", "interface": "eth0"})
+        for row in (changed, unchanged):
+            directory = agent.node_dir(row)
+            directory.mkdir(parents=True)
+            (directory / "policy-owned").write_text(json.dumps({"interface": row["interface"], "gateway": row["gateway"]}))
         with patch.object(agent, "nodes", return_value=[changed, unchanged, disabled]), \
                 patch.object(agent.service_manager, "exit_statuses", return_value=statuses), \
                 patch.object(agent, "wireguard_peer_egress", side_effect=[
@@ -1089,6 +1093,58 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([call.args for call in policy.call_args_list], [(live, True), (live, False)])
         self.assertEqual([call.args for call in firewall.call_args_list], [(live, True), (live, False)])
         self.assertFalse((agent.node_dir(peer) / "policy-owned").exists())
+
+    def test_reboot_reinstalls_peer_rules_using_its_persisted_ipv4(self):
+        peer = {"id": "ef00000034", "kind": "peer", "protocol": "wireguard",
+                "parent_id": "ef00000001", "address": "203.0.113.8", "remote": "10.245.0.2",
+                "table": 11000, "interface": "eth0", "gateway": "203.0.113.1"}
+        agent.save_node(peer)
+        agent.node_dir(peer).mkdir(parents=True)
+        other = {"address": "203.0.113.9", "interface": "eth0"}
+        saved = {"address": peer["address"], "interface": "eth1"}
+
+        def run(*args, **kwargs):
+            if args[:5] == ("ip", "-j", "-4", "route", "get"):
+                return subprocess.CompletedProcess(args, 0, '[{"dev":"eth1","gateway":"203.0.113.254"}]')
+            return subprocess.CompletedProcess(args, 1 if "-C" in args else 0, "")
+
+        # The selected IP is late during startup, while an unrelated IP is present.
+        with patch.object(agent, "inventory", side_effect=[[other], [other, saved]]), \
+                patch.object(agent.time, "sleep"), patch.object(agent, "command", side_effect=run) as command:
+            agent.up(agent.read_node(peer["id"]))
+        calls = [call.args for call in command.call_args_list]
+        self.assertTrue(any("SNAT" in args and "-I" in args and "--to-source" in args
+                            and args[-1] == peer["address"] and "eth1" in args for args in calls))
+        self.assertTrue(any(args[:4] == ("ip", "-4", "rule", "add")
+                            and peer["remote"] + "/32" in args for args in calls))
+        self.assertTrue(any(args[:4] == ("ip", "-4", "route", "add")
+                            and "203.0.113.254" in args for args in calls))
+        self.assertEqual(agent.read_node(peer["id"]), peer)
+
+    def test_missing_saved_ipv4_never_falls_back_to_another_ip(self):
+        with patch.object(agent, "inventory", return_value=[{"address": "203.0.113.9", "interface": "eth0"}]), \
+                patch.object(agent.time, "monotonic", side_effect=[0, 10]), \
+                patch.object(agent, "wireguard_peer_egress") as egress:
+            with self.assertRaisesRegex(agent.AgentError, r"saved WireGuard peer IPv4 203\.0\.113\.8"):
+                agent.wait_for_wireguard_egress("203.0.113.8")
+        egress.assert_not_called()
+
+    def test_route_events_recover_failed_peers_without_reacting_to_managed_routes(self):
+        self.assertTrue(agent.wireguard_network_event(b"default via 203.0.113.1 dev eth0"))
+        self.assertFalse(agent.wireguard_network_event(b"default via 203.0.113.1 dev eth0 table 11000 proto 242"))
+        self.assertFalse(agent.wireguard_network_event(b"10.245.0.0/24 dev ef00000001 proto kernel"))
+        peer = {"id": "ef00000034", "kind": "peer", "protocol": "wireguard",
+                "address": "203.0.113.8", "interface": "eth0", "gateway": "203.0.113.1"}
+        status = {"enabled": True, "active": False, "transitioning": True}
+        with patch.object(agent, "nodes", return_value=[peer]), \
+                patch.object(agent.service_manager, "exit_statuses", return_value={peer["id"]: status}), \
+                patch.object(agent, "wireguard_peer_egress", return_value={"interface": "eth0", "gateway": peer["gateway"]}), \
+                patch.object(agent, "service") as service:
+            agent.reconcile_wireguard_egress([peer])
+            service.assert_not_called()
+            status["transitioning"] = False
+            agent.reconcile_wireguard_egress([peer])
+            service.assert_called_once_with(peer, "restart")
 
     def test_policy_does_not_replace_existing_table(self):
         node = {"table": 11000, "remote": "10.245.0.2", "gateway": "203.0.113.1", "interface": "eth0"}

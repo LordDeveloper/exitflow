@@ -34,6 +34,7 @@ def exit_statuses(command, ids):
         if node_id:
             statuses[node_id] = {
                 "active": fields.get("ActiveState") in {"active", "reloading"},
+                "transitioning": fields.get("ActiveState") in {"activating", "deactivating"},
                 "enabled": fields.get("UnitFileState") in {
                     "enabled", "enabled-runtime", "static", "indirect", "generated", "transient", "alias"
                 },

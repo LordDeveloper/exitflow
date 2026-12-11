@@ -217,7 +217,7 @@ async def run(config, certificate, key, operate, error_type, ready, *, version=N
         logger.info("Listening on %s:%s (HTTPS)", config["BIND"], config["PORT"])
         await asyncio.to_thread(ready)
         if monitor is not None:
-            monitoring = asyncio.create_task(monitor(), name="exitflow-address-monitor")
+            monitoring = asyncio.create_task(monitor(), name="exitflow-network-monitor")
         await asyncio.Event().wait()
     finally:
         if monitoring is not None:

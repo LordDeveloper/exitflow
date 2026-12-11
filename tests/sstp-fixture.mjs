@@ -28,7 +28,7 @@ export function createSstpFixture({ interfaces = [], memberships = [], fail = ()
         }))]],
         ['/ip/address', [{ interface: 'ether1', address: '192.168.1.5/24' }]],
         ['/routing/rule', []], ['/ip/route', []], ['/ip/firewall/nat', []], ['/ipv6/firewall/filter', []],
-        ['/file', []], ['/certificate', []], ['/system/resource', [{ version: '7.25.2' }]],
+        ['/log', []], ['/file', []], ['/certificate', []], ['/system/resource', [{ version: '7.25.2' }]],
     ]);
     const calls = [];
     let count = 0;

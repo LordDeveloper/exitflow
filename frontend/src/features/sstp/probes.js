@@ -51,29 +51,41 @@ export function createSstpProbes(context) {
             + ' · Jitter ' + ms(stats.jitter) + ' · Loss ' + sstpMetric(stats.loss, '%');
     }
 
-    async function sstpProbe(session, config, kind, destination, wg, size) {
+    function recentSstpFailure(logs, iface) {
+        const prefix = iface + ':';
+        for (const row of [...logs].reverse()) {
+            if (!String(row.topics).includes('sstp') || !String(row.message).startsWith(prefix)) continue;
+            const message = row.message.slice(prefix.length).trim();
+            if (/^(initializing|connecting|authenticated|connected)\b/i.test(message)) break;
+            if (/certificat|tls|ssl/i.test(message) && /fail|error|terminat/i.test(message)) return { reason: 'گواهی TLS', row };
+            if (/fail(?:ed|ure)? to authenticate|authentication (?:failed|failure)|invalid password/i.test(message)) {
+                return { reason: 'احراز هویت', row };
+            }
+            if (/timeout|timed out/i.test(message)) return { reason: 'مهلت اتصال', row };
+        }
+        return null;
+    }
+
+    async function requireSstpIpv4(session, config) {
+        if (isTrue(config.row.disabled)) throw new Error('Peer SSTP غیرفعال است.');
+        const addresses = await sstpList(session, '/ip/address?.proplist=address,interface,network,dynamic,disabled,invalid');
+        const ppp = addresses.find(row => row.interface === config.row.name && isTrue(row.dynamic)
+            && !isTrue(row.disabled) && !isTrue(row.invalid) && isIpv4(ipOnly(row.address)));
+        if (ppp) return ppp;
+        const logs = await sstpList(session, '/log?.proplist=topics,message').catch(() => []);
+        const failure = recentSstpFailure(logs, config.row.name);
+        const reason = failure?.reason || 'PPP هنوز برقرار نشده است و CHR آدرس IPv4 نگرفته است';
+        throw new Error(`SSTP · ${reason} · ${config.endpoint}:${config.port}`);
+    }
+
+    async function sstpProbe(session, config, kind, destination, wg, size, ppp) {
         const tables = sstpTables(config.id);
         let table;
         let iface;
         if (kind === 'peer' || kind === 'tunnel') {
             iface = config.row.name;
             table = tables.probe;
-            const addresses = await sstpList(session, '/ip/address?.proplist=address,interface,network,dynamic,disabled,invalid');
-            const ppp = addresses.find(row => row.interface === iface && isTrue(row.dynamic)
-                && !isTrue(row.disabled) && !isTrue(row.invalid) && isIpv4(ipOnly(row.address)));
-            if (isTrue(config.row.disabled)) throw new Error('Peer SSTP غیرفعال است.');
-            if (!isTrue(config.row.running) && !ppp) {
-                const interfaces = await sstpList(session, '/interface?.proplist=name,running,disabled');
-                if (!interfaces.some(row => row.name === iface && isTrue(row.running) && !isTrue(row.disabled))) {
-                    const logs = await sstpList(session, '/log?.proplist=topics,message').catch(() => []);
-                    const latest = [...logs].reverse().find(row => String(row.topics).includes('sstp')
-                        && String(row.message).startsWith(iface + ':') && /fail|error|terminat|timeout/i.test(row.message));
-                    const reason = /certificat|tls/i.test(latest?.message || '') ? 'گواهی TLS'
-                        : /auth|password/i.test(latest?.message || '') ? 'احراز هویت'
-                        : /timeout/i.test(latest?.message || '') ? 'مهلت اتصال' : 'PPP هنوز برقرار نشده است';
-                    throw new Error(`پینگ SSTP انجام نشد · ${reason} · ${config.endpoint}:${config.port}`);
-                }
-            }
+            ppp ??= await requireSstpIpv4(session, config);
             if (kind === 'peer') destination = ppp?.network;
         } else if (kind === 'wireguard') {
             if (!live.wgCatalog.some(row => row.name === wg && !row.disabled)) throw new Error('اینترفیس WireGuard را انتخاب کنید.');
@@ -91,10 +103,13 @@ export function createSstpProbes(context) {
         const route = routes.find(row => row['routing-table'] === table && row['dst-address'] === '0.0.0.0/0'
             && !isTrue(row.disabled) && isTrue(row.active) && (row.gateway === iface || parseRouteGateway(row)?.iface === iface));
         if (!route) throw new Error('مسیر اختصاصی پینگ روی اینترفیس انتخاب شده فعال نیست: ' + iface);
-        const addresses = await sstpList(session, '/ip/address?.proplist=address,interface,disabled');
-        const locals = addresses.filter(row => row.interface === iface && !isTrue(row.disabled) && isIpv4(ipOnly(row.address)));
-        const source = kind === 'direct' || kind === 'endpoint'
-            ? locals.find(row => sstpPrefix(row.address).contains(config.gateway)) : locals[0];
+        let source = ppp;
+        if (!source) {
+            const addresses = await sstpList(session, '/ip/address?.proplist=address,interface,disabled');
+            const locals = addresses.filter(row => row.interface === iface && !isTrue(row.disabled) && isIpv4(ipOnly(row.address)));
+            source = kind === 'direct' || kind === 'endpoint'
+                ? locals.find(row => sstpPrefix(row.address).contains(config.gateway)) : locals[0];
+        }
         if (!source) throw new Error('نشانی مبدأ برای مسیر پینگ در دسترس نیست.');
         const count = '20';
         const raw = await sstpApi(session, '/ping', 'POST', {
@@ -125,11 +140,8 @@ export function createSstpProbes(context) {
         const active = row => row && isTrue(row.active);
         const yes = value => value ? 'OK' : 'بررسی لازم است';
         const monitor = asList(ppp)[0] || {};
-        const log = [...logs].reverse().find(row => String(row.topics).includes('sstp')
-            && String(row.message).startsWith(config.row.name + ':') && /fail|error|terminat|timeout/i.test(row.message));
-        const error = log ? (/certificat|tls/i.test(log.message) ? 'TLS / گواهی'
-            : /auth|password/i.test(log.message) ? 'احراز هویت'
-            : /timeout/i.test(log.message) ? 'مهلت اتصال' : 'قطع یا خطای اتصال') + ' · ' + (log.time || '') : '—';
+        const failure = recentSstpFailure(logs, config.row.name);
+        const error = failure ? failure.reason + ' · ' + (failure.row.time || '') : '—';
         const devices = memberships.filter(row => row.list === id && !isTrue(row.disabled));
         const invalid = devices.filter(row => !sstpMembership(row) || !owned(ipv6, 'ipv6 ' + ipOnly(row.address))
             || memberships.some(other => other !== row && !isTrue(other.disabled) && sameIp(row.address, other.address)
@@ -188,5 +200,5 @@ export function createSstpProbes(context) {
             }
     }
 
-    return { sstpMetric, sstpPingSummary, sstpPingText, sstpProbe, sstpDiagnostics, runSstpTool };
+    return { sstpMetric, sstpPingSummary, sstpPingText, requireSstpIpv4, sstpProbe, sstpDiagnostics, runSstpTool };
 }

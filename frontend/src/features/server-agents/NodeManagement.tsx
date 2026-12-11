@@ -1,7 +1,5 @@
 import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { SstpPanel } from '../sstp/SstpPanel';
-import type { SstpSnapshot, SstpCard } from '../sstp/types';
 import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
 import { InterfaceIcon } from '../interfaces/InterfaceIcon';
@@ -12,10 +10,10 @@ type NodeRecord = AgentParent & { server: AgentServer; peers: AgentPeer[]; capac
 const emptySnapshot: InterfacesSnapshot = { session: 0, connected: false, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
 
 function isParent(value: AgentInventory['exits'][number]): value is AgentParent {
-  return value.kind === 'interface' && (value.protocol === 'wireguard' || value.protocol === 'sstp');
+  return value.kind === 'interface' && value.protocol === 'wireguard';
 }
 function isPeer(value: AgentInventory['exits'][number]): value is AgentPeer {
-  return value.kind === 'peer' && (value.protocol === 'wireguard' || value.protocol === 'sstp');
+  return value.kind === 'peer' && value.protocol === 'wireguard';
 }
 function label(node: AgentParent | AgentPeer) {
   return node.label?.trim() || (node.kind === 'peer' ? node.address : `${node.protocol.toUpperCase()} · ${node.id.slice(-4)}`);
@@ -28,10 +26,6 @@ function peerCard(cards: InterfaceCard[], node: NodeRecord, peer: AgentPeer) {
   }, node.server, node.id, peer.id));
 }
 
-function sstpCard(cards: SstpCard[], node: NodeRecord, peer: AgentPeer) {
-  return cards.find(card => matchesAgentPeer(card, node.server, node.id, peer.id));
-}
-
 async function confirmRemoval(message: string) {
   return await window.exitflowFeedback?.confirm(message, {
     title: 'تأیید حذف', acceptLabel: 'حذف', destructive: true,
@@ -40,7 +34,6 @@ async function confirmRemoval(message: string) {
 
 export function NodeManagement() {
   const bridge = window.exitflowServers;
-  const [tab, setTab] = useState<'wireguard' | 'sstp'>('wireguard');
   const [nodes, setNodes] = useState<NodeRecord[]>([]);
   const [inventoryError, setInventoryError] = useState('');
   const [status, setStatus] = useState('');
@@ -51,7 +44,6 @@ export function NodeManagement() {
   const [managing, setManaging] = useState<NodeRecord | null>(null);
   const refreshRequest = useRef(0);
   const mounted = useRef(true);
-  const [sstp, setSstp] = useState<SstpSnapshot>(() => window.exitflowSstp?.getSnapshot() ?? { cards: [], monitoring: false, busy: false });
   const [snapshot, setSnapshot] = useState<InterfacesSnapshot>(() => window.exitflowInterfaces?.snapshot() ?? emptySnapshot);
 
   async function refresh() {
@@ -127,8 +119,6 @@ export function NodeManagement() {
       if ((event as CustomEvent<{ tab: string }>).detail.tab === 'nodes') void readServers();
     };
     const interfaces = (event: WindowEventMap['exitflow:interfaces']) => setSnapshot(event.detail);
-    const updateSstp = () => setSstp(window.exitflowSstp.getSnapshot());
-    window.addEventListener('exitflow:sstp-update', updateSstp);
     window.addEventListener('exitflow:servers-update', update);
     window.addEventListener('exitflow:interfaces', interfaces);
     window.addEventListener('exitflow:tabchange', onTabChange);
@@ -136,27 +126,23 @@ export function NodeManagement() {
     return () => {
       mounted.current = false;
       refreshRequest.current++;
-      window.removeEventListener('exitflow:sstp-update', updateSstp);
       window.removeEventListener('exitflow:servers-update', update);
       window.removeEventListener('exitflow:interfaces', interfaces);
       window.removeEventListener('exitflow:tabchange', onTabChange);
     };
   }, []);
 
-  const managedProtocol = managing?.protocol;
+  const managingId = managing?.id;
   const routerSession = snapshot.session;
   const routerConnected = snapshot.connected;
   useEffect(() => {
-    if (!managedProtocol) return;
+    if (!managingId) return;
     let current = true;
     setRouterRead('pending');
     const read = async () => {
       if (!routerConnected) { setRouterRead('unavailable'); return; }
       try {
-        const refreshInterfaces = window.exitflowInterfaces.refresh(routerSession);
-        const loaded = managedProtocol === 'sstp'
-          ? (await Promise.all([window.exitflowSstp.refresh(), refreshInterfaces]))[0]
-          : await refreshInterfaces;
+        const loaded = await window.exitflowInterfaces.refresh(routerSession);
         if (current) setRouterRead(loaded ? 'ready' : 'unavailable');
       } catch {
         if (current) setRouterRead('unavailable');
@@ -164,7 +150,7 @@ export function NodeManagement() {
     };
     void read();
     return () => { current = false; };
-  }, [managedProtocol, routerSession, routerConnected]);
+  }, [managingId, routerSession, routerConnected]);
 
   async function peerAction(node: NodeRecord, peer: AgentPeer, action: PeerAction, value?: string) {
     if (node.unavailable || busy) return;
@@ -197,33 +183,6 @@ export function NodeManagement() {
     finally { setBusy(false); }
   }
 
-  async function performSstpAction(node: NodeRecord, peer: AgentPeer, action: PeerAction, value?: string) {
-    if (node.unavailable || busy) return;
-    if (action === 'edit') { setPeerEditing({ node, peer }); return; }
-    const card = sstpCard(sstp.cards, node, peer);
-    setStatus('');
-    setBusy(true);
-    try {
-      if (action === 'install') {
-        await window.exitflowSstp.managePeer(node.server, node.id, peer.id, 'attach');
-      } else if (action === 'modem' && card) {
-        await window.exitflowSstp.managePeer(node.server, node.id, peer.id, 'route', { modem: value ?? '' });
-      } else if (action === 'route' && card) {
-        await window.exitflowSstp.mullvad(card.id);
-        setStatus('مسیر پیش‌فرض Mullvad روی این Peer تنظیم شد.');
-      } else if ((action === 'ping' || action === 'publicIp' || action === 'traffic') && card) {
-        setStatus(await window.exitflowSstp.testPeer(card.id, action));
-      } else if (action === 'restart' || action === 'power' || action === 'remove') {
-        if (action === 'remove' && !card && !await confirmRemoval(`Peer «${label(peer)}» از سرور حذف شود؟`)) return;
-        try {
-          await window.exitflowSstp.managePeer(node.server, node.id, peer.id,
-            action === 'power' ? peer.enabled && !card?.disabled ? 'stop' : 'start' : action);
-        } finally { await refresh(); }
-      }
-    } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
-    finally { setBusy(false); }
-  }
-
   async function addPeer(node: NodeRecord) {
     if (node.unavailable || node.activation_pending) return;
     setStatus('');
@@ -236,10 +195,6 @@ export function NodeManagement() {
 
   async function remove(node: NodeRecord) {
     if (node.unavailable) return;
-    if (node.protocol === 'sstp' && node.peers.length) {
-      setStatus('پیش از حذف نود SSTP، Peerهای آن را از پنجرهٔ مدیریت حذف کنید.');
-      return;
-    }
     if (!await confirmRemoval(`نود «${label(node)}» و Peerهای وابسته حذف شوند؟`)) return;
     setBusy(true);
     try {
@@ -260,20 +215,21 @@ export function NodeManagement() {
   }
 
   return <section className="card node-management" aria-busy={busy}>
-    <div className="relay-board-head"><div><h2>مدیریت نودها</h2><p className="muted">مدیریت نودهای WireGuard و SSTP و Peerهای خروجی آن‌ها.</p></div><button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={async () => { try { await (tab === 'sstp' ? window.exitflowInterfaces.openTunnelCreate(snapshot.session, 'sstp', undefined, true)
-        : window.exitflowInterfaces.action('createTunnel', snapshot.session)); } catch (error) { reportError('ساخت نود انجام نشد', error); } }}>ایجاد نود {tab === 'sstp' ? 'SSTP' : 'WireGuard'}</button></div>
-    <div className="wireguard-subtabs" role="tablist" aria-label="مدیریت نودها"><button type="button" role="tab" aria-selected={tab === 'wireguard'} onClick={() => setTab('wireguard')}>WireGuard</button><button type="button" role="tab" aria-selected={tab === 'sstp'} onClick={() => { setTab('sstp'); void window.exitflowSstp?.refresh(); }}>SSTP</button></div>
-    <div role="tabpanel" className="client-cards">{nodes.filter(node => node.protocol === tab).map(node => <article className="client-card node-card" key={node.server.id + ':' + node.id}>
+    <div className="relay-board-head"><h2>مدیریت نودهای WireGuard</h2>
+      <button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={async () => {
+        try { await window.exitflowInterfaces.action('createTunnel', snapshot.session); }
+        catch (error) { reportError('ساخت نود انجام نشد', error); }
+      }}>ایجاد نود WireGuard</button>
+    </div>
+    <div className="client-cards">{nodes.map(node => <article className="client-card node-card" key={node.server.id + ':' + node.id}>
       <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active && !node.unavailable && !node.activation_pending ? '' : ' is-offline'}`}>{node.unavailable ? 'سرور در دسترس نیست؛ آخرین وضعیت' : node.activation_pending ? 'در انتظار تکمیل ساخت' : node.active ? 'فعال' : 'متوقف'}</span></header>
-      <div className="relay-meta" dir="ltr">{node.protocol === 'sstp' ? `TCP ${node.port}` : `${node.interface} · UDP ${node.port}`}</div>
+      <div className="relay-meta" dir="ltr">{node.interface} · UDP {node.port}</div>
       <div className="relay-metrics"><div><strong>{node.peers.length}</strong><span>Peer</span></div><div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div><div className="relay-metric-wide"><strong>{node.enabled ? 'Provisioned' : 'Disabled'}</strong><span>وضعیت سرویس</span></div></div>
       <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(node)}><InterfaceIcon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><InterfaceIcon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><InterfaceIcon name="remove" /></button></footer>
-    </article>)}{!nodes.some(node => node.protocol === tab) && !busy && !inventoryError && <p className="empty">نود {tab.toUpperCase()} وجود ندارد.</p>}</div>
-    {tab === 'sstp' && sstp.cards.some(card => !card.serverExit?.parent_id) && <SstpPanel individualOnly />}
+    </article>)}{!nodes.length && !busy && !inventoryError && <p className="empty">نود WireGuard وجود ندارد.</p>}</div>
     {editing && <NameEditDialog node={editing} serverId={editing.server.id} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} routerRead={routerRead} busy={busy || Boolean(managing.unavailable) || routerRead === 'pending'}
       status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)}
-      sstp={sstp} sstpAction={(kind, peer, value) => void performSstpAction(managing, peer, kind, value)}
       action={(kind, peer, value) => void peerAction(managing, peer, kind, value)} />}
     {peerEditing && <NameEditDialog node={peerEditing.peer} serverId={peerEditing.node.server.id}
       close={() => setPeerEditing(null)} saved={() => { setPeerEditing(null); void refresh(); }} />}
@@ -289,11 +245,9 @@ const routerActions = [
 type PeerAction = (typeof routerActions)[number][0] | 'install' | 'modem' | 'edit' | 'power' | 'restart' | 'remove';
 
 
-function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, addPeer, action, sstp, sstpAction }: {
+function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, addPeer, action }: {
   node: NodeRecord; snapshot: InterfacesSnapshot; routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; status: string; close(): void; addPeer(): void;
   action(action: PeerAction, peer: AgentPeer, value?: string): void;
-  sstp: SstpSnapshot;
-  sstpAction(action: PeerAction, peer: AgentPeer, value?: string): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -309,32 +263,6 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
     <header><h2 id="nodePeersTitle">Peerهای {label(node)}</h2></header>
     <div className="interface-edit-body"><div className="client-cards">
       {node.peers.map(peer => {
-        if (peer.protocol === 'sstp') {
-          const card = sstpCard(sstp.cards, node, peer);
-          const actions: [PeerAction, string, boolean][] = [
-            ['edit', 'ویرایش Peer', false], ['power', peer.enabled && !card?.disabled ? 'غیرفعال‌کردن Peer' : 'فعال‌کردن Peer', !snapshot.connected || (!card && routerRead !== 'ready')],
-            ['restart', 'ریستارت', !snapshot.connected || (!card && routerRead !== 'ready')], ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
-          ];
-          if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
-            [kind, title, !snapshot.connected || card.disabled]));
-          else actions.unshift(['install', 'اتصال به روتر', routerRead !== 'ready' || !peer.active]);
-          return <article className="client-card" key={peer.id}>
-            <header className="client-card-header"><div><strong>{label(peer)}</strong><small dir="ltr">{peer.address} · TCP {peer.endpoint_port}</small></div>
-              <span className="badge">{card?.state || (peer.active ? 'آمادهٔ اتصال' : 'متوقف')}</span></header>
-            <div className="relay-metrics"><div><strong dir="ltr">{card?.local || peer.remote}</strong><span>IPv4 تونل CHR</span></div>
-              <div><strong dir="ltr">{card?.probe || '—'}</strong><span>آخرین پینگ</span></div>
-              <div><strong dir="ltr">{card?.publicIp || '—'}</strong><span>IP خروجی</span></div>
-              <div className="relay-metric-wide"><strong dir="ltr">{card?.traffic || '—'}</strong><span>ترافیک SSTP</span></div></div>
-            {!card && <p className="muted">{linkMessage}</p>}
-            {card && <PeerModem name={label(peer)} modem={card.modem} snapshot={snapshot}
-              disabled={busy || sstp.busy} change={value => sstpAction('modem', peer, value)} />}
-            <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
-              <button type="button" className="relay-icon" key={kind} title={title} aria-label={`${title} ${label(peer)}`}
-                data-icon={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind}
-                disabled={busy || sstp.busy || disabled} onClick={() => sstpAction(kind, peer)}>
-                <InterfaceIcon name={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} /></button>)}</footer>
-          </article>;
-        }
         const card = peerCard(snapshot.cards, node, peer);
         const actions: [PeerAction, string, boolean][] = [
           ['edit', 'ویرایش Peer', false],
@@ -394,7 +322,7 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
       const keepalive = Number(data.get('keepalive'));
       if (endpoint !== node.endpoint) changes.endpoint = endpoint;
       if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
-      if (keepalive !== (node.keepalive ?? (node.protocol === 'sstp' ? 60 : 25))) changes.keepalive = keepalive;
+      if (keepalive !== (node.keepalive ?? 25)) changes.keepalive = keepalive;
     } else if (inheritDefaults) {
       changes.inherit_defaults = true;
     } else {
@@ -417,8 +345,8 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
           <label>Endpoint پیش‌فرض CHR<input name="endpoint" dir="ltr" maxLength={253} defaultValue={node.endpoint} required={node.protocol === 'wireguard'} /></label>
           <label>پورت پیش‌فرض Endpoint<input name="endpoint_port" dir="ltr" type="number" min={1} max={65535}
             defaultValue={node.endpoint_port} placeholder={String(node.port)} /></label>
-          <label>Persistent Keepalive پیش‌فرض (ثانیه)<input name="keepalive" dir="ltr" type="number" min={node.protocol === 'sstp' ? 5 : 0} max={node.protocol === 'sstp' ? 3600 : 65535}
-            defaultValue={node.keepalive ?? (node.protocol === 'sstp' ? 60 : 25)} required /></label>
+          <label>Persistent Keepalive پیش‌فرض (ثانیه)<input name="keepalive" dir="ltr" type="number" min={0} max={65535}
+            defaultValue={node.keepalive ?? 25} required /></label>
           <p className="muted">این پیش‌فرض‌ها هنگام ساخت، شروع یا ریستارت روی Peerهایی که از نود ارث می‌برند اعمال می‌شوند.</p>
         </>}
         {node.kind === 'peer' && <>

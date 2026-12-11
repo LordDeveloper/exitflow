@@ -149,6 +149,18 @@ test('SSTP tunnel ping uses the negotiated PPP address when running is absent fr
     assert.equal(calls.filter(([method, url]) => method === 'POST' && url === '/ping').length, 1);
 });
 
+test('SSTP checks require PPP IPv4 and ignore authentication errors from an earlier attempt', async () => {
+    const saved = config();
+    const { service, get } = fixture({ interfaces: [saved] });
+    const logs = get('/log');
+    logs.push({ topics: 'sstp,ppp,info', message: saved.row.name + ': terminating... - failed to authenticate ourselves to peer' });
+    await assert.rejects(service.bridge.testPeer(id, 'publicIp'), /احراز هویت/);
+    logs.push({ topics: 'sstp,ppp,info', message: saved.row.name + ': authenticated' });
+    await assert.rejects(service.bridge.testPeer(id, 'publicIp'), /CHR آدرس IPv4 نگرفته است/);
+    await assert.rejects(service.bridge.testPeer(id, 'ping'), /CHR آدرس IPv4 نگرفته است/);
+    await assert.rejects(service.bridge.testPeer(id, 'traffic'), /CHR آدرس IPv4 نگرفته است/);
+});
+
 test('assignment failure preserves existing WireGuard row and removes the IPv6 guard', async () => {
     const { ctx, get } = fixture({ interfaces: [config()], fail: (method, url) => method === 'DELETE' && url === list + '/' + wg['.id'] });
     await assert.rejects(ctx.sstpChangeAssignment(ip, id, 'console'));

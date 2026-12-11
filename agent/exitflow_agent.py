@@ -574,6 +574,13 @@ def create_server_interface(data):
     return public(node)
 
 
+def wireguard_peer_egress(address, host):
+    route = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", address).stdout)
+    if not route or route[0].get("dev") != host["interface"]:
+        raise AgentError("Configure provider source routing for this address and interface first.")
+    return {"interface": host["interface"], "gateway": route[0].get("gateway", "")}
+
+
 def create_server_peer(data):
     parent = parent_for({"parent_id": data.get("parent_id")})
     label = exit_label(data.get("label"))
@@ -597,9 +604,7 @@ def create_server_peer(data):
         raise ExitConflict("That public IPv4 is already assigned to this server interface.")
     if data.get("interface") and data["interface"] != host["interface"]:
         raise AgentError("The selected IPv4 is not assigned to the selected host interface.")
-    route = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", address).stdout)
-    if not route or route[0].get("dev") != host["interface"]:
-        raise AgentError("Configure provider source routing for this address and interface first.")
+    egress = wireguard_peer_egress(address, host)
     fields = provisioning_fields(data, "wireguard")
     remote = parent_peer_address(parent, data.get("client_address"),
                                  [item for item in current if item.get("parent_id") == parent["id"]])
@@ -619,12 +624,12 @@ def create_server_peer(data):
     if allowed_mode not in ("node", "internet"):
         raise AgentError("Choose node-only or internet routing.")
     node = {"id": node_id, "kind": "peer", "parent_id": parent["id"], "label": label, "protocol": "wireguard",
-            "address": address, "interface": host["interface"], "endpoint": endpoint, "endpoint_port": endpoint_port,
+            "address": address, **egress, "endpoint": endpoint, "endpoint_port": endpoint_port,
             "port": parent["port"], "pool": parent["pool"], "local": parent["local"], "remote": remote,
             "keepalive": keepalive, "allowed_mode": allowed_mode,
             "peer_overrides": [field for field in ("endpoint", "endpoint_port", "keepalive")
                                if field in data or (field == "endpoint_port" and "port" in data)],
-            "gateway": route[0].get("gateway", ""), "table": table, "client_public_key": client_public,
+            "table": table, "client_public_key": client_public,
             "client_private_key": client_private, "preshared_key": preshared, "mtu": fields["mtu"],
             "activation_pending": True}
     if request_id:
@@ -1067,9 +1072,17 @@ def up(node):
         command("systemd-notify", "--ready")
         while True:
             signal.pause()
+    egress = None
+    if node.get("kind") == "peer" and node["protocol"] == "wireguard":
+        host = next((row for row in inventory() if row["address"] == node["address"]), None)
+        if host is None:
+            raise AgentError("The WireGuard peer's public IPv4 is no longer assigned to the host.")
+        egress = wireguard_peer_egress(node["address"], host)
+        node = {**node, **egress}
     policy(node, True)
     try:
-        write(directory / "policy-owned", "1\n")
+        # ExecStopPost must remove the route actually installed by this invocation.
+        write(directory / "policy-owned", json.dumps(egress) + "\n" if egress else "1\n")
     except OSError:
         policy(node, False)
         raise
@@ -1113,6 +1126,12 @@ def down(node):
     if is_sstp_group(node):
         return
     directory = node_dir(node)
+    marker = directory / "policy-owned"
+    if marker.is_file() and node.get("kind") == "peer" and node["protocol"] == "wireguard":
+        saved = marker.read_text().strip()
+        if saved.startswith("{"):
+            egress = json.loads(saved)
+            node = {**node, "interface": egress["interface"], "gateway": egress["gateway"]}
     try:
         if node["protocol"] == "wireguard" and node.get("kind") != "peer":
             result = command("ip", "-j", "link", "show", "dev", node["id"], check=False)
@@ -1123,10 +1142,9 @@ def down(node):
         try:
             firewall(node, False)
         finally:
-            marker = directory / "policy-owned"
             if marker.exists():
                 policy(node, False)
-                marker.unlink()
+    marker.unlink(missing_ok=True)
 
 
 def public(node):

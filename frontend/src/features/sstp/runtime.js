@@ -167,6 +167,7 @@ export function createSstpRuntime(context) {
             try {
                 const config = (await readSstp(session)).get(id);
                 if (!config) throw new Error('Peer نود SSTP پیدا نشد.');
+                const ppp = await context.requireSstpIpv4(session, config);
                 if (action === 'publicIp') {
                     const measured = await context.testPublicIp(config.row.name);
                     const address = measured && context.publicIp(config.row.name);
@@ -175,12 +176,12 @@ export function createSstpRuntime(context) {
                 }
                 if (action === 'traffic') {
                     const before = await context.readTraffic(config.row.name);
-                    const result = await context.sstpProbe(session, config, 'tunnel', '1.1.1.1', '', '1200');
+                    const result = await context.sstpProbe(session, config, 'tunnel', '1.1.1.1', '', '1200', ppp);
                     const after = await context.readTraffic(config.row.name);
                     return result + ' · RX ' + formatBytes(Math.max(0, after.rx - before.rx))
                         + ' · TX ' + formatBytes(Math.max(0, after.tx - before.tx));
                 }
-                return await context.sstpProbe(session, config, 'tunnel', '1.1.1.1');
+                return await context.sstpProbe(session, config, 'tunnel', '1.1.1.1', '', undefined, ppp);
             } finally { if (sstpSessionCurrent(session)) setBusy(false); paintSstp(); }
         },
         async mullvad(id) {

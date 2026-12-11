@@ -1020,6 +1020,22 @@ class AgentTests(unittest.TestCase):
         self.assertIn("example-client-key", client.read_text())
         self.assertIn("example-server-key", server.read_text())
 
+    def test_wireguard_peer_reloads_egress_and_cleans_up_the_installed_route(self):
+        peer = {"id": "ef00000034", "kind": "peer", "protocol": "wireguard",
+                "address": "203.0.113.8", "interface": "eth0", "gateway": "203.0.113.1"}
+        agent.node_dir(peer).mkdir(parents=True)
+        route = subprocess.CompletedProcess([], 0, '[{"dev":"eth1","gateway":"203.0.113.254"}]')
+        with patch.object(agent, "inventory", return_value=[{"address": peer["address"], "interface": "eth1"}]), \
+                patch.object(agent, "command", return_value=route), patch.object(agent, "policy") as policy, \
+                patch.object(agent, "firewall") as firewall, patch.object(agent.signal, "pause", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                agent.up(peer)
+            agent.down(peer)
+        live = {**peer, "interface": "eth1", "gateway": "203.0.113.254"}
+        self.assertEqual([call.args for call in policy.call_args_list], [(live, True), (live, False)])
+        self.assertEqual([call.args for call in firewall.call_args_list], [(live, True), (live, False)])
+        self.assertFalse((agent.node_dir(peer) / "policy-owned").exists())
+
     def test_policy_does_not_replace_existing_table(self):
         node = {"table": 11000, "remote": "10.245.0.2", "gateway": "203.0.113.1", "interface": "eth0"}
         with patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, "existing")) as mocked:

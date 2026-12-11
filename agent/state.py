@@ -19,36 +19,45 @@ def database(root):
     path = root / "agent.sqlite3"
     os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
     db = SqliteDatabase(path, timeout=execution.remaining(10))
-    with db.connection_context(), db.atomic("IMMEDIATE"):
+    with db.connection_context():
         execution.check()
-        if db.user_version == 0:
-            db.execute_sql("""CREATE TABLE peers (
-                id TEXT PRIMARY KEY, protocol TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
-                kind TEXT NOT NULL DEFAULT 'legacy', parent_id TEXT, config TEXT NOT NULL
-            )""")
-            for legacy_path in sorted((root / "exits").glob("*/node.json")):
-                if not NODE_ID.fullmatch(legacy_path.parent.name):
-                    continue
-                node = json.loads(legacy_path.read_text())
-                if node.get("id") != legacy_path.parent.name:
-                    raise ValueError(f"Peer metadata does not match its directory: {legacy_path.parent.name}")
-                save(db, node)
-            db.user_version = 2
-        elif db.user_version == 1:
-            # Rebuild the old table: its table-level UNIQUE(protocol,address)
-            # constraint cannot be removed with an index migration.
-            db.execute_sql("ALTER TABLE peers RENAME TO peers_legacy")
-            db.execute_sql("""CREATE TABLE peers (
-                id TEXT PRIMARY KEY, protocol TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
-                kind TEXT NOT NULL DEFAULT 'legacy', parent_id TEXT, config TEXT NOT NULL
-            )""")
-            db.execute_sql("""INSERT INTO peers (id, protocol, address, config)
-                            SELECT id, protocol, address, config FROM peers_legacy""")
-            db.execute_sql("DROP TABLE peers_legacy")
-            db.user_version = 2
-        db.execute_sql("""CREATE UNIQUE INDEX IF NOT EXISTS peers_parent_address
-                        ON peers(parent_id, address) WHERE parent_id IS NOT NULL""")
-        yield db
+        if db.user_version < 2:
+            with db.atomic("IMMEDIATE"):
+                _migrate(db, root)
+        with db.atomic():
+            yield db
+
+
+def _migrate(db, root):
+    if db.user_version >= 2:
+        return
+    if db.user_version == 0:
+        db.execute_sql("""CREATE TABLE peers (
+            id TEXT PRIMARY KEY, protocol TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL DEFAULT 'legacy', parent_id TEXT, config TEXT NOT NULL
+        )""")
+        for legacy_path in sorted((root / "exits").glob("*/node.json")):
+            if not NODE_ID.fullmatch(legacy_path.parent.name):
+                continue
+            node = json.loads(legacy_path.read_text())
+            if node.get("id") != legacy_path.parent.name:
+                raise ValueError(f"Peer metadata does not match its directory: {legacy_path.parent.name}")
+            save(db, node)
+        db.user_version = 2
+    elif db.user_version == 1:
+        # Rebuild the old table: its table-level UNIQUE(protocol,address)
+        # constraint cannot be removed with an index migration.
+        db.execute_sql("ALTER TABLE peers RENAME TO peers_legacy")
+        db.execute_sql("""CREATE TABLE peers (
+            id TEXT PRIMARY KEY, protocol TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL DEFAULT 'legacy', parent_id TEXT, config TEXT NOT NULL
+        )""")
+        db.execute_sql("""INSERT INTO peers (id, protocol, address, config)
+                        SELECT id, protocol, address, config FROM peers_legacy""")
+        db.execute_sql("DROP TABLE peers_legacy")
+        db.user_version = 2
+    db.execute_sql("""CREATE UNIQUE INDEX IF NOT EXISTS peers_parent_address
+                    ON peers(parent_id, address) WHERE parent_id IS NOT NULL""")
 
 
 def save(db, node):

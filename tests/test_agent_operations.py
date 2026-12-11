@@ -195,14 +195,18 @@ class OperationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["state"], "completed")
         self.assertEqual(calls, ["stop"])
 
-    async def test_journal_timeout_names_the_blocked_stage(self):
+    async def test_journal_timeout_is_reported_without_running_mutation(self):
         runtime = await self.setup_runtime(lambda payload: self.fail("Mutation must not run"))
-        with patch("agent.operations.JOURNAL_TIMEOUT", 0.01), self.assertLogs("exitflow.operations") as logs:
-            async with runtime.journal_lock:
+        release = threading.Event()
+        try:
+            with patch("agent.operations.JOURNAL_TIMEOUT", 0.01), self.assertLogs("exitflow.operations") as logs, \
+                    patch.object(runtime, "_journal", side_effect=lambda record: release.wait(1)):
                 with self.assertRaises(OperationRejected) as rejected:
                     await runtime.submit({"action": "stop", "id": "ef8068e8a0"})
+        finally:
+            release.set()
         self.assertEqual(rejected.exception.code, "JOURNAL_UNAVAILABLE")
-        self.assertIn("waiting for journal lock: timed out after 0.01s", logs.output[0])
+        self.assertIn("timed out after 0.01s", logs.output[0])
 
     async def test_inventory_remains_available_when_journal_blocks_mutations(self):
         calls = []

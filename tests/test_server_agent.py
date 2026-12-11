@@ -534,6 +534,7 @@ class AgentTests(unittest.TestCase):
             self.assertTrue(agent.update_binary())
         self.assertEqual(systemd_calls, [("systemctl", "daemon-reload"), service_call])
         self.assertIn("PartOf=exitflow-agent.service", (units / "exitflow-exit@.service").read_text())
+        self.assertIn("RemainAfterExit=yes", (units / "exitflow-exit@.service").read_text())
         self.assertEqual(binary.read_bytes(), candidate)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
         self.assertEqual({path: path.read_bytes() for path in identity}, identity)
@@ -617,13 +618,26 @@ class AgentTests(unittest.TestCase):
                 agent.operate({"action": "create", "protocol": "wireguard",
                                "label": "Duplicate", "port": 51820, **self.addresses[1]})
 
+    def test_inventory_queries_all_exit_states_in_one_systemctl_call(self):
+        current = [{"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8"},
+                   {"id": "ef00000002", "protocol": "wireguard", "address": "203.0.113.9"}]
+        output = ("Id=exitflow-exit@ef00000001.service\nActiveState=active\nUnitFileState=enabled\n\n"
+                  "Id=exitflow-exit@ef00000002.service\nActiveState=inactive\nUnitFileState=disabled\n")
+        with patch.object(agent, "nodes", return_value=current), \
+                patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, output)) as command:
+            exits = agent.list_interfaces()["exits"]
+        self.assertEqual([(item["active"], item["enabled"]) for item in exits], [(True, True), (False, False)])
+        command.assert_called_once_with("systemctl", "show", "--no-pager", "--property=Id,ActiveState,UnitFileState",
+                                       "--", "exitflow-exit@ef00000001.service", "exitflow-exit@ef00000002.service",
+                                       check=False)
+
     def test_list_keeps_sstp_slots_available_when_an_exit_uses_the_address(self):
         existing = [
             {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8"},
             {"id": "ef00000002", "protocol": "wireguard", "address": "203.0.113.9"},
             {"id": "ef00000003", "protocol": "sstp", "address": "203.0.113.8"},
         ]
-        with patch.object(agent, "nodes", return_value=existing), patch.object(agent, "public", side_effect=lambda node: node), \
+        with patch.object(agent, "nodes", return_value=existing), patch.object(agent, "public", side_effect=lambda node, *args: node), \
                 patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")):
             slots = agent.operate({"action": "list"})["slots"]
         self.assertEqual(len(slots), 4)
@@ -892,7 +906,7 @@ class AgentTests(unittest.TestCase):
     def test_multiple_sstp_exits_can_share_an_address_on_distinct_ports(self):
         self.provisioning_host()
         with patch.object(agent, "accel_binary", return_value=Path("/opt/accel-pppd")), \
-                patch.object(agent, "configure_sstp"), patch.object(agent, "public", side_effect=lambda node: node):
+                patch.object(agent, "configure_sstp"), patch.object(agent, "public", side_effect=lambda node, *args: node):
             first = agent.operate({"action": "create", "protocol": "sstp", "label": "First",
                                   **self.addresses[0], "port": 443})
             second = agent.operate({"action": "create", "protocol": "sstp", "label": "Second",
@@ -1026,6 +1040,24 @@ class AgentTests(unittest.TestCase):
         self.assertIn("example-client-key", client.read_text())
         self.assertIn("example-server-key", server.read_text())
 
+    def test_address_change_restarts_only_enabled_peers_whose_egress_changed(self):
+        def peer(n):
+            return {"id": f"ef{n:08x}", "kind": "peer", "protocol": "wireguard",
+                    "address": f"203.0.113.{n}", "interface": "eth0", "gateway": "203.0.113.1"}
+        changed, unchanged, disabled = map(peer, (8, 9, 10))
+        statuses = {row["id"]: {"active": True, "enabled": row is not disabled}
+                    for row in (changed, unchanged, disabled)}
+        addresses = [{"address": row["address"], "interface": "eth0"} for row in (changed, unchanged, disabled)]
+        addresses.append({"address": "203.0.113.11", "interface": "eth0"})
+        with patch.object(agent, "nodes", return_value=[changed, unchanged, disabled]), \
+                patch.object(agent.service_manager, "exit_statuses", return_value=statuses), \
+                patch.object(agent, "wireguard_peer_egress", side_effect=[
+                    {"interface": "eth0", "gateway": "203.0.113.254"},
+                    {"interface": "eth0", "gateway": "203.0.113.1"},
+                ]), patch.object(agent, "service") as service:
+            agent.reconcile_wireguard_egress(addresses)
+        service.assert_called_once_with(changed, "restart")
+
     def test_wireguard_peer_reloads_egress_and_cleans_up_the_installed_route(self):
         peer = {"id": "ef00000034", "kind": "peer", "protocol": "wireguard",
                 "address": "203.0.113.8", "interface": "eth0", "gateway": "203.0.113.1"}
@@ -1033,9 +1065,8 @@ class AgentTests(unittest.TestCase):
         route = subprocess.CompletedProcess([], 0, '[{"dev":"eth1","gateway":"203.0.113.254"}]')
         with patch.object(agent, "inventory", return_value=[{"address": peer["address"], "interface": "eth1"}]), \
                 patch.object(agent, "command", return_value=route), patch.object(agent, "policy") as policy, \
-                patch.object(agent, "firewall") as firewall, patch.object(agent.signal, "pause", side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                agent.up(peer)
+                patch.object(agent, "firewall") as firewall:
+            agent.up(peer)
             agent.down(peer)
         live = {**peer, "interface": "eth1", "gateway": "203.0.113.254"}
         self.assertEqual([call.args for call in policy.call_args_list], [(live, True), (live, False)])
@@ -1179,7 +1210,7 @@ class WireGuardRecoveryTests(unittest.TestCase):
         peers = [{"id": "ef00000001", "protocol": "wireguard", **self.addresses[0]},
                  {"id": "ef00000002", "protocol": "wireguard", **self.addresses[1]}]
         with patch.object(agent, "nodes", return_value=peers), \
-                patch.object(agent, "public", side_effect=lambda node: node):
+                patch.object(agent, "public", side_effect=lambda node, *args: node):
             slots = agent.operate({"action": "list"})["slots"]
         self.assertEqual({slot["address"]: slot["peer_id"] for slot in slots
                           if slot["protocol"] == "wireguard"},

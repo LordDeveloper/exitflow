@@ -190,7 +190,7 @@ class AgentHTTP:
         return self.operation_response(record, status, modern=not legacy)
 
 
-async def run(config, certificate, key, operate, error_type, ready, *, version=None, start_update=None):
+async def run(config, certificate, key, operate, error_type, ready, *, version=None, start_update=None, monitor=None):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(certificate, key)
@@ -210,13 +210,19 @@ async def run(config, certificate, key, operate, error_type, ready, *, version=N
     runner = web.AppRunner(application(handler), access_log=logger, access_log_class=HTTPAccessLogger,
                            keepalive_timeout=5, lingering_time=0)
     await runner.setup()
+    monitoring = None
     try:
         site = web.TCPSite(runner, config["BIND"], int(config["PORT"]), ssl_context=tls, backlog=32)
         await site.start()
         logger.info("Listening on %s:%s (HTTPS)", config["BIND"], config["PORT"])
         await asyncio.to_thread(ready)
+        if monitor is not None:
+            monitoring = asyncio.create_task(monitor(), name="exitflow-address-monitor")
         await asyncio.Event().wait()
     finally:
+        if monitoring is not None:
+            monitoring.cancel()
+            await asyncio.gather(monitoring, return_exceptions=True)
         await runner.cleanup()
         logger.removeHandler(output)
         output.close()

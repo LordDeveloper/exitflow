@@ -160,7 +160,15 @@ export function createInterfaceController(ctx) {
         }
         try {
           check(session);
-          await hooks.requestAgentPeer(server.id, { action, id: peerId });
+          try {
+            await hooks.requestAgentPeer(server.id, { action, id: peerId });
+          } catch (error) {
+            check(session);
+            if (current && !hooks.isTrue(current.disabled)) {
+              await hooks.setPeerDisabledState(name, false, undefined, session);
+            }
+            throw error;
+          }
           check(session);
           if (current && action !== 'stop') {
             await hooks.attachAgentPeer(server.id, parentId, peerId, name);

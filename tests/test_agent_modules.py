@@ -81,6 +81,17 @@ class SQLiteModuleTests(unittest.TestCase):
                 state.save(db, {**peer, "id": "ef00000004", "parent_id": "ef00000005"})
                 self.assertEqual(db.execute_sql("SELECT count(*) FROM peers").fetchone()[0], 2)
 
+    def test_current_schema_reads_while_another_connection_holds_the_write_reservation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with state.database(root) as db:
+                state.save(db, {"id": "ef00000001", "protocol": "wireguard"})
+            with closing(sqlite3.connect(root / "agent.sqlite3")) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                with state.database(root) as reader:
+                    self.assertEqual(reader.execute_sql("SELECT id FROM peers").fetchone()[0], "ef00000001")
+                writer.rollback()
+
     def test_existing_sqlite_schema_is_readable_and_transactions_roll_back(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

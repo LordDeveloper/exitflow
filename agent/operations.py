@@ -45,7 +45,6 @@ class Operations:
         self.write_slots = asyncio.Semaphore(1)
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="exitflow-operation")
         self.journal_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="exitflow-journal")
-        self.journal_lock = asyncio.Lock()
         self.admission = asyncio.Lock()
         self.closed = False
         self.loop_lag = 0.0
@@ -61,10 +60,9 @@ class Operations:
         # Read operations are safe to repeat and require no restart recovery.
         if record.get("action") in READ_ACTIONS and not record.get("request_id"):
             return
-        stage = "waiting for journal lock"
         try:
-            async with asyncio.timeout(JOURNAL_TIMEOUT), self.journal_lock:
-                stage = "waiting for journal writer"
+            # The journal executor has one worker and serializes writes.
+            async with asyncio.timeout(JOURNAL_TIMEOUT):
                 loop = asyncio.get_running_loop()
                 try:
                     await loop.run_in_executor(self.journal_pool, self._journal, dict(record))
@@ -78,10 +76,10 @@ class Operations:
         except (TimeoutError, sqlite3.Error, OSError) as error:
             detail = (f"timed out after {JOURNAL_TIMEOUT:g}s" if isinstance(error, TimeoutError)
                       else f"{type(error).__name__}: {error}")
-            LOGGER.warning("Operation journal write failed for %s (%s) at %s while %s: %s",
-                           record.get("action"), record["state"], self.path, stage, detail)
+            LOGGER.warning("Operation journal write failed for %s (%s) at %s: %s",
+                           record.get("action"), record["state"], self.path, detail)
             raise OperationRejected(503, "JOURNAL_UNAVAILABLE",
-                                    f"Agent operation journal is unavailable ({stage}: {detail}). Refresh server state before retrying.") from error
+                                    f"Agent operation journal is unavailable ({detail}). Refresh server state before retrying.") from error
 
     async def start(self):
         self.loop = asyncio.get_running_loop()

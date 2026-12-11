@@ -384,6 +384,7 @@ test('managed peer restart keeps CHR disabled until the server and router config
     serverExit: { host: server.host, port: server.port }, serverPeerId: peer, serverParentExitId: parent,
   }) };
   const calls = [];
+  f.runtime.isTrue = value => value === true || value === 'true';
   f.runtime.readToolInterface = async () => row;
   f.runtime.setPeerDisabledState = async (_name, state) => calls.push(state ? 'disabled' : 'enabled');
   f.runtime.requestAgentPeer = async (_id, payload) => calls.push(payload.action);
@@ -402,6 +403,14 @@ test('managed peer restart keeps CHR disabled until the server and router config
   f.runtime.attachAgentPeer = async () => { throw new Error('CHR update failed'); };
   await assert.rejects(bridge.manageAgentPeer(1, server, parent, peer, 'start', row.name), /CHR update failed/);
   assert.deepEqual(calls, ['disabled', 'start']);
+  calls.length = 0;
+  f.runtime.requestAgentPeer = async () => { throw new Error('Agent request failed'); };
+  const failed = createInterfaceController({
+    state: { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [row] }, hooks: f.runtime,
+  }).bridge;
+  await assert.rejects(failed.manageAgentPeer(1, server, parent, peer, 'restart', row.name), /Agent request failed/);
+  assert.deepEqual(calls, ['disabled', 'enabled']);
+
 });
 
 test('server peer provisioning creates only its dedicated managed interface', async () => {

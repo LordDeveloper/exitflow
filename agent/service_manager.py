@@ -18,3 +18,24 @@ def status(command):
         "--property=ActiveState,SubState,Result,Job",
         check=False, timeout=5,
     ).stdout.strip()
+
+
+def exit_statuses(command, ids):
+    """Read active and enablement state for the whole inventory in one request."""
+    if not ids:
+        return {}
+    units = {f"exitflow-exit@{node_id}.service": node_id for node_id in ids}
+    result = command("systemctl", "show", "--no-pager", "--property=Id,ActiveState,UnitFileState",
+                     "--", *units, check=False)
+    statuses = {}
+    for block in (result.stdout or "").strip().split("\n\n"):
+        fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        node_id = units.get(fields.get("Id"))
+        if node_id:
+            statuses[node_id] = {
+                "active": fields.get("ActiveState") in {"active", "reloading"},
+                "enabled": fields.get("UnitFileState") in {
+                    "enabled", "enabled-runtime", "static", "indirect", "generated", "transient", "alias"
+                },
+            }
+    return statuses

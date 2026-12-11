@@ -25,7 +25,6 @@ from urllib.request import urlopen
 from agent import execution, http_service, locking, release_metadata, service_manager, state, terminal
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
-import signal
 import tempfile
 
 ROOT = Path("/etc/exitflow")
@@ -172,7 +171,7 @@ def endpoint_address(value):
 @contextmanager
 def peer_database():
     try:
-        with locked(), state.database(ROOT) as db:
+        with state.database(ROOT) as db:
             yield db
     except (TimeoutError, execution.OperationCancelled):
         raise
@@ -187,7 +186,6 @@ def nodes():
 
 def child_nodes(parent_id):
     return [node for node in nodes() if node.get("parent_id") == parent_id]
-
 
 def read_node(node_id):
     if not isinstance(node_id, str) or not state.NODE_ID.fullmatch(node_id):
@@ -1070,8 +1068,7 @@ def up(node):
             firewall(node, False)
             raise
         command("systemd-notify", "--ready")
-        while True:
-            signal.pause()
+        return
     egress = None
     if node.get("kind") == "peer" and node["protocol"] == "wireguard":
         host = next((row for row in inventory() if row["address"] == node["address"]), None)
@@ -1096,8 +1093,7 @@ def up(node):
                 command("wg-quick", "down", str(directory / (node["id"] + ".conf")), check=False)
                 raise
         command("systemd-notify", "--ready")
-        while True:
-            signal.pause()
+        return
     daemon = accel_binary()
     if not daemon:
         raise AgentError("ACCEL-PPP binary is missing.")
@@ -1114,7 +1110,10 @@ def up(node):
             sockets = command("ss", "-Hlnpt", timeout=max(0.01, min(2, deadline - time.monotonic()))).stdout.splitlines()
             if any(endpoint in line.split() and f"pid={process.pid}," in line for line in sockets):
                 command("systemd-notify", "--ready")
-                return process.wait()
+                result = process.wait()
+                if not result:
+                    raise AgentError("The SSTP daemon stopped unexpectedly.")
+                return result
             time.sleep(max(0, min(.2, deadline - time.monotonic())))
         raise AgentError("The SSTP daemon did not open its configured listener.")
     except BaseException:
@@ -1147,13 +1146,15 @@ def down(node):
     marker.unlink(missing_ok=True)
 
 
-def public(node):
+def public(node, statuses=None):
     out = {key: value for key, value in node.items()
            if key not in {"private_key", "client_private_key", "preshared_key"}}
     if not str(out.get("label", "")).strip():
         out["label"] = "WireGuard node " + str(node.get("id", ""))[-4:]
     if is_sstp_group(node):
         out.update(active=bool(accel_binary()), enabled=bool(accel_binary()))
+    elif statuses is not None:
+        out.update(statuses.get(node["id"], {"active": False, "enabled": False}))
     else:
         out.update({"active": service(node, "is-active", check=False).returncode == 0,
                     "enabled": service(node, "is-enabled", check=False).returncode == 0})
@@ -1166,8 +1167,11 @@ def public(node):
 
 def list_interfaces():
     addresses = inventory()
-    exits = [public(node) for node in nodes()]
+    current = nodes()
+    statuses = service_manager.exit_statuses(command, [node["id"] for node in current if not is_sstp_group(node)])
+    exits = [public(node, statuses) for node in current]
     sstp = bool(accel_binary())
+    occupied_peers = {(node.get("parent_id"), node["address"]) for node in exits if node.get("kind") == "peer"}
     occupied = {(node["protocol"], node["address"]): node["id"] for node in exits
                 if node.get("kind", "legacy") == "legacy"}
     # Several Linux interfaces can report the same address; a peer occupies one IP slot per protocol.
@@ -1180,8 +1184,7 @@ def list_interfaces():
     return {"interfaces": addresses, "exits": exits,
             "server_interfaces": [node for node in exits if node.get("kind") == "interface"],
             "peer_slots": [{"parent_id": node["id"], "address": address, "uplinks": uplinks,
-                            "available": (node["protocol"] != "sstp" or sstp) and not any(peer.get("parent_id") == node["id"] and peer.get("address") == address
-                                                  for peer in exits if peer.get("kind") == "peer")}
+                            "available": (node["protocol"] != "sstp" or sstp) and (node["id"], address) not in occupied_peers}
                            for node in exits if node.get("kind") == "interface"
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
@@ -1644,6 +1647,7 @@ After=network-online.target exitflow-agent.service
 
 [Service]
 Type=notify
+RemainAfterExit=yes
 NotifyAccess=all
 UMask=0077
 ExecStart={BINARY} up %i
@@ -1679,6 +1683,68 @@ def management_firewall(port, add):
         command(*prefix, "-D", "INPUT", *rule)
 
 
+def reconcile_wireguard_egress(addresses):
+    hosts = {row["address"]: row for row in addresses}
+    with locked(ROOT / "operation.lock"):
+        peers = [node for node in nodes() if node["protocol"] == "wireguard" and node.get("kind") == "peer"
+                 and not node.get("peer_suspended") and not node.get("activation_pending")
+                 and node["address"] in hosts]
+        statuses = service_manager.exit_statuses(command, [peer["id"] for peer in peers])
+        for peer in peers:
+            status = statuses.get(peer["id"], {})
+            if not status.get("enabled"):
+                continue
+            try:
+                current = wireguard_peer_egress(peer["address"], hosts[peer["address"]])
+                marker = node_dir(peer) / "policy-owned"
+                saved = marker.read_text().strip() if marker.is_file() else ""
+                installed = json.loads(saved) if saved.startswith("{") else {
+                    key: peer[key] for key in ("interface", "gateway")
+                }
+                if not status.get("active") or installed != current:
+                    # Restart this peer's routing unit without replacing its keys or touching the parent tunnel.
+                    service(peer, "restart")
+            except (AgentError, OSError, ValueError) as error:
+                print(f"WireGuard egress reconciliation failed for {peer['id']}: {error}", file=sys.stderr, flush=True)
+
+
+async def watch_wireguard_addresses():
+    env = {**os.environ, "PATH": PATH, "LC_ALL": "C"}
+    if getattr(sys, "frozen", False):
+        env.pop("LD_LIBRARY_PATH", None)
+        if "LD_LIBRARY_PATH_ORIG" in env:
+            env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+    previous = None
+    while True:
+        monitor = None
+        try:
+            monitor = await asyncio.create_subprocess_exec("ip", "-4", "monitor", "address",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
+            initial = await asyncio.to_thread(inventory)
+            baseline = {(row["interface"], row["address"]) for row in initial}
+            if previous is not None and baseline != previous:
+                await asyncio.to_thread(reconcile_wireguard_egress, initial)
+            previous = baseline
+            while await monitor.stdout.readline():
+                # Allow the host network manager to finish changing routes.
+                await asyncio.sleep(1)
+                addresses = await asyncio.to_thread(inventory)
+                current = {(row["interface"], row["address"]) for row in addresses}
+                if current != previous:
+                    await asyncio.to_thread(reconcile_wireguard_egress, addresses)
+                    previous = current
+        except (AgentError, OSError, ValueError) as error:
+            print(f"WireGuard address monitor: {error}", file=sys.stderr, flush=True)
+        finally:
+            if monitor is not None and monitor.returncode is None:
+                try:
+                    monitor.terminate()
+                except ProcessLookupError:
+                    pass
+                await monitor.communicate()
+        await asyncio.sleep(5)
+
+
 def serve_http():
     config = load_config()
     config["_STATE_ROOT"] = str(ROOT)
@@ -1699,7 +1765,7 @@ def serve_http():
 
     update = start_agent_update if BINARY.is_file() and Path(sys.executable).resolve() == BINARY else None
     asyncio.run(http_service.run(config, ROOT / "https.pem", ROOT / "https.key", operation, AgentError, ready,
-                                 version=agent_version(), start_update=update))
+                                 version=agent_version(), start_update=update, monitor=watch_wireguard_addresses))
 
 
 def stop_http():

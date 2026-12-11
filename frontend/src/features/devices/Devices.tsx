@@ -1,3 +1,5 @@
+import { Icon } from '../../shared/Icon';
+import { Gamepad2, Monitor, Network, Smartphone, Tablet, Tv, type LucideIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AddClientModal } from './AddClientModal';
 import type { ClientCardData, ClientPanelBridge, ClientPanelSnapshot, ClientPeer } from './types';
@@ -34,22 +36,20 @@ function useClientSnapshot() {
 }
 
 function DeviceIcon({ host }: { host: string }) {
-  const patterns: [RegExp, string, string][] = [
-    [/iphone|android|galaxy|samsung|pixel|xiaomi|redmi|huawei|s\d{2}[- ]?ultra/i, 'گوشی، بر اساس نام دستگاه', 'M7 2h10v20H7z M11 18h2'],
-    [/ipad|tablet/i, 'تبلت، بر اساس نام دستگاه', 'M4 3h16v18H4z M10 17h4'],
-    [/xbox|playstation|ps[45]|nintendo/i, 'کنسول بازی، بر اساس نام دستگاه', 'M7 8h10l4 5-2 5-4-3H9l-4 3-2-5z M8 10v4 M6 12h4 M15 12h.01 M18 12h.01'],
-    [/macbook|laptop|desktop|windows|thinkpad|imac/i, 'رایانه، بر اساس نام دستگاه', 'M3 4h18v13H3z M12 17v4 M8 21h8'],
-    [/smart.?tv|bravia|chromecast/i, 'تلویزیون، بر اساس نام دستگاه', 'M3 6h18v13H3z M8 3l4 3 4-3'],
+  const patterns: [RegExp, string, LucideIcon][] = [
+    [/iphone|android|galaxy|samsung|pixel|xiaomi|redmi|huawei|s\d{2}[- ]?ultra/i, 'گوشی، بر اساس نام دستگاه', Smartphone],
+    [/ipad|tablet/i, 'تبلت، بر اساس نام دستگاه', Tablet],
+    [/xbox|playstation|ps[45]|nintendo/i, 'کنسول بازی، بر اساس نام دستگاه', Gamepad2],
+    [/macbook|laptop|desktop|windows|thinkpad|imac/i, 'رایانه، بر اساس نام دستگاه', Monitor],
+    [/smart.?tv|bravia|chromecast/i, 'تلویزیون، بر اساس نام دستگاه', Tv],
   ];
   const match = patterns.find(([pattern]) => pattern.test(host));
   const label = match?.[1] ?? 'دستگاه شبکه';
-  const path = match?.[2] ?? 'M3 8h18v8H3z M7 12h.01 M11 12h.01 M15 12h2';
+  const DeviceGlyph = match?.[2] ?? Network;
 
   return (
     <span className="client-device-icon" title={label} aria-label={label} role="img">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d={path} />
-      </svg>
+      <DeviceGlyph size={18} strokeWidth={1.7} aria-hidden="true" />
     </span>
   );
 }
@@ -78,13 +78,6 @@ function IconButton({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const paths = {
-    game: 'M7 8h10l4 5-2 5-4-3H9l-4 3-2-5z M8 10v4 M6 12h4 M15 12h.01 M18 12h.01',
-    ping: 'M2 12h5l3-7 4 14 3-7h5',
-    restart: 'M20 7v5h-5 M20 12a8 8 0 1 0-2 5',
-    power: 'M12 2v10 M6 5a9 9 0 1 0 12 0',
-  };
-
   return (
     <button
       type="button"
@@ -108,9 +101,7 @@ function IconButton({
         }
       }}
     >
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d={paths[icon]} />
-      </svg>
+      <Icon name={icon} />
     </button>
   );
 }
@@ -219,6 +210,7 @@ function PeerPicker({
       <button ref={buttonRef} type="button" className={`peer-picker-btn${current?.disabled || (value === assigned && assignedDisabled) ? ' is-down' : ''}`} aria-expanded={open} aria-haspopup="listbox" disabled={busy} onClick={toggle}>
         <span className="peer-picker-name">{current?.label ?? (value === assigned ? assignedLabel : value || 'اینترنت عادی')}</span>
         <span className="peer-picker-meta">{current?.meta ?? (value === assigned ? assignedMeta : value ? 'اطلاعات Peer در فهرست فعلی موجود نیست' : 'بدون مولواد')}{value !== assigned ? ' · اعمال نشده' : ''}</span>
+        <Icon name="chevron" size={15} className="peer-picker-chevron" />
       </button>
       <div ref={menuRef} className="peer-picker-menu" hidden={!open}>
         <input ref={searchRef} type="search" className="peer-picker-search" aria-label="جست‌وجوی peer" placeholder="کشور، شهر یا نام peer" value={query} onChange={(event) => setQuery(event.currentTarget.value)} onKeyDown={(event) => {
@@ -292,9 +284,9 @@ function DeviceCard({
       <div className="client-addresses" dir="ltr"><strong>{client.ip}</strong><span>{client.mac}</span></div>
       <p className="client-modem" data-empty={!client.modem}>{client.modem ? `مودم · ${client.modem}` : 'بدون مودم'}</p>
       <div className="client-metrics">
-        <div><span>دانلود</span><strong dir="ltr" className="speed-down">⬇ {client.downloadSpeed}</strong></div>
-        <div><span>آپلود</span><strong dir="ltr" className="speed-up">⬆ {client.uploadSpeed}</strong></div>
-        <div className="client-session"><span>{client.connections} کانکشن ثبت‌شده</span><strong dir="ltr">⬇ {client.download} / ⬆ {client.upload}</strong></div>
+        <div><span>دانلود</span><strong dir="ltr" className="speed-down"><Icon name="down" size={13} className="inline-icon" /> {client.downloadSpeed}</strong></div>
+        <div><span>آپلود</span><strong dir="ltr" className="speed-up"><Icon name="up" size={13} className="inline-icon" /> {client.uploadSpeed}</strong></div>
+        <div className="client-session"><span>{client.connections} کانکشن ثبت‌شده</span><strong dir="ltr"><Icon name="down" size={13} className="inline-icon" /> {client.download} / <Icon name="up" size={13} className="inline-icon" /> {client.upload}</strong></div>
       </div>
       <PeerPicker ip={client.ip} assigned={client.assigned} assignedLabel={client.assignedLabel} assignedMeta={client.assignedMeta} assignedDisabled={client.assignedDisabled} value={selected} peers={peers} busy={busy} onChange={onSelection} />
       <p className="client-change-status" role="status">{status}</p>
@@ -432,7 +424,7 @@ export function Devices() {
         </div>
       </div>
       <details className="client-filters" open>
-        <summary>جست‌وجوی پیشرفته</summary>
+        <summary>جست‌وجوی پیشرفته<Icon name="chevron" size={15} className="summary-chevron" /></summary>
         <div className="client-filter-fields">
           <label>جست‌وجو<input type="search" placeholder="نام، IP، MAC یا نام peer" value={query} onChange={(event) => setQuery(event.currentTarget.value)} /></label>
           <label>مسیر اینترنت

@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { DesktopUpdate } from '../desktop-update/DesktopUpdate';
 import type { SessionSnapshot } from './types';
@@ -45,7 +46,7 @@ export function SessionHeader() {
               setOpen(false);
               summary.current?.focus();
             }}>
-            <summary ref={summary}><strong id="loggedUserLabel">{session.username || 'admin'}</strong></summary>
+            <summary ref={summary}><strong id="loggedUserLabel">{session.username || 'admin'}</strong><Icon name="chevron" size={15} className="summary-chevron" /></summary>
             <div className="account-actions" onClick={event => {
               if (event.target instanceof Element && event.target.closest('button')) setOpen(false);
             }}>

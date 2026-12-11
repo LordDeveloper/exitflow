@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
@@ -174,7 +175,7 @@ function DiagnosticDialog({ requestedPeer, session, peers, onClose }: { requeste
       {fixable && <button type="button" className="warning compact" onClick={() => void run(true)}>اصلاح خودکار قوانین</button>}
     </div></fieldset></form>
     <div className="diag-summary" role={error ? 'alert' : 'status'}>{status}</div>
-    <div className="diag-checks">{checks.map((check) => <div className={`diag-check-item ${check.level}`} key={check.title}><span>{check.level === 'ok' ? '✓' : '!'}</span><div><strong>{check.title}</strong><div className="muted">{check.detail}</div></div></div>)}</div>
+    <div className="diag-checks">{checks.map((check) => <div className={`diag-check-item ${check.level}`} key={check.title}><span><Icon name={check.level === 'ok' ? 'check' : 'alert'} size={15} /></span><div><strong>{check.title}</strong><div className="muted">{check.detail}</div></div></div>)}</div>
     <div className="muted" role="status">{traceStatus}</div>
     <div className="table-wrap" style={{ maxHeight: '36vh', border: '1px solid var(--border)' }}><table className="mtr-table"><thead><tr>{['Hop', 'IP / Host', 'Loss %', 'Sent', 'Last', 'Avg', 'Best', 'Worst'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>
       {hops.map((hop) => <tr key={hop.hop}><td>{hop.hop}</td><td>{hop.addr}</td><td className={hop.loss ? 'mtr-loss-high' : 'mtr-loss-ok'}>{hop.loss}%</td><td>{hop.sent}</td><td>{hop.last}</td><td>{hop.avg}</td><td>{hop.best}</td><td>{hop.worst}</td></tr>)}
@@ -201,7 +202,7 @@ function Modal({ id, titleId, title, close, compact = false, children }: { id: s
     document.addEventListener('keydown', keydown);
     return () => { document.removeEventListener('keydown', keydown); previous?.focus(); };
   }, [close]);
-  return createPortal(<div className="modal-backdrop" id={id} role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(event) => { if (event.target === event.currentTarget) close(); }}><div className="modal-card" style={compact ? { width: 'min(620px, 95vw)' } : undefined}><div className="modal-head"><h3 id={titleId}>{title}</h3><button ref={closeButton} type="button" className="ghost compact" onClick={close}>بستن ✕</button></div><div className="modal-body">{children}</div></div></div>, document.body);
+  return createPortal(<div className="modal-backdrop" id={id} role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(event) => { if (event.target === event.currentTarget) close(); }}><div className="modal-card" style={compact ? { width: 'min(620px, 95vw)' } : undefined}><div className="modal-head"><h3 id={titleId}>{title}</h3><button ref={closeButton} type="button" className="ghost compact" onClick={close}>بستن <Icon name="close" size={14} className="inline-icon" /></button></div><div className="modal-body">{children}</div></div></div>, document.body);
 }
 
 export function DiagnosticsModals() {

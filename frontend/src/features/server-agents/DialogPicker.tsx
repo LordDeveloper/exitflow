@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { useEffect, useId, useRef, useState } from 'react';
 
 export function DialogPicker({ options, value, disabled, onChange, label, placeholder, searchable = false, name }: {
@@ -50,6 +51,7 @@ export function DialogPicker({ options, value, disabled, onChange, label, placeh
       onClick={() => { setQuery(''); setOpen(current => !current); }}>
       <span className="peer-picker-name" dir="auto">{selected?.label || placeholder || label}</span>
       {selected?.detail && <span className="peer-picker-meta" dir="auto">{selected.detail}</span>}
+      <Icon name="chevron" size={15} className="peer-picker-chevron" />
     </button>
     {name && <input type="hidden" name={name} value={value} />}
     {open && <div className="peer-picker-menu">

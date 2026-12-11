@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChrBackupSession } from './types';
 
@@ -133,7 +134,7 @@ export function ChrBackup() {
 
   return (
     <details>
-      <summary>بکاپ تنظیمات خود CHR</summary>
+      <summary>بکاپ تنظیمات خود CHR<Icon name="chevron" size={15} className="summary-chevron" /></summary>
       <p className="muted">بکاپ بومی شامل DHCP، مسیرها، فایروال و تونل‌های روتر است. برای انتقال فایل <bdi>.backup</bdi> بین CHR و کامپیوتر، از <bdi>Files</bdi> در WinBox استفاده کنید.</p>
       <div className="backup-grid">
         <article className="backup-card">

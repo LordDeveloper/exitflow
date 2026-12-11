@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { assertCurrent, message, setDisabled } from './api';
 import { cards, cityKey, free, type RelayCard } from './model';
 import { bulk, change, deleteNode, install, restart } from './provisioning';
 import { setEgress } from './egress';
 import { RelayDialog, type RelayDialogRequest } from './RelayDialog';
-import { InterfaceIcon } from '../interfaces/InterfaceIcon';
+import { Icon } from '../../shared/Icon';
 import type { Relay, RelayNode, RelaySession, RelaySnapshot } from './types';
+
+const cardControls = 'button,input,select,a,summary,details,label';
 
 const empty: RelaySnapshot = { monitoring: false, busy: false, session: 0, ready: false, nodes: [], uplinks: [], upstream: '' };
 function bridge() {
@@ -36,6 +38,8 @@ export function RelaysPanel() {
   const lock = useRef(false);
   const mounted = useRef(true);
   const clickTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hold = useRef<{ id: number; x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const heldCard = useRef<HTMLElement | null>(null);
   const sessionId = useRef(snapshot.session);
 
   useEffect(() => {
@@ -59,6 +63,7 @@ export function RelaysPanel() {
     return () => {
       mounted.current = false;
       clearTimeout(clickTimer.current);
+      clearTimeout(hold.current?.timer);
       window.removeEventListener('exitflow:relays-update', update);
       window.removeEventListener('exitflow:relays-load', load);
       window.removeEventListener('exitflow:relays-status', notify);
@@ -125,9 +130,32 @@ export function RelaysPanel() {
     if (disabled || !node.name.startsWith('mv-wg-')) return;
     setSelected((current) => { const next = { ...current }; if (next[node.name]) delete next[node.name]; else next[node.name] = node.id; return next; });
   }
+  function cancelHold() {
+    clearTimeout(hold.current?.timer);
+    hold.current = null;
+  }
+  function startHold(event: PointerEvent<HTMLElement>, node: RelayNode | null) {
+    heldCard.current = null;
+    if (event.pointerType !== 'touch' || !event.isPrimary || disabled || !node?.name.startsWith('mv-wg-')
+      || (event.target as Element).closest(cardControls)) return;
+    cancelHold();
+    const card = event.currentTarget;
+    hold.current = {
+      id: event.pointerId, x: event.clientX, y: event.clientY,
+      timer: setTimeout(() => {
+        heldCard.current = card;
+        toggle(node);
+      }, 500),
+    };
+  }
+  function moveHold(event: PointerEvent<HTMLElement>) {
+    const current = hold.current;
+    if (current?.id === event.pointerId && Math.hypot(event.clientX - current.x, event.clientY - current.y) > 10) cancelHold();
+  }
   function bodyClick(event: MouseEvent<HTMLElement>, node: RelayNode | null, double: boolean) {
-    if (!node || (event.target as HTMLElement).closest('button,input,select,a,summary,details,label')) return;
+    if (!node || (event.target as Element).closest(cardControls)) return;
     clearTimeout(clickTimer.current);
+    if (heldCard.current === event.currentTarget) return;
     if (double) { event.preventDefault(); toggle(node); }
     else if (selection.length && event.detail === 1) clickTimer.current = setTimeout(() => toggle(node), 220);
   }
@@ -182,18 +210,32 @@ export function RelaysPanel() {
             const choices = card.city.relays.filter((relay) => free(relay, snapshot.nodes, node?.name));
             const current = card.city.relays.find((relay) => relay.ip && relay.ip === node?.peer?.endpoint && relay.publicKey === node.peer.publicKey);
             const chosen = choices.find((relay) => relay.name === picked[card.city.key]) || choices[0];
+            const selectable = node?.name.startsWith('mv-wg-');
             const presence = !node ? 'missing' : node.disabled ? 'off' : 'on';
             const installOne = (name: string) => run((session) => install(session, name));
-            const action = (label: string, callback: () => void, inactive = false, style = 'info', icon = 'route') => <button key={label} type="button" className={`relay-icon ${style}`} data-icon={icon} title={label} aria-label={`${label} ${node?.name || card.city.city}`} disabled={disabled || inactive} onClick={callback}><InterfaceIcon name={icon} /></button>;
-            return <section key={node?.name || card.city.key} className="relay-city" data-installed={Boolean(node)} data-presence={presence} data-selected={Boolean(node && selected[node.name])} aria-selected={node ? Boolean(selected[node.name]) : undefined} data-selectable={node?.name.startsWith('mv-wg-') || undefined} onMouseDown={(event) => { if (event.detail > 1 && !(event.target as HTMLElement).closest('button,input,select,label')) event.preventDefault(); }} onClick={(event) => bodyClick(event, node, false)} onDoubleClick={(event) => bodyClick(event, node, true)}>
+            const action = (label: string, callback: () => void, inactive = false, style = 'info', icon = 'route') => <button key={label} type="button" className={`relay-icon ${style}`} data-icon={icon} title={label} aria-label={`${label} ${node?.name || card.city.city}`} disabled={disabled || inactive} onClick={callback}><Icon name={icon} /></button>;
+            return <section key={node?.name || card.city.key} className="relay-city" data-installed={Boolean(node)} data-presence={presence} data-selected={Boolean(node && selected[node.name])} aria-selected={node ? Boolean(selected[node.name]) : undefined} data-selectable={selectable || undefined}
+              tabIndex={selectable && !disabled ? 0 : undefined}
+              onKeyDown={(event) => {
+                if (selectable && node && event.target === event.currentTarget && (event.key === ' ' || event.key === 'Enter')) {
+                  event.preventDefault();
+                  if (!event.repeat) toggle(node);
+                }
+              }}
+              onPointerDown={(event) => startHold(event, node)}
+              onPointerMove={moveHold}
+              onPointerUp={cancelHold}
+              onPointerCancel={cancelHold}
+              onContextMenu={(event) => { if (hold.current || heldCard.current === event.currentTarget) event.preventDefault(); }}
+              onMouseDown={(event) => { if (event.detail > 1 && !(event.target as HTMLElement).closest('button,input,select,label')) event.preventDefault(); }} onClick={(event) => bodyClick(event, node, false)} onDoubleClick={(event) => bodyClick(event, node, true)}>
               <header className="relay-city-header">{card.city.country && <Flag name={card.city.relays[0]?.name || ''} />}<h3>{[card.city.city, card.city.country].filter(Boolean).join(' · ')}</h3></header>
               <div className="relay-peer" data-presence={presence} data-health={node?.healthState}>
                 <div className="relay-peer-title"><strong dir="ltr">{node ? current?.name || node.name : chosen?.name || 'رلهٔ فعال موجود نیست'}</strong><span className="relay-state">{node?.state || (snapshot.ready ? 'نصب نشده' : 'روتر متصل نیست')}</span></div>
                 <span className="relay-meta relay-endpoint" dir="ltr">{node ? node.endpoint || current?.ip || node.peer?.endpoint : chosen?.ip}</span>
                 {node?.name.startsWith('mv-wg-') && <label className="uplink-modem"><span>خروجی</span><select dir="ltr" aria-label={'خروجی ' + node.name} value={node.exit} disabled={disabled} onChange={(event) => { const value = event.target.value; void run((session) => setEgress(session, node.name, value, node.exit, snapshot.uplinks)); }}><option value="">مسیر پیش‌فرض</option>{snapshot.uplinks.map((value) => <option key={value}>{value}</option>)}{node.exit && !snapshot.uplinks.includes(node.exit) && <option value={node.exit}>{node.exit} (در دسترس نیست)</option>}</select><small>{node.exitNote}</small></label>}
-                {node && <><div className="relay-metrics"><div><span>آخرین هندشیک</span><strong>{node.handshake}</strong></div><div><strong>{node.clients}</strong><span>کلاینت‌ها</span></div><div className="relay-metric-wide"><strong>{node.latency}</strong><span>آخرین پینگ</span></div></div><div className="relay-traffic"><div className="relay-rx"><span>↓ دریافت</span><strong dir="ltr">{node.rxSpeed}</strong><small dir="ltr">{node.rx}</small></div><div className="relay-tx"><span>↑ ارسال</span><strong dir="ltr">{node.txSpeed}</strong><small dir="ltr">{node.tx}</small></div></div></>}
+                {node && <><div className="relay-metrics"><div><span>آخرین هندشیک</span><strong>{node.handshake}</strong></div><div><strong>{node.clients}</strong><span>کلاینت‌ها</span></div><div className="relay-metric-wide"><strong>{node.latency}</strong><span>آخرین پینگ</span></div></div><div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دریافت</span><strong dir="ltr">{node.rxSpeed}</strong><small dir="ltr">{node.rx}</small></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> ارسال</span><strong dir="ltr">{node.txSpeed}</strong><small dir="ltr">{node.tx}</small></div></div></>}
                 <footer className="relay-actions">
-                   {node && <>{action(node.disabled ? 'فعال' : 'غیرفعال', () => { void run((session) => setDisabled(session, node.name, !node.disabled)); }, false, 'info', 'power')}{action('تست لحظه‌ای ارتباط', () => { void run(async (session) => { const text = await session.test(node.name); bridge().toast('تست پینگ · ' + node.name, text); return text; }); }, node.disabled, 'info', 'ping')}{action('تست ترافیک', () => { void run(async (session) => { const text = await session.test(node.name, true); bridge().toast('تست ترافیک · ' + node.name, text); return text; }); }, node.disabled, 'info', 'traffic')}{action('MTR و عیب‌یابی', () => bridge().diagnose(node.name), false, 'info', 'trace')}{action('راه‌اندازی مجدد', () => { void run((session) => restart(session, node.name)); }, node.disabled, 'warning', 'restart')}{node.name.startsWith('mv-wg-') && action('حذف', () => { void run((session) => deleteNode(session, node), 'با حذف این رله، تخصیص کلاینت‌های آن پاک می‌شود. ادامه می‌دهید؟', true); }, false, 'danger', 'remove')}{node.name.startsWith('mv-wg-') && action(selected[node.name] ? 'لغو انتخاب' : 'انتخاب', () => toggle(node), false, 'info', 'route')}</>}
+                   {node && <>{action(node.disabled ? 'فعال' : 'غیرفعال', () => { void run((session) => setDisabled(session, node.name, !node.disabled)); }, false, 'info', 'power')}{action('تست لحظه‌ای ارتباط', () => { void run(async (session) => { const text = await session.test(node.name); bridge().toast('تست پینگ · ' + node.name, text); return text; }); }, node.disabled, 'info', 'ping')}{action('تست ترافیک', () => { void run(async (session) => { const text = await session.test(node.name, true); bridge().toast('تست ترافیک · ' + node.name, text); return text; }); }, node.disabled, 'info', 'traffic')}{action('MTR و عیب‌یابی', () => bridge().diagnose(node.name), false, 'info', 'trace')}{action('راه‌اندازی مجدد', () => { void run((session) => restart(session, node.name)); }, node.disabled, 'warning', 'restart')}{node.name.startsWith('mv-wg-') && action('حذف', () => { void run((session) => deleteNode(session, node), 'با حذف این رله، تخصیص کلاینت‌های آن پاک می‌شود. ادامه می‌دهید؟', true); }, false, 'danger', 'remove')}</>}
                    {snapshot.ready && choices.length > 0 && (!node || node.peer) && (node ? choices.some((relay) => relay.name !== current?.name) && action('تغییر رله', () => choose('تغییر رله', node.name, choices, current?.name || choices[0]!.name, (name) => name === current?.name ? Promise.resolve() : run((session) => change(session, node, choices.find((relay) => relay.name === name)!))), false, 'info', 'swap') : <>{action('انتخاب رله', () => choose('انتخاب رله', 'رله‌ای که به عنوان نود نصب می‌شود', choices, chosen?.name || '', async (name) => { setPicked((values) => ({ ...values, [card.city.key]: name })); }), false, 'info', 'route')}{action('نصب رلهٔ انتخاب‌شده', () => { if (chosen) void installOne(chosen.name); }, !chosen, 'success', 'install')}</>)}
                    {card.installMore && action('نصب رلهٔ آزاد', () => { if (card.free.length === 1) void installOne(card.free[0]!.name); else choose('نصب رله', 'رلهٔ آزاد به عنوان نود جدید نصب می‌شود', card.free, card.free[0]!.name, installOne); }, false, 'success', 'install')}
                    {card.extract && action('استخراج شهر', () => extract(card), false, 'success', 'extract')}

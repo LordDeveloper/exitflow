@@ -226,7 +226,6 @@
         .relay-country-picker { position: relative; min-width: 0; }
         .relay-country-picker summary, .relay-country-options button { display: flex; align-items: center; gap: 8px; cursor: pointer; }
         .relay-country-picker summary { border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: #101a28; }
-        .relay-country-picker summary::after { content: '▾'; margin-inline-start: auto; }
         .relay-country-options { position: absolute; z-index: 5; inset-inline: 0; top: 100%; max-height: 240px; overflow: auto; background: #101a28; border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
         .relay-country-options button { width: 100%; background: transparent; padding: 7px; text-align: start; }
         .relay-country-options button:focus-visible, .relay-country-options button[aria-pressed="true"] { background: #253850; }
@@ -309,7 +308,6 @@
         .relay-icon[data-icon="start"],
         .relay-icon[data-icon="add"] { background: #1e3328; color: #d8f3e4; border-color: #35664c; }
         #chrDhcpServers .relay-icon[data-icon="power"][aria-pressed="true"],
-        #chrDhcpServers .relay-icon[data-icon="route"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
         .dhcp-subhead { margin: 18px 0 0; font-size: 15px; }
         #chrLanDhcpForm { margin-top: 12px; }
         .relay-icon[data-icon="ping"] { background: #1d3532; color: #b7efe3; border-color: #2f6b62; }
@@ -318,6 +316,7 @@
         .relay-icon[data-icon="repair"],
         .relay-icon[data-icon="restart"] { background: #3a2e22; color: #ffd7a8; border-color: #6a4e30; }
         .relay-icon[data-icon="edit"], .relay-icon[data-icon="swap"], .relay-icon[data-icon="game"], .relay-icon[data-icon="route"] { background: #243044; color: #d5e2f7; border-color: #3d5270; }
+        .relay-icon[data-icon="route"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
         .relay-change-card { width: min(460px, 96vw); }
         #relayChangeModal .modal-head h3 { color: #d5eee4; }
         .relay-change-list { display: grid; gap: 8px; max-height: min(50vh, 420px); overflow: auto; }
@@ -707,7 +706,7 @@
             appearance: none;
             min-width: 0;
             padding-inline: 10px 32px;
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239db9d8' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239db9d8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
             background-repeat: no-repeat;
             background-position: left 9px center;
             color-scheme: dark;

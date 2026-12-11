@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.7",
+    "lucide-react": "1.90.0",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "zustand": "5.1.0"

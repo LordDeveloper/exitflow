@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import type { PathChoice, SstpEditorData } from './types';
 
@@ -47,7 +48,7 @@ export function SstpEditor({ data, busy, status, close, save }: {
         }}><option value="">انتخاب خروجی</option>{data.uplinks.map((name) => <option key={name}>{name}</option>)}</select><small>پورتی که روتر از طریق آن به مودم یا اینترنت وصل است.</small></label>
         <label className="sstp-wide">آدرس مودم یا دروازهٔ اینترنت<input name="gateway" required dir="ltr" placeholder="192.168.1.1" value={String(values.gateway ?? '')} onChange={(event) => setValues({ ...values, gateway: event.currentTarget.value })} /><small role="status">{pathHint}</small></label>
       </div>
-      <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}><summary>تنظیمات پیشرفته و امنیت</summary><p className="muted">مقادیر اتصال و مسیر مستقیم روتر را در صورت نیاز تغییر دهید.</p><div className="sstp-fields">
+      <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}><summary>تنظیمات پیشرفته و امنیت<Icon name="chevron" size={15} className="summary-chevron" /></summary><p className="muted">مقادیر اتصال و مسیر مستقیم روتر را در صورت نیاز تغییر دهید.</p><div className="sstp-fields">
         {text('name', 'نام اینترفیس', { required: true, pattern: '[A-Za-z0-9._\\-]{1,30}', dir: 'ltr', readOnly: Boolean(data.id) })}
         {text('port', 'پورت TCP', { required: true, type: 'number', min: 1, max: 65535 })}
         <label>احراز هویت<select name="auth" value={String(values.auth ?? 'mschap2')} onChange={(event) => setValues({ ...values, auth: event.currentTarget.value })}>{['mschap2', 'chap', 'pap', 'mschap1'].map((name) => <option key={name} value={name}>{name.toUpperCase()}</option>)}</select></label>

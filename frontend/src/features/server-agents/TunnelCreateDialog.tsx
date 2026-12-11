@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { DialogPicker } from './DialogPicker';
@@ -145,7 +146,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
         </div>
         <label>دروازهٔ اینترنت <input name="gateway" dir="ltr" placeholder="192.168.1.1" required disabled={busy} value={gateway} onChange={(event) => setGateway(event.currentTarget.value)} /></label>
       </div><small>مسیر اتصال روتر به سرور؛ از مسیر فعال اینترنت تشخیص داده می‌شود و قابل تغییر است.</small></div>}
-      <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}><summary>تنظیمات اختیاری اتصال</summary><div className="tunnel-fields">
+      <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}><summary>تنظیمات اختیاری اتصال<Icon name="chevron" size={15} className="summary-chevron" /></summary><div className="tunnel-fields">
         {(serverInterface || managedPeer) && <>
           <label>Endpoint اتصال CHR<input name="endpoint" dir="ltr" maxLength={253}
             placeholder={defaults?.endpoint ?? 'تشخیص خودکار'} disabled={busy || locked} />

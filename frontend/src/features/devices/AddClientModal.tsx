@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AddClientRequest, ClientPanelSnapshot } from './types';
@@ -65,7 +66,7 @@ function AddClientForm({ request, snapshot, onClose }: {
       <div className="modal-card">
         <div className="modal-head">
           <h3 id="addClientTitle">افزودن کلاینت به {request.label}</h3>
-          <button type="button" className="ghost compact" onClick={onClose}>بستن ✕</button>
+          <button type="button" className="ghost compact" onClick={onClose}>بستن <Icon name="close" size={14} className="inline-icon" /></button>
         </div>
         <div className="modal-body">
           <p className="muted">دستگاهی را انتخاب کنید تا مسیر اینترنتش به «{request.label}» تغییر کند.</p>

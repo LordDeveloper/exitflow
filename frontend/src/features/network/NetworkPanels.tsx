@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DnsPicker, dnsPresets, resolveDns } from './DnsPicker';
@@ -102,15 +103,15 @@ export function ModemsPanel() {
         if (name !== null) void window.exitflowNetwork?.action('rename', snapshot.session, { key: modem.key, name });
       }}>{modem.name}</button></div><span className="badge">{modem.selected ? 'مودم پیش‌فرض' : modem.down ? 'قطع' : modem.seen ? 'آماده' : 'بدون همسایه'}</span></header>
       <div className="relay-meta">{modem.seen ? 'همسایه دیده شد' : 'همسایه دیده نشد'} · {modem.subnet}</div><div className="relay-metrics">{[[modem.port, 'پورت مودم'], [modem.gateway, 'گیت‌وی'], [modem.address, 'آدرس CHR'], [modem.dhcpEgress ? 'فعال' : '—', 'خروجی DHCP']].map(([value, label]) => <div key={label}><strong dir="ltr">{value}</strong><span>{label}</span></div>)}</div>
-      <div className="relay-traffic"><div className="relay-rx"><span>↓ دانلود</span><strong>{modem.download}</strong></div><div className="relay-tx"><span>↑ آپلود</span><strong>{modem.upload}</strong></div><small className="modem-rate-note" hidden={!modem.rateNote}>{modem.rateNote}</small></div>
+      <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دانلود</span><strong>{modem.download}</strong></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> آپلود</span><strong>{modem.upload}</strong></div><small className="modem-rate-note" hidden={!modem.rateNote}>{modem.rateNote}</small></div>
       <footer className="relay-actions">{([
-        ['ping', 'پینگ اینترنت این مودم (8.8.8.8)', 'M2 12h5l3-7 4 14 3-7h5'],
-        ['route', 'خروجی اینترنت از این مودم', 'M4 19h5a6 6 0 0 0 6-6V5 M10 10l5-5 5 5 M4 15v8'],
-        ['repair', 'تعمیر مودم', 'M14.7 6.3a4 4 0 0 0-5.2 5.2l-5.9 5.9a2.1 2.1 0 0 0 3 3l5.9-5.9a4 4 0 0 0 5.2-5.2l-2.8 2.8-3-3z'],
-        ['remove', 'حذف مودم', 'M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7'],
-      ] as const).map(([name, label, path]) => <button key={name} type="button" className="relay-icon" data-icon={name} title={label} aria-label={label} aria-pressed={name === 'route' ? modem.selected : undefined} disabled={disabled} onClick={() => action(name, modem.key)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path} /></svg></button>)}</footer>
+        ['ping', 'پینگ اینترنت این مودم (8.8.8.8)'],
+        ['route', 'خروجی اینترنت از این مودم'],
+        ['repair', 'تعمیر مودم'],
+        ['remove', 'حذف مودم'],
+      ] as const).map(([name, label]) => <button key={name} type="button" className="relay-icon" data-icon={name} title={label} aria-label={label} aria-pressed={name === 'route' ? modem.selected : undefined} disabled={disabled} onClick={() => action(name, modem.key)}><Icon name={name} /></button>)}</footer>
     </article>) : <p className="dhcp-empty">{snapshot.empty}</p>}</div></section>
-    {open && createPortal(<div className="modal-backdrop" id="modemAddModal" role="dialog" aria-modal="true" aria-labelledby="modemAddTitle" onClick={event => { if (event.target === event.currentTarget) close(); }}><div className="modal-card" ref={dialog}><div className="modal-head"><h3 id="modemAddTitle">افزودن مودم</h3><button type="button" className="ghost compact" disabled={disabled} onClick={close}>بستن ✕</button></div>
+    {open && createPortal(<div className="modal-backdrop" id="modemAddModal" role="dialog" aria-modal="true" aria-labelledby="modemAddTitle" onClick={event => { if (event.target === event.currentTarget) close(); }}><div className="modal-card" ref={dialog}><div className="modal-head"><h3 id="modemAddTitle">افزودن مودم</h3><button type="button" className="ghost compact" disabled={disabled} onClick={close}>بستن <Icon name="close" size={14} className="inline-icon" /></button></div>
       <form onSubmit={event => { event.preventDefault(); if (disabled || submitted.current || !window.exitflowNetwork) return; submitted.current = true; setPending(true); setAttempted(true); const captured = snapshot.session; void window.exitflowNetwork.action('add', captured, gateway.trim()).then(ok => { if (alive.current && captured === session.current && ok) { setOpen(false); setGateway(''); opener.current?.focus(); } }).finally(() => { submitted.current = false; if (alive.current) setPending(false); }); }}><div className="modal-body"><p className="muted">آدرس دسترسی مودم را وارد کنید. چون DHCP مودم خاموش است، یک آدرس موقت در همان شبکه ساخته می‌شود (برای ۱۹۲.۱۶۸.۲.۱ می‌شود ۱۹۲.۱۶۸.۲.۲۵۴). هر اینترفیسی که پینگ بدهد، همان پورت مودم ثبت می‌شود.</p><label className="field">آدرس دسترسی مودم<input ref={input} dir="ltr" placeholder="192.168.70.1" autoComplete="off" required disabled={disabled} value={gateway} onChange={event => setGateway(event.target.value)} /></label><p id="chrModemAddStatus" role="status">{attempted ? snapshot.addStatus : ''}</p></div><div className="relay-change-actions"><button type="submit" disabled={disabled}>افزودن مودم</button><button type="button" className="ghost" disabled={disabled} onClick={close}>انصراف</button></div></form>
     </div></div>, document.body)}
   </>;

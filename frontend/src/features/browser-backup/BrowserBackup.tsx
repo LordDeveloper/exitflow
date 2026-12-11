@@ -1,3 +1,4 @@
+import { Icon } from '../../shared/Icon';
 import { useState, type FormEvent } from 'react';
 import { applyBrowserBackup, exportBrowserBackup, restoreBrowserBackup } from './api';
 
@@ -83,13 +84,13 @@ export function BrowserBackup() {
       <h2>پشتیبان‌گیری Exitflow</h2>
       <div className="backup-grid">
         <article className="backup-card">
-          <span className="backup-icon" aria-hidden="true">↓</span>
+          <span className="backup-icon" aria-hidden="true"><Icon name="down" size={19} /></span>
           <h3>دانلود بکاپ</h3>
           <p className="muted">تنظیمات ذخیره‌شدهٔ پنل و کلیدهای Mullvad در فایل JSON فشرده قرار می‌گیرند. فایل را محرمانه نگه دارید.</p>
           <button type="button" disabled={busy} onClick={() => void handleDownload()}>دانلود <bdi>.json.gz</bdi></button>
         </article>
         <article className="backup-card">
-          <span className="backup-icon" aria-hidden="true">↑</span>
+          <span className="backup-icon" aria-hidden="true"><Icon name="up" size={19} /></span>
           <h3>بازیابی بکاپ</h3>
           <p className="muted">بازیابی، تنظیمات محلی فعلی پنل را با محتوای فایل جایگزین می‌کند.</p>
           <form onSubmit={(event) => void handleRestore(event)}>

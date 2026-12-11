@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AgentServer, AgentStatus, AgentSummary } from './types';
-import { InterfaceIcon } from '../interfaces/InterfaceIcon';
+import { Icon } from '../../shared/Icon';
 import { ServerEditDialog } from './ServerEditDialog';
 
 const connectionLabels = {
@@ -154,14 +154,14 @@ export function ServerAgentsPanel() {
                 setSelected(server.id);
                 bridge.select(server.id);
                 void run(async () => summary(await bridge.refresh(server.id)));
-              }}><InterfaceIcon name="route" /></button>
+              }}><Icon name="route" /></button>
             <button type="button" className="relay-icon" data-icon="edit" aria-label="ویرایش" title="ویرایش"
-              disabled={busy} onClick={() => setEditing(server)}><InterfaceIcon name="edit" /></button>
+              disabled={busy} onClick={() => setEditing(server)}><Icon name="edit" /></button>
             <button type="button" className="relay-icon" data-icon="restart" aria-label="بررسی دوباره" title="بررسی دوباره"
               disabled={busy} onClick={() => {
                 setCheckCycle(cycle => cycle + 1);
                 void run(async () => summary(await bridge.refresh(server.id)));
-              }}><InterfaceIcon name="restart" /></button>
+              }}><Icon name="restart" /></button>
             <button type="button" className="relay-icon" data-icon="install" aria-label="به‌روزرسانی ایجنت"
               disabled={busy || !info?.can_update}
               title={connection === 'connected' && !info?.can_update ? 'برای فعال‌کردن این گزینه، ایجنت را یک‌بار از روی سرور به‌روزرسانی کنید.' : 'به‌روزرسانی ایجنت'}
@@ -169,14 +169,14 @@ export function ServerAgentsPanel() {
                 await bridge.updateAgent(server.id);
                 setCheckCycle(cycle => cycle + 1);
                 return 'درخواست به‌روزرسانی ایجنت برای «' + server.label + '» ثبت شد. نسخه پس از برقراری ارتباط دوباره بررسی می‌شود.';
-              })}><InterfaceIcon name="install" /></button>
+              })}><Icon name="install" /></button>
             <button type="button" className="relay-icon" data-icon="remove" aria-label="برداشتن از فهرست" title="برداشتن از فهرست"
               disabled={busy} onClick={async () => {
                 const confirmed = await window.exitflowFeedback?.confirm(`سرور «${server.label}» از فهرست دسکتاپ برداشته شود؟`, {
                   title: 'برداشتن سرور', acceptLabel: 'برداشتن از فهرست', destructive: true,
                 });
                 if (confirmed) await run(async () => { await bridge.forget(server.id); return 'سرور از فهرست این داشبورد برداشته شد.'; });
-              }}><InterfaceIcon name="remove" /></button>
+              }}><Icon name="remove" /></button>
           </footer>
         </article>;
       })}</div>

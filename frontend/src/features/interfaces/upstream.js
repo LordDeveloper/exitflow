@@ -3,7 +3,7 @@ import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.
 import { endpointTag as relayEndpointRouteTag } from '../relays/state.js';
 
 export function register(runtime) {
-runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session = runtime.interfaceToolSession(null)) {
+runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session = runtime.interfaceToolSession(null), modem = null) {
     const { apiFetch, apiList } = runtime.interfaceRequests(session);
     const [[interfaces, routes], peers, nats, mvips] = await Promise.all([
         runtime.readUplinks(session),
@@ -11,9 +11,12 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
         apiList('/ip/firewall/nat?.proplist=chain,action,out-interface,disabled,src-address,dst-address,src-address-list,dst-address-list'),
         apiList('/ip/firewall/address-list?list=MVIPs&.proplist=address,disabled')
     ]);
+    const gateway = modem ? runtime.modemKey(modem) : name;
+    const natInterface = modem?.iface || name;
+    const defaultTag = modem ? 'Exitflow mv2tr via modem' : runtime.upstreamRouteTag;
     const knownWireGuard = interfaces.some(iface => iface.name === name);
     const sstpConfigs = runtime.readSstp ? await runtime.readSstp(session).catch(error => {
-        if (!knownWireGuard) throw error;
+        if (!modem && !knownWireGuard) throw error;
         runtime.assertInterfaceSession?.(session);
         return new Map();
     }) : new Map();
@@ -23,15 +26,15 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
     if (isNodeOnlyPeer(selected) || isServerNodeInterface(selected)) {
         throw new Error('برای مسیر Mullvad، از Peer با حالت کل اینترنت IPv4 استفاده کنید.');
     }
-    if (/^mv-wg-/i.test(name) || (!sstp && !interfaces.some(iface => iface.name === name && !isTrue(iface.disabled)))) {
+    if (!modem && (/^mv-wg-/i.test(name) || (!sstp && !interfaces.some(iface => iface.name === name && !isTrue(iface.disabled))))) {
         throw new Error('یک اینترفیس WireGuard یا SSTP فعال انتخاب کنید.');
     }
     const uplinks = new Set(interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)
         && !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface)).map(iface => iface.name));
     for (const config of sstpInterfaces) uplinks.add(config.row.name);
-    const selectedPeers = sstp ? [{ 'endpoint-address': sstp.endpoint }] :
+    const selectedPeers = modem ? [] : sstp ? [{ 'endpoint-address': sstp.endpoint }] :
         peers.filter(peer => peer.interface === name && !isTrue(peer.disabled));
-    if (!selectedPeers.length) throw new Error('اینترفیس انتخاب‌شده باید حداقل یک Peer فعال داشته باشد.');
+    if (!modem && !selectedPeers.length) throw new Error('اینترفیس انتخاب‌شده باید حداقل یک Peer فعال داشته باشد.');
     const endpointsOf = peer => [peer['endpoint-address'], peer['current-endpoint-address']].map(ipOnly).filter(isIpv4);
     const relayOwners = new Map(peers.filter(peer => /^mv-wg-/.test(peer.interface) && !isTrue(peer.disabled))
         .flatMap(peer => endpointsOf(peer).map(ip => [ip + '/32', peer.interface])));
@@ -56,7 +59,7 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
     const moved = new Set(endpointRoutes);
     const endpointKeys = new Set(endpointRoutes.map(route => route['routing-table'] + ':' + normPrefix(route['dst-address'])));
     for (const prefix of relayPrefixes) endpointKeys.add('main:' + prefix);
-    const conflict = enabled.find(route => !moved.has(route) && route.gateway !== name
+    const conflict = enabled.find(route => !moved.has(route) && route.gateway !== gateway
         && endpointKeys.has(route['routing-table'] + ':' + normPrefix(route['dst-address'])));
     if (conflict) throw new Error(`مسیر ${conflict['dst-address']} از ${conflict.gateway} با خروجی انتخاب‌شده تداخل دارد.`);
     if (defaults.some(route => !uplinks.has(route.gateway) && route.comment !== runtime.upstreamRouteTag
@@ -69,17 +72,17 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
     const createdPaths = [];
     try {
         if (!nats.some(row => row.chain === 'srcnat' && row.action === 'masquerade'
-            && row['out-interface'] === name && !isTrue(row.disabled)
+            && row['out-interface'] === natInterface && !isTrue(row.disabled)
             && !['src-address', 'dst-address', 'src-address-list', 'dst-address-list'].some(key => row[key]))) {
             const created = await apiFetch('/ip/firewall/nat', 'PUT', {
-                chain: 'srcnat', action: 'masquerade', 'out-interface': name, comment: 'Exitflow Mullvad uplink'
+                chain: 'srcnat', action: 'masquerade', 'out-interface': natInterface, comment: 'Exitflow Mullvad uplink'
             });
             const id = asId(created);
             if (id) createdPaths.push('/ip/firewall/nat/' + assertId(id));
         }
         await runtime.ensureFibTable('mv2tr', session);
         const primary = defaults.find(route => route.comment === runtime.upstreamRouteTag)
-            || defaults.find(route => route.gateway === name) || defaults[0];
+            || defaults.find(route => route.gateway === gateway) || defaults[0];
         async function changeRoute(route, patch) {
             const path = runtime.uplinkRoutePath + '/' + assertId(route['.id']);
             const original = { gateway: route.gateway, comment: route.comment || '', disabled: isTrue(route.disabled) ? 'yes' : 'no', 'pref-src': route['pref-src'] || '' };
@@ -87,26 +90,29 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
             await apiFetch(path, 'PATCH', patch);
         }
         for (const route of endpointRoutes) {
-            if (route.gateway === name) continue;
-            const patch = { gateway: name };
-            if (String(route.comment || '').startsWith('Exitflow endpoint via modem ')) {
+            const patch = { gateway };
+            const prefix = normPrefix(route['dst-address']);
+            if (modem && route['routing-table'] === 'main' && relayPrefixes.has(prefix)) {
+                patch.comment = 'Exitflow endpoint via modem ' + ipOnly(prefix);
+            } else if (!modem && String(route.comment || '').startsWith('Exitflow endpoint via modem ')) {
                 patch.comment = relayEndpointRouteTag + relayOwners.get(normPrefix(route['dst-address']));
-                if (route['pref-src']) patch['pref-src'] = '';
             }
-            await changeRoute(route, patch);
+            if (route.gateway !== gateway && route['pref-src']) patch['pref-src'] = '';
+            if (route.gateway !== gateway || (patch.comment && route.comment !== patch.comment)) await changeRoute(route, patch);
         }
         for (const [prefix, owner] of relayOwners) {
             if (enabled.some(row => row['routing-table'] === 'main' && normPrefix(row['dst-address']) === prefix)) continue;
             const created = await apiFetch(runtime.uplinkRoutePath, 'PUT', {
-                'dst-address': prefix, 'routing-table': 'main', gateway: name, comment: relayEndpointRouteTag + owner
+                'dst-address': prefix, 'routing-table': 'main', gateway,
+                comment: modem ? 'Exitflow endpoint via modem ' + ipOnly(prefix) : relayEndpointRouteTag + owner
             });
             const id = asId(created);
             if (id) createdPaths.push(runtime.uplinkRoutePath + '/' + assertId(id));
         }
         if (primary) {
-            if (primary.gateway !== name || primary.comment !== runtime.upstreamRouteTag) {
-                const patch = { gateway: name, comment: runtime.upstreamRouteTag };
-                if (primary['pref-src'] && primary.comment === 'Exitflow mv2tr via modem') patch['pref-src'] = '';
+            if (primary.gateway !== gateway || primary.comment !== defaultTag) {
+                const patch = { gateway, comment: defaultTag };
+                if (primary['pref-src'] && (modem || primary.comment === 'Exitflow mv2tr via modem')) patch['pref-src'] = '';
                 await changeRoute(primary, patch);
             }
             for (const route of defaults.filter(route => route !== primary)) {
@@ -114,7 +120,7 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
             }
         } else {
             const created = await apiFetch(runtime.uplinkRoutePath, 'PUT', {
-                'dst-address': '0.0.0.0/0', 'routing-table': 'mv2tr', gateway: name, comment: runtime.upstreamRouteTag
+                'dst-address': '0.0.0.0/0', 'routing-table': 'mv2tr', gateway, comment: defaultTag
             });
             const id = asId(created);
             if (id) createdPaths.push(runtime.uplinkRoutePath + '/' + assertId(id));

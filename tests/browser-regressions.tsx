@@ -250,6 +250,7 @@ async function tunnelCreation() {
 }
 
 async function agentNodeLifecycle() {
+  const originalFeedback = window.exitflowFeedback;
   const originalServers = window.exitflowServers;
   const originalInterfaces = window.exitflowInterfaces;
   const servers = [
@@ -265,10 +266,15 @@ async function agentNodeLifecycle() {
     peer_slots: [{ parent_id: parent.id, address: peer.address, available: false },
       { parent_id: parent.id, address: '203.0.113.10', available: true }] });
   let request: Record<string, unknown> | undefined;
+  const removed: string[] = [];
+  window.exitflowFeedback = { ...originalFeedback, toast: () => {}, confirm: async () => true } as typeof window.exitflowFeedback;
   let load: (id: string) => Promise<AgentInventory> = async id => inventory(id === 'server-a' ? 'Node A' : 'Node B');
   window.exitflowServers = { ...originalServers, getServers: () => servers,
     read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id),
-    request: async (_id, fields) => { request = fields; } };
+    request: async (id, fields) => {
+      request = fields;
+      if (fields.action === 'remove') removed.push(id + ':' + fields.id);
+    } };
   const routerSnapshot = { session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
   let peerInterface: string | undefined;
   window.exitflowInterfaces = { ...originalInterfaces,
@@ -340,9 +346,18 @@ async function agentNodeLifecycle() {
     load = async () => inventory('Recovered node');
     await act(async () => retry.click());
     check(container.textContent?.includes('Recovered node') && !container.querySelector('[data-retry-nodes]'), 'Retry refreshes both registry and live inventories');
+    load = async id => id === 'server-a' ? { ...inventory('Empty node'), exits: [parent] } : inventory('Node with unlinked peer');
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="remove"]')!.click());
+    check(removed.join(',') === 'server-a:' + parent.id, 'Empty nodes can be deleted without removing any peers');
+    await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="remove"]')!.click());
+    check(removed.join(',') === ['server-a:' + parent.id, 'server-b:' + peer.id, 'server-b:' + parent.id].join(','),
+      'Unlinked server peers are deleted before their node');
+    check(!container.querySelector('.node-card'), 'Successfully removed nodes leave the inventory cards');
     results.push('Agent nodes preserve partial inventories, mark unavailable state and reject stale responses');
   } finally {
     await act(async () => root.render(null));
+    window.exitflowFeedback = originalFeedback;
     window.exitflowServers = originalServers;
     window.exitflowInterfaces = originalInterfaces;
   }

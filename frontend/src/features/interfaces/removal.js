@@ -1,4 +1,5 @@
-import { isTrue, isIpv4, ipOnly } from '../../shared/router/utilities.js';
+import { isTrue, isIpv4, ipOnly, normPrefix } from '../../shared/router/utilities.js';
+import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
 export function register(runtime) {
 runtime.confirmPanel = function confirmPanel(message, options = {}) {
@@ -10,21 +11,18 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
     const assignmentsPath = '/ip/firewall/address-list';
     const readAssignments = () => apiList(assignmentsPath + '?.proplist=.id,list,address,disabled');
     const [[interfaces, routes], peers, addresses, nats, assignments] = await Promise.all([
-        runtime.readUplinks(),
-        apiList(runtime.wireguardPeersPath + '?.proplist=.id,interface,comment,endpoint-address,endpoint-port'),
+        runtime.readUplinks(session),
+        apiList(runtime.wireguardPeersPath + '?.proplist=.id,interface,comment,endpoint-address,endpoint-port,disabled'),
         runtime.readInterfaceAddresses(target.name, false, session),
         apiList('/ip/firewall/nat?.proplist=.id,out-interface,comment'),
         readAssignments()
     ]);
     const iface = interfaces.find(row => row['.id'] === target['.id'] && row.name === target.name);
     if (!iface) throw new Error('اینترفیس تغییر کرده است. فهرست را دوباره باز کنید.');
-    const dependentRoutes = routes.filter(route => !isTrue(route.dynamic) && route.gateway === iface.name);
-    const activeMullvadRoute = dependentRoutes.some(route => !isTrue(route.disabled)
+    const routesViaTarget = rows => rows.filter(route => !isTrue(route.dynamic) && route.gateway === iface.name);
+    const needsHandoff = rows => routesViaTarget(rows).some(route => !isTrue(route.disabled)
         && (runtime.isMullvadDefaultRoute(route) || runtime.isDirectMullvadEndpointRoute(route)));
-    if (activeMullvadRoute
-        || (runtime.getMullvadUpstream(interfaces, routes) === iface.name && peers.some(peer => /^mv-wg-/.test(peer.interface)))) {
-        throw new Error('ابتدا مسیر پیش‌فرض مولواد را از روی کارت اینترفیس دیگری انتخاب کنید.');
-    }
+    const dependentRoutes = routesViaTarget(routes);
     const targetAssignments = rows => rows.filter(row => row.list === iface.name);
     const attached = targetAssignments(assignments);
     const affected = attached.filter(row => !isTrue(row.disabled));
@@ -34,7 +32,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
         + (affected.length ? ' با تأیید شما، کلاینت‌های متصل به این اینترفیس ابتدا به اینترنت عادی منتقل می‌شوند.' : '');
     if (!await runtime.confirmPanel(message, {
         title: 'حذف اینترفیس', acceptLabel: 'حذف اینترفیس', destructive: true,
-        items: routeDetails, detailLabel: 'این مسیرهای وابسته هم حذف می‌شوند.'
+        items: routeDetails, detailLabel: 'مسیرهای وابسته پس از بررسی منتقل یا حذف می‌شوند.'
     }) || !runtime.monitoring) return false;
 
     if (runtime.busy) throw new Error('پس از پایان تغییر مسیر کلاینت‌ها، دوباره تلاش کنید.');
@@ -54,6 +52,42 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
         const signature = rows => rows.map(row => JSON.stringify([row['.id'], row.address, isTrue(row.disabled)])).sort().join('|');
         if (signature(targetAssignments(current)) !== signature(attached)) {
             throw new Error('تخصیص کلاینت‌ها تغییر کرده است. برای بررسی و تأیید دوباره روی حذف بزنید.');
+        }
+        const [liveInterfaces, liveRoutes] = await runtime.readUplinks(session);
+        if (!liveInterfaces.some(row => row['.id'] === iface['.id'] && row.name === iface.name)) {
+            throw new Error('اینترفیس تغییر کرده است. فهرست را دوباره باز کنید.');
+        }
+        let remainingRoutes = liveRoutes;
+        if (needsHandoff(liveRoutes)) {
+            const candidates = liveInterfaces.filter(row => row.name !== iface.name
+                && !/^mv-wg-/i.test(row.name) && !isTrue(row.disabled) && !isNodeOnlyPeer(row)
+                && !isServerNodeInterface(row) && peers.some(peer => peer.interface === row.name && !isTrue(peer.disabled)));
+            const currentUpstream = runtime.getMullvadUpstream(liveInterfaces, liveRoutes);
+            const alternative = candidates.find(row => row.name === currentUpstream) || candidates[0];
+            if (alternative) {
+                await runtime.saveMullvadUpstream(alternative.name, session);
+            } else {
+                const [modems, policy, mainRoutes, ports] = await Promise.all([
+                    runtime.readIfaceModems(session),
+                    runtime.readIfaceModemPolicy(session),
+                    apiList('/ip/route?.proplist=dst-address,routing-table,gateway,immediate-gw,active,disabled,distance'),
+                    apiList('/interface?.proplist=name,type,disabled,running')
+                ]);
+                const activeDefault = mainRoutes.filter(route => (route['routing-table'] || 'main') === 'main'
+                    && normPrefix(route['dst-address']) === '0.0.0.0/0' && isTrue(route.active) && !isTrue(route.disabled))
+                    .sort((a, b) => Number(a.distance || 1) - Number(b.distance || 1))
+                    .map(runtime.parseRouteGateway).find(route => route?.iface && ports.some(port =>
+                        port.name === route.iface && ['ether', 'bridge', 'vlan'].includes(port.type)
+                        && !isTrue(port.disabled) && isTrue(port.running)));
+                const modem = runtime.modemByKey(modems, policy.fallback)
+                    || activeDefault || modems.find(row => row.seen);
+                if (!modem) throw new Error('مودم قابل‌استفاده‌ای برای انتقال مسیر پیش‌فرض Mullvad پیدا نشد.');
+                await runtime.saveMullvadUpstream('', session, modem);
+            }
+            [, remainingRoutes] = await runtime.readUplinks(session);
+            if (needsHandoff(remainingRoutes)) {
+                throw new Error('انتقال مسیر پیش‌فرض Mullvad تأیید نشد. حذف انجام نشد.');
+            }
         }
         if (attached.length) {
             runtime.uplinkStatus.textContent = 'در حال انتقال کلاینت‌ها به اینترنت عادی…';
@@ -75,7 +109,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
         runtime.assertInterfaceSession(session);
         await runtime.deleteIfaceModemRule(iface.name, undefined, session);
         await runtime.writeIfaceModemEntry('iface', iface.name, '', session);
-        for (const route of dependentRoutes) await deleteById(runtime.uplinkRoutePath, route['.id']);
+        for (const route of routesViaTarget(remainingRoutes)) await deleteById(runtime.uplinkRoutePath, route['.id']);
         runtime.forgetPeerPing(iface.name);
         runtime.forgetInterfacePing(iface.name);
         if (runtime.interfacePublicIps.delete(iface.name)) runtime.saveInterfacePublicIps();

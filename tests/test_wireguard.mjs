@@ -13,6 +13,7 @@ import { register as dnsCleanup } from '../frontend/src/features/interfaces/dns-
 import { register as dnsGame } from '../frontend/src/features/interfaces/dns-game-routing.js';
 import { register as catalog } from '../frontend/src/features/interfaces/catalog-runtime.js';
 import { register as upstream } from '../frontend/src/features/interfaces/upstream.js';
+import { register as removal } from '../frontend/src/features/interfaces/removal.js';
 import { register as upstreamModel } from '../frontend/src/features/interfaces/upstream-model.js';
 import { register as clientModel } from '../frontend/src/features/devices/client-model.js';
 import { createDevicePeerPath } from '../frontend/src/features/devices/peerPath.js';
@@ -80,6 +81,53 @@ test('a real managed CHR peer remains a valid Mullvad uplink', async () => {
   assert.ok(f.tables.get(nat).some(row => row['out-interface'] === realPeer.name));
   assert.ok(f.tables.get('/ip/route').some(row => row.gateway === realPeer.name));
 });
+
+for (const next of ['wireguard', 'modem', 'none']) {
+  test(`deleting a WireGuard peer with ${next} as the Mullvad replacement`, async () => {
+    const routePath = '/ip/route';
+    const alt = { ...iface, '.id': '*C', name: 'another-exit' };
+    const tag = 'Exitflow Mullvad upstream';
+    const endpoint = { '.id': '*E', 'routing-table': 'main', 'dst-address': '198.51.100.8/32',
+      gateway: iface.name, comment: 'Mullvad endpoint via exit' };
+    const currentDefault = { '.id': '*D', 'routing-table': 'mv2tr', 'dst-address': '0.0.0.0/0',
+      gateway: next === 'none' ? alt.name : iface.name, comment: tag };
+    const routes = next === 'none' ? [currentDefault] : [currentDefault, endpoint];
+    const f = fixture({ [wg]: next === 'modem' ? [iface] : [iface, alt], [wg + '/peers']: [
+      { ...peer, 'endpoint-address': '203.0.113.8' },
+      { ...peer, '.id': '*F', interface: alt.name, 'endpoint-address': '203.0.113.9' },
+      { ...peer, '.id': '*10', interface: 'mv-wg-relay', 'endpoint-address': '198.51.100.8' },
+    ], [routePath]: routes });
+    removal(f.runtime);
+    Object.assign(f.runtime, {
+      upstreamRouteTag: tag,
+      setBusy(value) { this.busy = value; },
+      isDirectMullvadEndpointRoute: row => row.comment === endpoint.comment,
+      readIfaceModems: async () => [{ gateway: '192.168.2.1', iface: 'ether1', seen: true }],
+      modemByKey: () => null,
+      modemKey: row => row.gateway + '%' + row.iface,
+      parseRouteGateway: () => null,
+      disableLegacyRelayFailover: async () => {},
+      serverExitsForRemoval: async () => [],
+      removeServerExits: async () => {},
+      deleteIfaceModemRule: async () => {},
+      forgetPeerPing() {}, forgetInterfacePing() {},
+      interfacePublicIps: new Map(), peerTrafficTests: new Map(),
+      removeConsoleDns: async () => {}, refreshAll: async () => {},
+    });
+    f.runtime.confirmPanel = async () => false;
+    assert.equal(await f.runtime.removeUplink(iface, f.session), false);
+    assert.ok(f.calls.every(call => call.method === 'GET'));
+    f.runtime.confirmPanel = async () => true;
+    const target = next === 'modem' ? '192.168.2.1%ether1' : alt.name;
+    f.runtime.removeServerExits = async () => {
+      assert.equal(f.tables.get(routePath).find(row => row['.id'] === '*D').gateway, target);
+    };
+    assert.equal(await f.runtime.removeUplink(iface, f.session), true);
+    assert.ok(!f.tables.get(wg).some(row => row.name === iface.name));
+    assert.ok(f.tables.get(routePath).every(row => row.gateway === target));
+    if (next === 'none') assert.ok(!f.calls.some(call => call.method === 'PATCH'));
+  });
+}
 
 function fixture(seed = {}) {
   const tables = new Map(Object.entries(structuredClone(seed)));

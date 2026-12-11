@@ -212,20 +212,22 @@ export function NodeManagement() {
     try {
       if (node.peers.length) {
         if (!snapshot.connected) throw new Error('برای پاک‌سازی خروجی‌های peer، ابتدا به RouterOS وصل شوید.');
-        const egresses = node.peers.map(peer => peerCard(snapshot.cards, node, peer));
-        if (egresses.some(card => !card)) throw new Error('یک خروجی peer روی RouterOS پیدا نشد؛ برای جلوگیری از منابع یتیم، node حفظ شد.');
-        for (const [index, card] of egresses.entries()) {
-          const removed = await window.exitflowInterfaces.action('remove', snapshot.session, card!.name);
-          if (removed !== true) { await refresh(); return; }
-          const peer = node.peers[index]!;
+        const interfaces = window.exitflowInterfaces;
+        if (!await interfaces.refresh(snapshot.session)) throw new Error('وضعیت خروجی‌های Peer از RouterOS دریافت نشد.');
+        const current = interfaces.snapshot();
+        if (!current.connected || current.session !== snapshot.session) throw new Error('اتصال به روتر تغییر کرد.');
+        for (const peer of node.peers) {
+          const card = peerCard(current.cards, node, peer);
+          if (card) {
+            const removed = await interfaces.action('remove', current.session, card.name);
+            if (removed !== true) { await refresh(); return; }
+          } else {
+            await bridge.request(node.server.id, { action: 'remove', id: peer.id });
+          }
           applyRemoval(node, peer.id);
         }
-        const inventory = await bridge.inventory(node.server.id);
-        if (inventory.exits.filter(isPeer).some(peer => peer.parent_id === node.id)) {
-          throw new Error('حذف خروجی‌های peer کامل نشد؛ node حفظ شد.');
-        }
       }
-      await bridge.request(node.server.id, { action: 'remove', id: node.id, confirm_dependents: true });
+      await bridge.request(node.server.id, { action: 'remove', id: node.id });
       applyRemoval(node);
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { setBusy(false); }

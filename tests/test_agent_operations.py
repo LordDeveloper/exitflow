@@ -174,6 +174,27 @@ class OperationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((Path(temp) / "operations.sqlite3").stat().st_mode & 0o777, 0o600)
             await recovered.close()
 
+    async def test_transient_sqlite_lock_retries_before_running_mutation(self):
+        calls = []
+        runtime = await self.setup_runtime(lambda payload: calls.append(payload["action"]) or {})
+        locked = sqlite3.OperationalError("database is locked")
+        locked.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        journal = runtime._journal
+
+        def write_once_locked(record):
+            if record["state"] == "queued" and not attempted:
+                attempted.append(record["id"])
+                raise locked
+            return journal(record)
+
+        attempted = []
+        with patch.object(runtime, "_journal", side_effect=write_once_locked):
+            record = await runtime.submit({"action": "stop", "id": "ef8068e8a0"})
+            await runtime.wait(record)
+        self.assertEqual(attempted, [record["id"]])
+        self.assertEqual(record["state"], "completed")
+        self.assertEqual(calls, ["stop"])
+
     async def test_journal_timeout_names_the_blocked_stage(self):
         runtime = await self.setup_runtime(lambda payload: self.fail("Mutation must not run"))
         with patch("agent.operations.JOURNAL_TIMEOUT", 0.01), self.assertLogs("exitflow.operations") as logs:

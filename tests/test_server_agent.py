@@ -501,12 +501,18 @@ class AgentTests(unittest.TestCase):
         new_version = subprocess.CompletedProcess([], 0, "1.2.41\n")
         old_version = subprocess.CompletedProcess([], 0, "1.2.40\n")
         service_call = ("systemctl", "restart", "exitflow-agent.service")
+        status_call = ("systemctl", "show", "exitflow-agent.service", "--no-pager",
+                       "--property=ActiveState,SubState,Result,Job")
+        result = subprocess.CompletedProcess([], 0, "ActiveState=failed")
         with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
                 patch.object(agent, "command", side_effect=[new_version, old_version, agent.AgentError("restart"),
-                                                             subprocess.CompletedProcess([], 0, "")]) as command:
+                                                             result, result]) as command:
             with self.assertRaisesRegex(agent.AgentError, "restored"):
                 agent.update_binary()
-            self.assertEqual([call.args for call in command.call_args_list[-2:]], [service_call, service_call])
+            self.assertEqual([call.args for call in command.call_args_list[-3:]],
+                             [service_call, status_call, service_call])
+            self.assertEqual(command.call_args_list[-1].kwargs,
+                             {"live": True, "timeout": agent.service_manager.RESTART_TIMEOUT})
         self.assertEqual(binary.read_bytes(), original)
 
         units = self.root / "units"

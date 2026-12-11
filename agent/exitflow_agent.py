@@ -22,7 +22,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from agent import execution, http_service, locking, release_metadata, state, terminal
+from agent import execution, http_service, locking, release_metadata, service_manager, state, terminal
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import signal
@@ -1954,23 +1954,34 @@ def update_binary():
             print(f"ExitFlow {installed} is up to date.")
             return installed != agent_version()
         backup = Path(temp) / "previous"
+        template = SYSTEMD_DIR / "exitflow-exit@.service"
+        old_template = template.read_text() if template.is_file() else None
         print("Installing verified agent update...", flush=True)
         with locked(progress=True):
             os.link(BINARY, backup)
             os.replace(staged, BINARY)
         try:
-            # Refresh installed unit definitions even on a binary-only update.
-            if (SYSTEMD_DIR / "exitflow-exit@.service").is_file():
+            if old_template is not None:
                 with locked(ROOT / "operation.lock"):
                     configure_exit_units()
                 command("systemctl", "daemon-reload")
-            print("Restarting ExitFlow Agent service...", flush=True)
-            command("systemctl", "restart", "exitflow-agent.service")
-        except (AgentError, OSError, KeyboardInterrupt):
+            print("Restarting ExitFlow Agent service and its enabled exits...", flush=True)
+            service_manager.restart(command)
+        except (AgentError, OSError, KeyboardInterrupt) as error:
+            print(f"Agent update activation failed: {error or type(error).__name__}", file=sys.stderr, flush=True)
+            try:
+                status = service_manager.status(command)
+                if status:
+                    print(status, file=sys.stderr, flush=True)
+            except AgentError:
+                pass
             os.replace(backup, BINARY)
             try:
-                command("systemctl", "restart", "exitflow-agent.service")
-            except AgentError:
+                if old_template is not None and template.read_text() != old_template:
+                    write(template, old_template, 0o644)
+                    command("systemctl", "daemon-reload")
+                service_manager.restart(command)
+            except (AgentError, OSError):
                 raise AgentError("The previous binary was restored. The management service could not restart.") from None
             raise AgentError("The update could not start. The previous binary and management service were restored.") from None
     print(f"ExitFlow {tag} installed.", flush=True)

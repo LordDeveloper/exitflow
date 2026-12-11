@@ -2,11 +2,9 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import hashlib
 import json
 import logging
-import os
 from pathlib import Path
 import sqlite3
 import time
@@ -17,7 +15,7 @@ try:
 except ImportError:
     resource = None
 
-from agent import execution
+from agent import execution, journal
 
 
 TERMINAL = {"completed", "failed", "timed_out", "cancelled"}
@@ -56,27 +54,7 @@ class Operations:
         self.read_cache = {}
 
     def _journal(self, record=None):
-        if self.path is None:
-            return []
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(descriptor)
-        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS operations "
-                       "(id TEXT PRIMARY KEY, record TEXT NOT NULL, finished_at REAL)")
-            if "finished_at" not in {row[1] for row in db.execute("PRAGMA table_info(operations)")}:
-                db.execute("ALTER TABLE operations ADD COLUMN finished_at REAL")
-                existing = db.execute("SELECT id, record FROM operations").fetchall()
-                db.executemany("UPDATE operations SET finished_at=? WHERE id=?",
-                               [(json.loads(raw).get("finished_at"), operation_id) for operation_id, raw in existing])
-            if record is None:
-                return [json.loads(row[0]) for row in db.execute("SELECT record FROM operations")]
-            db.execute("INSERT OR REPLACE INTO operations (id, record, finished_at) VALUES (?, ?, ?)",
-                       (record["id"], json.dumps(record), record.get("finished_at")))
-            db.execute("DELETE FROM operations WHERE finished_at < ?", (time.time() - 86400,))
-            db.execute("DELETE FROM operations WHERE id IN (SELECT id FROM operations "
-                       "WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT -1 OFFSET 512)")
-        return []
+        return journal.access(self.path, record)
 
     async def _persist(self, record):
         # Discovery must stay available when the write journal is degraded.
@@ -87,14 +65,23 @@ class Operations:
         try:
             async with asyncio.timeout(JOURNAL_TIMEOUT), self.journal_lock:
                 stage = "waiting for journal writer"
-                await asyncio.get_running_loop().run_in_executor(self.journal_pool, self._journal, dict(record))
+                loop = asyncio.get_running_loop()
+                try:
+                    await loop.run_in_executor(self.journal_pool, self._journal, dict(record))
+                except sqlite3.OperationalError as error:
+                    code = getattr(error, "sqlite_errorcode", 0)
+                    if (code & 0xFF) not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                        raise
+                    # A temporary writer lock may clear before the admission deadline.
+                    await asyncio.sleep(0.1)
+                    await loop.run_in_executor(self.journal_pool, self._journal, dict(record))
         except (TimeoutError, sqlite3.Error, OSError) as error:
             detail = (f"timed out after {JOURNAL_TIMEOUT:g}s" if isinstance(error, TimeoutError)
                       else f"{type(error).__name__}: {error}")
             LOGGER.warning("Operation journal write failed for %s (%s) at %s while %s: %s",
                            record.get("action"), record["state"], self.path, stage, detail)
             raise OperationRejected(503, "JOURNAL_UNAVAILABLE",
-                                    "Agent operation journal is unavailable. Refresh server state and inspect its storage.") from error
+                                    f"Agent operation journal is unavailable ({stage}: {detail}). Refresh server state before retrying.") from error
 
     async def start(self):
         self.loop = asyncio.get_running_loop()

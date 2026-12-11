@@ -1,4 +1,4 @@
-import { isNodeOnlyPeer } from '../server-agents/routing.js';
+import { interfaceMetadata, isNodeOnlyPeer } from '../server-agents/routing.js';
 
 export function createDevicePeerPath(hooks, requests, assignment, health) {
   const { isTrue, isExitIfaceName, handshakeInfo, ipOnly, endpointOf, isIpv4, normPrefix, markOf, sameIp, assertId } = hooks;
@@ -6,7 +6,7 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
   async function ensurePeerDataPath(peerName, session = null) {
     const router = requests.bind(session);
     session = router.session;
-    const { apiFetch, apiList, moveItem } = router;
+    const { apiFetch, apiList } = router;
     const notes = [];
     const warnings = [];
     const [mangles, rules, routes, nats, filters, ifaces, peers] = await Promise.all([
@@ -23,15 +23,18 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
     if (!iface || isTrue(iface.disabled) || iface.running === 'false') {
       warnings.push(`اینترفیس ${peerName} پایین است. تا هندشیک WireGuard برقرار نشود کلاینت اینترنت نخواهد داشت`);
     }
+    // A newly provisioned Agent exit may not yet be in the dashboard catalog.
+    const metadata = interfaceMetadata(iface);
+    const isUplink = isExitIfaceName(peerName) || Boolean(metadata?.serverExit?.parent_id || metadata?.serverParentExitId);
     const tunnelPeers = peers.filter(peer => peer.interface === peerName);
     const tunnel = handshakeInfo(tunnelPeers);
-    if (!tunnel.ok) warnings.push(isExitIfaceName(peerName)
+    if (!tunnel.ok) warnings.push(isUplink
       ? `${peerName}: ${tunnel.text}. تا تونل exit زنده نشود کلاینت اینترنت ندارد`
       : `${peerName}: ${tunnel.text}. TX بدون RX یعنی هندشیک از ${hooks.resolvedMullvadExit(peerName)} جواب نمی‌گیرد؛ تا زنده نشود کلاینت اینترنت ندارد`);
     const endpointIp = ipOnly(endpointOf(tunnelPeers.find(peer => endpointOf(peer)) || null));
     const upstream = hooks.upstream();
     // Catalog /32 routes via exit take precedence; exit's endpoint must remain on the ISP path.
-    if (!isExitIfaceName(peerName)) {
+    if (!isUplink) {
       const endpointViaExit = isIpv4(endpointIp) && routes.some(route => route['routing-table'] === 'main'
         && route.gateway === upstream && normPrefix(route['dst-address']) === endpointIp + '/32' && !isTrue(route.disabled));
       const usesMvips = mangles.some(rule => markOf(rule) === 'mv2tr' && rule['dst-address-list'] === 'MVIPs' && !isTrue(rule.disabled));
@@ -65,15 +68,10 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
       await apiFetch('/ip/route', 'PUT', { 'dst-address': '0.0.0.0/0', gateway: peerName, 'routing-table': peerName, comment: 'default via ' + peerName });
       notes.push('مسیر پیش‌فرض جدول ' + peerName + ' ساخته شد');
     } else if (!defaults.some(route => isTrue(route.active))) warnings.push(`مسیر 0.0.0.0/0 در جدول ${peerName} غیرفعال است، برای همین ترافیک به اینترفیس Mullvad نمی‌رسد`);
+    // Leave generic masquerade after any existing destination-specific source NAT.
     if (!nats.some(rule => rule.chain === 'srcnat' && rule.action === 'masquerade' && rule['out-interface'] === peerName && !isTrue(rule.disabled))) {
       await apiFetch('/ip/firewall/nat', 'PUT', { chain: 'srcnat', action: 'masquerade', 'out-interface': peerName, comment: 'nat ' + peerName });
       notes.push('NAT برای ' + peerName + ' ساخته شد');
-    }
-    const nat = (await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,disabled'))
-      .find(rule => rule.chain === 'srcnat' && rule.action === 'masquerade' && rule['out-interface'] === peerName && !isTrue(rule.disabled) && rule['.id']);
-    if (nat) {
-      try { await moveItem('/ip/firewall/nat', nat['.id']); }
-      catch { router.assertCurrent(); /* Interface-specific NAT still matches if ordering is unsupported. */ }
     }
     if (!filters.some(rule => rule.chain === 'forward' && rule.action === 'accept' && rule['src-address-list'] === peerName && !isTrue(rule.disabled))) {
       await apiFetch('/ip/firewall/filter', 'PUT', { chain: 'forward', action: 'accept', 'src-address-list': peerName, comment: 'Bypass FastTrack ' + peerName });

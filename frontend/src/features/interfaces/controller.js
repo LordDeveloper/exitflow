@@ -148,6 +148,25 @@ export function createInterfaceController(ctx) {
         check(session); void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
       });
     },
+    async removeNodePeerExits(generation, names, onRemoved) {
+      const session = capture(generation);
+      await operation(session, async () => {
+        try {
+          for (const name of names) {
+            check(session);
+            if (!await hooks.removeUplink(target(name), session, { confirm: false, refresh: false })) {
+              throw new Error('حذف خروجی Peer کامل نشد.');
+            }
+            onRemoved(name);
+          }
+        } finally {
+          check(session);
+          await hooks.loadInterfacePanel({}, session);
+          check(session);
+          void hooks.refreshAll().catch(error => hooks.setPollStatus(error.message));
+        }
+      });
+    },
     async manageAgentPeer(generation, server, parentId, peerId, action, name) {
       const session = capture(generation);
       await operation(session, async () => {

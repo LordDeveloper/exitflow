@@ -207,7 +207,8 @@ export function NodeManagement() {
 
   async function remove(node: NodeRecord) {
     if (node.unavailable) return;
-    if (!await confirmRemoval(`نود «${label(node)}» و Peerهای وابسته حذف شوند؟`)) return;
+    if (!await confirmRemoval(`نود «${label(node)}» و Peerهای وابسته حذف شوند؟`
+      + (node.peers.length ? ' کلاینت‌های متصل به خروجی‌های حذف‌شده به اینترنت عادی منتقل می‌شوند.' : ''))) return;
     setBusy(true);
     try {
       if (node.peers.length) {
@@ -216,14 +217,18 @@ export function NodeManagement() {
         if (!await interfaces.refresh(snapshot.session)) throw new Error('وضعیت خروجی‌های Peer از RouterOS دریافت نشد.');
         const current = interfaces.snapshot();
         if (!current.connected || current.session !== snapshot.session) throw new Error('اتصال به روتر تغییر کرد.');
+        const linked = new Map<string, string>();
+        const unlinked: AgentPeer[] = [];
         for (const peer of node.peers) {
           const card = peerCard(current.cards, node, peer);
-          if (card) {
-            const removed = await interfaces.action('remove', current.session, card.name);
-            if (removed !== true) { await refresh(); return; }
-          } else {
-            await bridge.request(node.server.id, { action: 'remove', id: peer.id });
-          }
+          if (card) linked.set(card.name, peer.id);
+          else unlinked.push(peer);
+        }
+        if (linked.size) {
+          await interfaces.removeNodePeerExits(current.session, [...linked.keys()], name => applyRemoval(node, linked.get(name)!));
+        }
+        for (const peer of unlinked) {
+          await bridge.request(node.server.id, { action: 'remove', id: peer.id });
           applyRemoval(node, peer.id);
         }
       }

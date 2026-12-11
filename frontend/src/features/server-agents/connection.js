@@ -297,6 +297,9 @@ export function createTunnelConnection(context) {
                 throw new Error('ثبت آدرس تونلی Peer در IP → Addresses روتر تأیید نشد.');
             }
         }
+        if (draft.node.allowed_mode !== 'node') {
+            await context.ensurePeerDataPath(name, draft.session);
+        }
     }
 
     async function connectProvisionedPeer(draft, result) {

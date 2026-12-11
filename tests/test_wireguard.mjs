@@ -330,13 +330,16 @@ test('upstream rollback restores existing default routes without deleting them',
 
 test('generic masquerade repair never moves ahead of managed source NAT', async () => {
   const f = fixture({ [wg + '/peers']: [peer], [nat]: [{ '.id': '*D', chain: 'srcnat', action: 'src-nat', 'out-interface': iface.name }] });
-  const router = { ...f.runtime.interfaceRequests(f.session), session: f.session, assertCurrent: () => {}, moveItem: () => assert.fail('must not reorder NAT') };
+  const attemptedMoves = [];
+  const router = { ...f.runtime.interfaceRequests(f.session), session: f.session, assertCurrent: () => {},
+    moveItem: (...args) => attemptedMoves.push(args) };
   const path = createDevicePeerPath({ isTrue, isExitIfaceName: () => true, handshakeInfo: () => ({ ok: true }), ipOnly,
     endpointOf: () => '', isIpv4: () => false, normPrefix: value => value, markOf: () => '', sameIp: () => false, assertId,
     upstream: () => 'exit' }, { bind: () => router }, { ensureFibTable: async () => {} }, { placePolicyMangle: async () => {} });
   await path.ensurePeerDataPath(iface.name, f.session);
   assert.equal(f.tables.get(nat)[0].action, 'src-nat');
   assert.equal(f.tables.get(nat)[1].action, 'masquerade');
+  assert.deepEqual(attemptedMoves, [], 'No attempt to move generic NAT above specific rules');
 });
 
 test('health ignores disabled peers and never combines another peer RX with fresh handshake', () => {
@@ -424,6 +427,33 @@ test('controller exposes server tunnel creation and managed peer creation with d
   assert.equal(opened.length, 2);
 });
 
+test('node removal refreshes the router once and reports each deleted peer', async () => {
+  const f = fixture();
+  const second = { ...iface, '.id': '*C', name: 'another-exit' };
+  const removed = [];
+  let panelReads = 0;
+  let monitoringRefreshes = 0;
+  Object.assign(f.runtime, {
+    removeUplink: async (target, session, options) => {
+      assert.equal(session, f.session);
+      assert.deepEqual(options, { confirm: false, refresh: false });
+      removed.push(target.name);
+      return true;
+    },
+    loadInterfacePanel: async () => { panelReads++; },
+    refreshAll: async () => { monitoringRefreshes++; },
+  });
+  const { bridge } = createInterfaceController({
+    state: { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [iface, second] }, hooks: f.runtime,
+  });
+  const completed = [];
+  await bridge.removeNodePeerExits(1, [iface.name, second.name], name => completed.push(name));
+  assert.deepEqual(removed, [iface.name, second.name]);
+  assert.deepEqual(completed, removed);
+  assert.equal(panelReads, 1);
+  assert.equal(monitoringRefreshes, 1);
+});
+
 test('managed peer restart keeps CHR disabled until the server and router configuration have refreshed', async () => {
   const f = fixture();
   const server = { id: '7', host: 'agent.example', port: 8443 };
@@ -463,6 +493,7 @@ test('managed peer restart keeps CHR disabled until the server and router config
 
 test('server peer provisioning creates only its dedicated managed interface', async () => {
   const applied = [];
+  const paths = [];
   const config = { settings: { 'private-key': key }, addresses: [{ address: '10.245.0.2/32', path: '/ip/address' }],
     dns: ['1.1.1.1'], peer: { 'public-key': otherKey, 'allowed-address': '0.0.0.0/0' } };
   const draft = { protocol: 'wireguard', targetKind: 'agent-interface', targetId: 'efparent01', session: 1,
@@ -476,6 +507,7 @@ test('server peer provisioning creates only its dedicated managed interface', as
     sstpSessionCurrent: () => true,
     sstpList: async (_session, path) => structuredClone(lists[path.split('?')[0]] || []),
     parseExitConfig: () => config, isIpv4: () => true,
+    ensurePeerDataPath: async (...args) => { paths.push(args); },
     applyExitConfig: async (...args) => {
       applied.push(args);
       lists['/ip/address'].push({ interface: args[1], address: args[0].addresses[0].address });
@@ -490,6 +522,11 @@ test('server peer provisioning creates only its dedicated managed interface', as
   assert.equal(metadata.serverPeerId, undefined);
   assert.equal(metadata.serverExit.parent_id, draft.targetId);
   assert.equal(metadata.serverExit.id, draft.node.id);
+  assert.deepEqual(paths, [['ef12345678', draft.session]]);
+  lists['/ip/address'].length = 0;
+  draft.node.allowed_mode = 'node';
+  await connection.connectProvisionedTunnel(draft, { config: 'server-generated' });
+  assert.equal(paths.length, 1, 'Node-only peers do not get an Internet routing table');
 });
 
 test('server-side node interfaces are rejected by CHR provisioning while attached peers remain supported', async () => {
@@ -611,7 +648,8 @@ test('peer retry resumes only its matching dedicated interface and preserves unr
     const connection = createTunnelConnection({ live: { wireguardPath: wg, wireguardPeersPath: wg + '/peers',
       newWireguardInterfaceTag: 'Exitflow WireGuard interface' }, sstpSessionCurrent: () => true,
       sstpList: async (_session, path) => structuredClone(lists[path.split('?')[0]] || []),
-      parseExitConfig: () => config, applyExitConfig: async (...args) => applied.push(args) });
+      parseExitConfig: () => config, applyExitConfig: async (...args) => applied.push(args),
+      ensurePeerDataPath: async () => {} });
     await connection.connectProvisionedTunnel(draft, { config: 'server-generated' });
   }
   await connect({ interfaces: [candidate], peers: [{ '.id': '*B', interface: name, 'public-key': otherKey }],

@@ -255,15 +255,15 @@ export function createTunnelConnection(context) {
         const name = draft.routerName || 'ef' + draft.node.id.slice(-8);
         draft.name = name;
         const interfaces = await sstpList(draft.session,
-            live.wireguardPath + '?.proplist=.id,name,comment,private-key');
+            live.wireguardPath + '?.proplist=.id,name,comment,private-key,listen-port,disabled');
         const candidate = interfaces.find(row => row.name === name);
         if (!candidate && draft.routerName) throw new Error('اینترفیس ثبت‌شده روی CHR پیدا نشد.');
-        const existingPeers = await sstpList(draft.session,
-            live.wireguardPeersPath + '?.proplist=.id,interface,public-key');
-        const existingAddresses = await sstpList(draft.session,
-            '/ip/address?.proplist=.id,interface,address');
         let target = null;
         if (candidate) {
+            const [existingPeers, existingAddresses] = await Promise.all([
+                sstpList(draft.session, live.wireguardPeersPath + '?.proplist=.id,interface,public-key'),
+                sstpList(draft.session, '/ip/address?.proplist=.id,interface,address')
+            ]);
             let metadata;
             try {
                 const prefix = live.newWireguardInterfaceTag + ' ';
@@ -290,7 +290,10 @@ export function createTunnelConnection(context) {
             ...(draft.node.allowed_mode === 'node' ? { peerAllowedMode: 'node' } : {})
         });
         const dns = config.dns?.length ? config.dns : ['1.1.1.1', '1.0.0.1'];
-        await applyExitConfig({ ...config, dns, interfaceComment: tag }, name, target, !target, tag, draft.session);
+        if (draft.bulkPeer && !target) draft.routerPendingEnable = true;
+        const settings = draft.routerPendingEnable ? { ...config.settings, disabled: 'yes' } : config.settings;
+        const id = await applyExitConfig({ ...config, settings, dns, interfaceComment: tag },
+            name, target, !target, tag, draft.session, interfaces);
         if (address) {
             const assigned = await sstpList(draft.session, '/ip/address?.proplist=interface,address,disabled');
             if (!assigned.some(row => row.interface === name && row.address === address
@@ -299,6 +302,12 @@ export function createTunnelConnection(context) {
             }
         }
         await context.applyProvisionedPeerModem?.(name, draft.session);
+        if (draft.routerPendingEnable) {
+            const interfaceId = /^\*[0-9a-f]+$/i.test(id || '') ? id
+                : (await sstpList(draft.session, live.wireguardPath + '?name=' + encodeURIComponent(name))).find(row => row.name === name)?.['.id'];
+            await sstpApi(draft.session, live.wireguardPath + '/' + assertId(interfaceId), 'PATCH', { disabled: 'no' });
+            draft.routerPendingEnable = false;
+        }
         if (draft.node.allowed_mode !== 'node') {
             await context.ensurePeerDataPath(name, draft.session);
         }

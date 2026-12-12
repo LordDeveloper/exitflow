@@ -74,7 +74,7 @@
         .desktop-update-progress progress { width: 100%; height: 10px; accent-color: var(--accent); }
         .desktop-update-progress span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
         #desktopUpdateDialog .desktop-update-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-        .account-actions { position: absolute; z-index: 30; inset-inline-end: 0; top: 100%; display: grid; gap: 6px; min-width: 110px; padding: 8px; background: #152033; border: 1px solid var(--border); border-radius: 8px; }
+        .account-actions { position: absolute; z-index: 30; inset-inline-end: 0; top: 100%; display: grid; gap: 6px; width: max-content; min-width: min(220px, calc(100vw - 32px)); max-width: min(300px, calc(100vw - 32px)); padding: 8px; background: #152033; border: 1px solid var(--border); border-radius: 8px; }
         #panelConfirmDialog, #interfaceEditor, .interface-tool-dialog, #peerResetDialog, #desktopUpdateDialog { width: min(420px, calc(100% - 32px)); background: #152033; color: inherit; border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
         #panelConfirmDialog::backdrop, #interfaceEditor::backdrop, .interface-tool-dialog::backdrop, #peerResetDialog::backdrop, #desktopUpdateDialog::backdrop { background: #080d17b3; }
         #peerResetForm { display: grid; gap: 10px; }

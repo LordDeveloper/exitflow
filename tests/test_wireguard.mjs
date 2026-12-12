@@ -758,6 +758,7 @@ test('managed peer restart keeps CHR disabled until the server and router config
 test('server peer provisioning creates only its dedicated managed interface', async () => {
   const applied = [];
   const paths = [];
+  const stages = [];
   const config = { settings: { 'private-key': key }, addresses: [{ address: '10.245.0.2/32', path: '/ip/address' }],
     dns: ['1.1.1.1'], peer: { 'public-key': otherKey, 'allowed-address': '0.0.0.0/0' } };
   const draft = { protocol: 'wireguard', targetKind: 'agent-interface', targetId: 'efparent01', session: 1,
@@ -770,11 +771,18 @@ test('server peer provisioning creates only its dedicated managed interface', as
     live: { wireguardPath: wg, wireguardPeersPath: wg + '/peers', newWireguardInterfaceTag: 'Exitflow WireGuard interface' },
     sstpSessionCurrent: () => true,
     sstpList: async (_session, path) => structuredClone(lists[path.split('?')[0]] || []),
-    parseExitConfig: () => config, isIpv4: () => true,
+    parseExitConfig: () => config, isIpv4: () => true, assertId,
+    sstpApi: async (_session, path, method, fields) => {
+      assert.deepEqual([path, method, fields], [wg + '/*A', 'PATCH', { disabled: 'no' }]);
+      stages.push('enable');
+    },
+    applyProvisionedPeerModem: async () => { stages.push('modem'); },
     ensurePeerDataPath: async (...args) => { paths.push(args); },
     applyExitConfig: async (...args) => {
       applied.push(args);
+      stages.push(args[0].settings.disabled || 'apply');
       lists['/ip/address'].push({ interface: args[1], address: args[0].addresses[0].address });
+      return '*A';
     },
   });
   await connection.connectProvisionedTunnel(draft, { config: 'server-generated' });
@@ -788,8 +796,11 @@ test('server peer provisioning creates only its dedicated managed interface', as
   assert.equal(metadata.serverExit.id, draft.node.id);
   assert.deepEqual(paths, [['ef12345678', draft.session]]);
   lists['/ip/address'].length = 0;
+  stages.length = 0;
+  draft.bulkPeer = true;
   draft.node.allowed_mode = 'node';
   await connection.connectProvisionedTunnel(draft, { config: 'server-generated' });
+  assert.deepEqual(stages, ['yes', 'modem', 'enable']);
   assert.equal(paths.length, 1, 'Node-only peers do not get an Internet routing table');
 });
 
@@ -804,7 +815,7 @@ test('server-side node interfaces are rejected by CHR provisioning while attache
   assert.deepEqual(routerReads, [], 'A server-only node never triggers CHR reads or writes');
 });
 
-test('bulk peer provisioning uses every unique free IPv4 and safely retries only failed peers', async () => {
+test('bulk peer provisioning uses every unique free IPv4 and safely retries only failed peers', { timeout: 3000 }, async () => {
   const parent = { id: 'ef00000001', label: 'Server node', agentParent: true, serverId: '1', bulkPeers: true };
   const server = { id: '1' };
   const live = { monitoring: true, tunnelInventoryRequest: 0, agentServers: [server] };
@@ -813,6 +824,10 @@ test('bulk peer provisioning uses every unique free IPv4 and safely retries only
   const exports = [];
   const attached = [];
   const states = [];
+  let startFirstAttach, finishSecondExport;
+  const firstAttaching = new Promise(resolve => { startFirstAttach = resolve; });
+  const secondExported = new Promise(resolve => { finishSecondExport = resolve; });
+  let attaching = false;
   let reads = 0;
   let refreshes = 0;
   const slots = ['203.0.113.8', '203.0.113.9', '203.0.113.8', '203.0.113.10'].map(address => ({
@@ -827,14 +842,26 @@ test('bulk peer provisioning uses every unique free IPv4 and safely retries only
       if (request.action === 'list') return { create_options: ['request_id'], server_interfaces: [parent], peer_slots: slots };
       if (request.action === 'export') {
         exports.push(request.id);
+        if (request.id === 'ef00000009') {
+          await firstAttaching;
+          assert.equal(attaching, true);
+          finishSecondExport();
+        }
         return { config: request.id };
       }
       requests.push(request);
       return { id: request.address.endsWith('.8') ? 'ef00000008' : 'ef00000009' };
     },
     connectProvisionedTunnel: async (_draft, result) => {
+      assert.equal(attaching, false, 'Router changes must be serialized');
       attached.push(result.config);
-      if (result.config === 'ef00000008' && attached.length === 1) throw new Error('Temporary CHR error');
+      if (result.config === 'ef00000008' && attached.length === 1) {
+        attaching = true;
+        startFirstAttach();
+        await secondExported;
+        attaching = false;
+        throw new Error('Temporary CHR error');
+      }
     },
   });
   const window = new EventTarget();

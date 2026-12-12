@@ -124,7 +124,7 @@ runtime.applyProvisionedPeerModem = async function applyProvisionedPeerModem(nam
         if (!configured) return;
         throw new Error('مودم خروجی Peer روی روتر پیدا نشد.');
     }
-    const [interfaces] = await runtime.readUplinks(session);
+    const [interfaces] = await runtime.readUplinks(session, { includeRoutes: false });
     const iface = interfaces.find(row => row.name === name);
     if (!iface) throw new Error('اینترفیس Peer روی روتر پیدا نشد.');
     const port = iface['listen-port'];

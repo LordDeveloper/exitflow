@@ -149,32 +149,45 @@ export function createTunnelProvisioning(context) {
                 draft.bulkItems = [...unique.values()].map(address => ({
                     address: address.address, interface: address.interface, state: 'pending', message: '',
                     draft: { protocol: draft.protocol, session: draft.session, target: draft.target,
-                        targetId: draft.targetId, targetKind: draft.targetKind, connection: draft.connection,
+                        targetId: draft.targetId, targetKind: draft.targetKind, connection: draft.connection, bulkPeer: true,
                         inventory: draft.inventory, parent: draft.parent, addresses: [address] }
                 }));
             }
             const publish = () => progress(bulkStatus(draft));
             publish();
-            for (const item of draft.bulkItems) {
-                if (item.state === 'done') continue;
-                if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرد. ساخت Peerهای باقی‌مانده متوقف شد.');
-                item.state = 'running';
-                item.message = '';
-                publish();
-                try {
-                    const created = await createTunnel(item.draft, { address: '0' }, message => {
-                        item.message = message;
-                        publish();
-                    }, draft);
-                    if (!created) throw new Error('عملیات ساخت Peer کامل نشد.');
-                    item.state = 'done';
+            const remaining = draft.bulkItems.filter(item => item.state !== 'done');
+            let next = 0;
+            let routerTail = Promise.resolve();
+            const withRouter = task => {
+                const result = routerTail.then(task);
+                routerTail = result.catch(() => undefined);
+                return result;
+            };
+            async function provision() {
+                while (next < remaining.length && sstpSessionCurrent(draft.session)) {
+                    const item = remaining[next++];
+                    item.state = 'running';
                     item.message = '';
-                } catch (error) {
-                    item.state = 'failed';
-                    item.message = error.message;
+                    publish();
+                    try {
+                        const created = await createTunnel(item.draft, { address: '0' }, message => {
+                            item.message = message;
+                            publish();
+                        }, draft, withRouter);
+                        if (!created) throw new Error('عملیات ساخت Peer کامل نشد.');
+                        item.state = 'done';
+                        item.message = '';
+                    } catch (error) {
+                        item.state = 'failed';
+                        item.message = error.message;
+                    }
+                    publish();
                 }
-                publish();
             }
+            // Prepare the next Agent peer while the previous peer is attached.
+            // Router writes remain serialized because peers share ports and routing rules.
+            await Promise.all([provision(), provision()]);
+            if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرد. ساخت Peerهای باقی‌مانده متوقف شد.');
             return bulkStatus(draft);
         } finally {
             try {
@@ -188,7 +201,7 @@ export function createTunnelProvisioning(context) {
         }
     }
 
-    async function createTunnel(draft, submitted, progress, owner = draft) {
+    async function createTunnel(draft, submitted, progress, owner = draft, withRouter = task => task()) {
         const single = owner === draft;
         if ((single && live.tunnelCreating) || live.tunnelDraft !== owner) return false;
         if (single) live.tunnelCreating = true;
@@ -280,10 +293,15 @@ export function createTunnelProvisioning(context) {
                 showRelayToast('نود ایجاد شد', draft.node.label || draft.node.id);
                 return true;
             }
-            progress('اینترفیس روی سرور ساخته شد؛ در حال پیکربندی اتصال روتر…');
+            progress('اینترفیس روی سرور ساخته شد؛ در حال دریافت کانفیگ…');
             const result = await agentCall({ action: 'export', id: draft.node.id }, draft.connection);
             if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
-            await connectProvisionedTunnel(draft, result);
+            if (!single) progress('در انتظار پیکربندی اتصال روتر…');
+            await withRouter(async () => {
+                if (!sstpSessionCurrent(draft.session) || live.tunnelDraft !== owner) throw new Error('اتصال به روتر تغییر کرده است.');
+                progress('در حال پیکربندی اتصال روتر…');
+                await connectProvisionedTunnel(draft, result);
+            });
             if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
             if (!single) return true;
             live.tunnelDraft = null;

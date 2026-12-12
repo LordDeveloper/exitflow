@@ -19,11 +19,11 @@ runtime.getMullvadUpstream = function getMullvadUpstream(interfaces, routes) {
     return current?.gateway || '';
 };
 
-runtime.readUplinks = async function readUplinks(session = runtime.interfaceToolSession(null)) {
+runtime.readUplinks = async function readUplinks(session = runtime.interfaceToolSession(null), { includeRoutes = true } = {}) {
     const { apiList } = runtime.interfaceRequests(session);
     return Promise.all([
         apiList(runtime.wireguardPath + '?.proplist=.id,name,comment,disabled,running,listen-port,mtu'),
-        apiList(runtime.uplinkRoutePath + runtime.uplinkRoutesQuery)
+        includeRoutes ? apiList(runtime.uplinkRoutePath + runtime.uplinkRoutesQuery) : []
     ]);
 };
 

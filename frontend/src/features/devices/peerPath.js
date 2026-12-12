@@ -48,8 +48,11 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
         }
       }
     }
-    if (!mangles.some(rule => rule['src-address-list'] === peerName && markOf(rule) === peerName && !isTrue(rule.disabled))) {
-      await assignment.ensureFibTable(peerName, session);
+    const needsMark = !mangles.some(rule => rule['src-address-list'] === peerName && markOf(rule) === peerName && !isTrue(rule.disabled));
+    const needsRule = !rules.some(rule => (rule['routing-mark'] || '') === peerName
+      && (rule.table || rule['routing-table'] || '') === peerName && !isTrue(rule.disabled));
+    if (needsMark || needsRule) await assignment.ensureFibTable(peerName, session);
+    if (needsMark) {
       await apiFetch('/ip/firewall/mangle', 'PUT', { chain: 'prerouting', action: 'mark-routing', 'src-address-list': peerName,
         'dst-address-type': '!local', 'new-routing-mark': peerName, passthrough: 'no', comment: 'client via ' + peerName });
       notes.push('قانون mangle برای ' + peerName + ' ساخته شد');
@@ -58,8 +61,7 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
         await apiFetch('/ip/firewall/mangle/' + assertId(rule['.id']), 'PATCH', { passthrough: 'no' });
       }
     }
-    if (!rules.some(rule => (rule['routing-mark'] || '') === peerName && (rule.table || rule['routing-table'] || '') === peerName && !isTrue(rule.disabled))) {
-      await assignment.ensureFibTable(peerName, session);
+    if (needsRule) {
       await apiFetch('/routing/rule', 'PUT', { action: 'lookup-only-in-table', table: peerName, 'routing-mark': peerName, comment: 'lookup ' + peerName });
       notes.push('قانون routing برای ' + peerName + ' ساخته شد');
     }

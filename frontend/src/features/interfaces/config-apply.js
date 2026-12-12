@@ -1,10 +1,10 @@
-import { isTrue, isIpv4, assertId } from '../../shared/router/utilities.js';
+import { isTrue, isIpv4, assertId, asId } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
-runtime.applyExitConfig = async function applyExitConfig(config, name, target = null, importOnly = false, interfaceTag = runtime.upstreamInterfaceTag, session = runtime.interfaceToolSession(null)) {
+runtime.applyExitConfig = async function applyExitConfig(config, name, target = null, importOnly = false, interfaceTag = runtime.upstreamInterfaceTag, session = runtime.interfaceToolSession(null), knownInterfaces = null) {
     const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
     const checkPrivateKey = config.settings['private-key'];
-    const interfaces = await apiList(runtime.wireguardPath + '?.proplist=.id,name,comment,listen-port,disabled' + (checkPrivateKey ? ',private-key' : ''));
+    const interfaces = knownInterfaces ?? await apiList(runtime.wireguardPath + '?.proplist=.id,name,comment,listen-port,disabled' + (checkPrivateKey ? ',private-key' : ''));
     if (checkPrivateKey) {
         if (interfaces.some(row => !/^[A-Za-z0-9+/]{43}=$/.test(row['private-key'] || ''))) {
             throw new Error('CHR اجازهٔ خواندن PrivateKey اینترفیس‌های موجود را نداد. برای بررسی تکراری بودن، مجوز sensitive لازم است.');
@@ -79,12 +79,13 @@ runtime.applyExitConfig = async function applyExitConfig(config, name, target = 
         comment = tag + ' ' + JSON.stringify({ ...metadata, dns: config.dns });
     }
     let stage = 'ساخت اینترفیس خروجی';
+    let id = iface?.['.id'];
     try {
         if (!iface) {
-            await apiFetch(runtime.wireguardPath, 'PUT', {
+            id = asId(await apiFetch(runtime.wireguardPath, 'PUT', {
                 'listen-port': config.settings['listen-port'] ?? runtime.availableWireGuardPort(interfaces),
                 ...config.settings, name: ifaceName, comment
-            });
+            }));
         }
         stage = 'آدرس‌های تونل';
         for (const row of config.addresses) {
@@ -125,6 +126,7 @@ runtime.applyExitConfig = async function applyExitConfig(config, name, target = 
                 await runtime.writeIfaceModemEntry('iface', ifaceName, '', session);
             }
         }
+        return id;
     } catch {
         throw new Error('اعمال کانفیگ در مرحلهٔ «' + stage + '» متوقف شد. ممکن است مراحل قبلی اعمال شده باشند.');
     }

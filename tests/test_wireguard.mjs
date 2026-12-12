@@ -1131,7 +1131,7 @@ test('modem NAT moves before generic masquerade by internal ID and stays there o
   const modem = { gateway: '192.168.1.1', iface: 'ether1', chrAddress: '192.168.1.2' };
   const cache = {
     routes: [{ 'routing-table': 'wan', 'dst-address': '0.0.0.0/0', gateway: '192.168.1.1%ether1', 'pref-src': modem.chrAddress }],
-    rules: [{ '.id': '*1', action: 'lookup', table: 'wan', 'routing-mark': 'wan', comment: 'Exitflow iface modem mark: wan' }],
+    rules: [{ '.id': '*1', action: 'lookup-only-in-table', table: 'wan', 'routing-mark': 'wan', comment: 'Exitflow iface modem mark: wan' }],
     nats: [{ '.id': '*2', chain: 'srcnat', action: 'masquerade' },
       { '.id': '*3', chain: 'srcnat', action: 'src-nat', 'out-interface': 'ether1', 'routing-mark': 'wan',
         'to-addresses': modem.chrAddress, comment: 'Exitflow modem egress: 192.168.1.1' }],
@@ -1194,7 +1194,7 @@ test('Peer default modem follows the unique active main WAN and respects explici
 test('scoped modem rebuild replaces a stale owned matcher and removes only orphaned managed rules', async () => {
   const scoped = { '.id': '*1', chain: 'output', action: 'mark-routing', comment: 'modem target', 'dst-port': '9999' };
   const orphan = { ...scoped, '.id': '*2', comment: 'modem deleted' };
-  const foreign = { ...scoped, '.id': '*3', comment: 'user-owned', action: 'accept' };
+  const foreign = { ...scoped, '.id': '*3', comment: 'user-owned', action: 'mark-packet' };
   const writes = [], removals = [];
   const modem = { gateway: '192.168.1.1', iface: 'ether1', mainDefault: true };
   const runtime = {
@@ -1259,4 +1259,33 @@ test('factory reset requires confirmation and resets the dashboard before postin
   assert.deepEqual(events, ['dashboard', 'router']);
   assert.equal(session.getSnapshot().authenticated, false);
   assert.equal(localStorage.other, 'preserve');
+});
+
+
+test('a shared Ethernet modem gets the WireGuard routing mark before a terminating output rule', async () => {
+  const modem = { gateway: '192.168.1.1', iface: 'ether1', chrAddress: '192.168.1.254' };
+  const existing = { '.id': '*1', chain: 'output', action: 'accept', comment: 'accept WAN traffic' };
+  const rows = [existing];
+  const calls = [];
+  const runtime = {
+    IFACE_MODEM_RULE: 'modem ', modemTableName: () => 'wan1', isUdpProtocol: value => value === 'udp',
+    ifaceModems: [modem], ifaceModemPolicy: { fallback: '192.168.1.1%ether1', byIface: new Map() },
+    ensureModemEgress: async selected => assert.equal(selected.chrAddress, '192.168.1.254'),
+    interfaceRequests: () => ({
+      apiList: async () => [...rows],
+      apiFetch: async (path, method, fields) => {
+        calls.push([path, method, fields]);
+        if (method === 'PUT') rows.push({ ...fields, '.id': '*2' });
+        if (path.endsWith('/move')) rows.unshift(rows.pop());
+      },
+    }),
+  };
+  modemSelection(runtime);
+  modemReconciliation(runtime);
+  await runtime.reconcileIfaceModems([{ '.id': '*3', name: 'target', 'listen-port': '55555' }],
+    { targetName: 'target', updateDefault: false }, {});
+  assert.equal(rows[0]['new-routing-mark'], 'wan1');
+  assert.equal(rows[0]['src-port'], '55555');
+  assert.equal(rows[1], existing);
+  assert.deepEqual(calls[1], ['/ip/firewall/mangle/move', 'POST', { numbers: '*2', destination: '*1' }]);
 });

@@ -87,9 +87,12 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
     const outputRules = async () => (await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,comment,disabled'))
         .filter(rule => rule.chain === 'output' && !isTrue(rule.disabled));
     const managed = rule => String(rule.comment || '').startsWith(runtime.IFACE_MODEM_RULE);
-    const firstForeign = rules => rules.findIndex(rule => !managed(rule) && rule.action === "mark-routing");
+    // A terminating output rule can prevent the modem mark from being applied.
+    const blocksModemMark = rule => !managed(rule) &&
+        (['mark-routing', 'accept', 'return', 'jump'].includes(rule.action) || rule.passthrough === 'no');
+    const firstForeign = rules => rules.findIndex(blocksModemMark);
     if (!mangles.some(rule => rule.chain === 'output' && !isTrue(rule.disabled)
-        && !managed(rule) && rule.action === 'mark-routing')) return portsChanged;
+        && blocksModemMark(rule))) return portsChanged;
     const placed = await outputRules();
     const anchor = firstForeign(placed);
     if (anchor !== -1) {

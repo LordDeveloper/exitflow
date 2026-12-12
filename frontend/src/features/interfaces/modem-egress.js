@@ -54,7 +54,7 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
         cache.routes.push({ 'routing-table': table, 'dst-address': '0.0.0.0/0', gateway, disabled: 'false', dynamic: 'false' });
     } else {
         const parsed = runtime.parseRouteGateway(route);
-        const pinned = parsed && parsed.gateway === modem.gateway && parsed.iface === modem.iface;
+        const pinned = route.gateway === gateway && parsed?.gateway === modem.gateway && parsed?.iface === modem.iface;
         const source = ipOnly(route['pref-src'] || '');
         if (owned(route) && (!pinned || isTrue(route.disabled) || (modem.chrAddress && source !== modem.chrAddress))) {
             const patch = { gateway, disabled: 'no', comment: routeBody.comment };
@@ -79,14 +79,14 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
         || cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
             && (row.table || row['routing-table'] || '') === table);
     const ruleBody = {
-        action: 'lookup', table, 'routing-mark': table, comment: markComment, disabled: 'no'
+        action: 'lookup-only-in-table', table, 'routing-mark': table, comment: markComment, disabled: 'no'
     };
     if (!rule) {
         await addPinned('/routing/rule', ruleBody);
         cache.rules = await apiList(rulesPath);
         rule = cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
             && (row.table || row['routing-table'] || '') === table);
-    } else if (rule.action !== 'lookup' || isTrue(rule.disabled) || rule.comment !== markComment
+    } else if (rule.action !== 'lookup-only-in-table' || isTrue(rule.disabled) || rule.comment !== markComment
         || rule['routing-mark'] !== table || (rule.table || rule['routing-table']) !== table) {
         await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', ruleBody);
     }

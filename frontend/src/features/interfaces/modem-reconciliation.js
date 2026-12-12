@@ -2,7 +2,7 @@ import { isTrue, markOf, assertId } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
 runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
-    updateDefault = true, repairModem = null, targetName = null, modems = runtime.ifaceModems, policy = runtime.ifaceModemPolicy
+    updateDefault = true, repairModem = null, targetName = null, egressPrepared = false, modems = runtime.ifaceModems, policy = runtime.ifaceModemPolicy
 } = {}, session = runtime.interfaceToolSession(null)) {
     const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
     const fallback = runtime.modemByKey(modems, policy.fallback);
@@ -41,7 +41,7 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
     const cache = {};
     const prepared = new Set();
     for (const item of wanted.values()) {
-        if (repairModem || prepared.has(item.table)) continue;
+        if (repairModem || egressPrepared || prepared.has(item.table)) continue;
         prepared.add(item.table);
         await runtime.ensureModemEgress(item.modem, cache, session);
     }

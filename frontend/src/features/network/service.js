@@ -83,7 +83,7 @@ export function createNetworkService({ live, captureConnection, request, hooks }
       flushClientConnections: 2, ensureClientModemPath: 2, makeLeaseStatic: 2,
       setDefaultModemFromCard: 1, readUplinks: 0, readIfaceModemPolicy: 0,
       ensureModemEgress: 2, ensureRouterDefaultViaModem: 2, reconcileIfaceModems: 2,
-      loadInterfacePanel: 1,
+      loadInterfacePanel: 1, restartAfterModemChanges: 1,
     };
     for (const [name, position] of Object.entries(pinned)) {
       ctx[name] = async (...args) => {

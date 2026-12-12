@@ -38,20 +38,11 @@ export interface NetworkSnapshot {
   modems: ModemCardData[];
 }
 
-export type NetworkAction = 'refresh' | 'modem-refresh' | 'reset' | 'gateway-access' | 'save' | 'add' | 'rename' | 'toggle' | 'ping' | 'route' | 'repair' | 'remove';
+export type NetworkAction = 'refresh' | 'modem-refresh' | 'reset' | 'gateway-access' | 'save' | 'add' | 'rename' | 'rebuild-rules' | 'toggle' | 'ping' | 'route' | 'repair' | 'remove';
 export interface RenameInput { key: string; name: string }
 
-export type ModemDiagnosticMode = 'ping' | 'trace' | 'diagnose';
-export interface ModemDiagnosticOptions {
-  mode: ModemDiagnosticMode;
-  target: string;
-  count: number;
-  protocol: 'icmp' | 'udp';
-  port: number;
-}
-
 export interface NetworkBridge {
-  diagnostic: (generation: number, key: string, options: ModemDiagnosticOptions, report: (line: string) => void, signal: AbortSignal) => Promise<void>;
+  diagnostic: (generation: number, key: string, options: { target: string }, report: (line: string) => void, signal: AbortSignal) => Promise<void>;
   getSnapshot: () => NetworkSnapshot;
   preview: (address: string, count: number, egress: string) => { range: string; hint: string };
   action: (action: NetworkAction, session: number, input?: LanInput | RenameInput | string) => Promise<boolean>;

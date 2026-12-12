@@ -254,6 +254,16 @@ export function createRuntime(ctx) {
           if (action === 'refresh') return Boolean(await runChrDhcpAction());
           if (action === 'modem-refresh') return Boolean(await loadModemPanel());
           if (action === 'reset') return Boolean(await runChrDhcpAction(resetChrDhcpAccess));
+          if (action === 'rebuild-rules') {
+              if (!await ctx.confirmPanel('قوانین مسیر مودم‌ها، WireGuard و کلاینت‌ها دوباره اعمال می‌شوند. اتصال‌های در حال استفاده ممکن است موقتاً قطع شوند.',
+                  { title: 'بازنویسی قوانین همگانی', acceptLabel: 'بازنویسی قوانین' })) return false;
+              let rebuilt = false;
+              await runInterfaceAction(async () => {
+                  rebuilt = Boolean(await loadModemPanel((state, tx) => tx.rebuildModemRules(state)));
+                  return rebuilt;
+              }, '', { set textContent(text) { if (session.isCurrent()) setNetworkStatus(text, true); } });
+              return rebuilt;
+          }
           if (action === 'gateway-access') return Boolean(await runChrDhcpAction(null, true, true));
           if (action === 'save') return Boolean(await runChrDhcpAction((state, tx) => { session.assertCurrent(); return tx.saveLanDhcp(state, input); }));
           if (action === 'add') {

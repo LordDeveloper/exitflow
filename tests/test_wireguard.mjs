@@ -1356,15 +1356,14 @@ test('modem probes wait for the selected gateway FIB route, then clean up only p
   const cleanup = [];
   let table;
   let checks = 0;
-  const controller = new AbortController();
-  const reports = [];
-  const session = { assertCurrent() {}, cleanup: async (path, method) => cleanup.push([path, method]) };
+
+  const session = { isCurrent: () => true, assertCurrent() {}, cleanup: async (path, method) => cleanup.push([path, method]) };
   const routing = createRouting({
     store: { activeModemPingSources: new Set(), chrDhcpState: {} },
     live: { monitoring: true, clientConnectionGeneration: 1 },
     connection: { base: 'router' }, isTrue, isIpv4, asList, assertId,
     asId: row => row['.id'], captureNetworkSession: () => session,
-    discoverModems: () => [modem], modemByKey: () => modem,
+    summarizePing: () => ({ received: 1 }),
     apiFetch: async (path, method, fields) => {
       if (path === '/routing/table') {
         table = fields.name;
@@ -1383,14 +1382,12 @@ test('modem probes wait for the selected gateway FIB route, then clean up only p
       return [{ address: '8.8.8.8', loss: '0%' }];
     },
   });
-  await routing.runModemDiagnostic(1, 'modem', { mode: 'trace', target: '8.8.8.8', protocol: 'udp', port: 45678 },
-    line => reports.push(line), controller.signal);
+  assert.equal((await routing.pingModemInternet(modem, true)).received, 1);
   assert.equal(checks, 2);
-  assert.deepEqual(writes, [['/tool/traceroute', 'POST', {
-    protocol: 'udp', count: '3', 'max-hops': '15', timeout: '500ms', port: '45678',
+  assert.deepEqual(writes, [['/ping', 'POST', {
+    count: '1',
     address: '8.8.8.8', 'src-address': '192.168.2.254', 'routing-table': table,
   }]]);
-  assert.ok(reports.some(line => line.includes('8.8.8.8')));
   assert.deepEqual(cleanup, [['/ip/route/*2', 'DELETE'], ['/routing/table/*1', 'DELETE']]);
 });
 
@@ -1433,4 +1430,35 @@ test('adding a modem with an overlapping WAN subnet is rejected before touching 
     apiList: async () => assert.fail('Overlapping subnet must be rejected before querying RouterOS'),
   });
   await assert.rejects(() => probe.detectNewModem({}, '192.168.2.1/24'), /هم‌پوشانی/);
+});
+
+test('global modem rebuild restores WireGuard and explicit client egress without rewriting the main route', async () => {
+  const active = { gateway: '192.168.1.1', iface: 'ether1' };
+  const paused = { gateway: '192.168.2.1', iface: 'ether1', disabled: true };
+  const modemKey = modem => modem.gateway + '%' + modem.iface;
+  const policy = { fallback: modemKey(active) };
+  const iface = { name: 'ef00000001' };
+  const calls = [];
+  const routing = createRouting({
+    live: { CLIENT_MODEM_PREFIX: 'via-' }, modemKey, ipOnly, isIpv4, isTrue,
+    discoverModems: () => [active, paused],
+    readUplinks: async () => [[iface, { name: 'mv-wg-de01' }]],
+    readIfaceModemPolicy: async () => policy,
+    apiList: async () => [{ list: 'via-' + modemKey(active), address: '10.0.0.5' }],
+    ensureModemEgress: async modem => calls.push(['egress', modem]),
+    lanCidrOf: () => null,
+    reconcileIfaceModems: async (_interfaces, options) => {
+      assert.deepEqual(options, { updateDefault: false, modems: [active], policy, egressPrepared: true });
+      calls.push(['wireguard']);
+    },
+    ensureClientModemPath: async (list, modem) => calls.push(['client', list, modem]),
+    flushClientConnections: async ips => calls.push(['flush', [...ips]]),
+    resolvedIfaceModem: () => ({ modem: active }),
+    restartAfterModemChanges: async changes => { calls.push(['restart', changes]); return []; },
+  });
+  await routing.rebuildModemRules({});
+  assert.deepEqual(calls, [
+    ['egress', active], ['wireguard'], ['client', 'via-' + modemKey(active), active],
+    ['flush', ['10.0.0.5']], ['restart', [{ iface }]]
+  ]);
 });

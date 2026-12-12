@@ -262,76 +262,67 @@ export function createRouting(ctx) {
       if (!modem) throw new Error('مودم پیدا نشد.');
       const target = options.target;
       if (!isIpv4(target)) throw new Error('یک IPv4 معتبر وارد کنید.');
-      if (options.mode === 'ping' && (!Number.isInteger(options.count) || options.count < 0 || options.count > 10000)) {
-          throw new Error('تعداد بسته باید بین ۰ و ۱۰۰۰۰ باشد.');
-      }
-      if (options.mode === 'trace' && options.protocol === 'udp'
-          && (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535)) {
-          throw new Error('پورت UDP باید بین ۱ و ۶۵۵۳۵ باشد.');
-      }
       const check = () => { session.assertCurrent(); signal.throwIfAborted(); };
       check();
-      if (options.mode === 'diagnose') {
-          const [arp, addresses, routes, nats] = await Promise.all([
-              apiList('/ip/arp?.proplist=address,interface,status,mac-address'),
-              apiList('/ip/address?.proplist=address,interface,disabled,invalid'),
-              apiList('/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled'),
-              apiList('/ip/firewall/nat?.proplist=action,chain,out-interface,routing-mark,to-addresses,disabled')
-          ]);
-          check();
-          const table = modemTableName(modem.gateway);
-          report('گیت‌وی ' + modem.gateway + ' · اینترفیس ' + modem.iface + ' · مبدأ ' + modem.chrAddress);
-          const address = addresses.find(row => ipOnly(row.address) === modem.chrAddress && row.interface === modem.iface && !isTrue(row.disabled) && !isTrue(row.invalid));
-          const route = routes.find(row => row['routing-table'] === table && normPrefix(row['dst-address']) === '0.0.0.0/0' && !isTrue(row.disabled));
-          const nat = nats.some(row => row.chain === 'srcnat' && row.action === 'src-nat' && row['routing-mark'] === table
-              && row['out-interface'] === modem.iface && row['to-addresses'] === modem.chrAddress && !isTrue(row.disabled));
-          report('آدرس CHR: ' + (address ? 'فعال' : 'پیدا نشد یا نامعتبر است'));
-          report('ARP گیت‌وی: ' + (arp.find(row => row.address === modem.gateway && row.interface === modem.iface)?.status || 'نامشخص'));
-          report('مسیر اختصاصی: ' + (route ? (isTrue(route.active) ? 'فعال' : 'غیرفعال') + ' · ' + (route['immediate-gw'] || route.gateway) : 'پیدا نشد'));
-          report('NAT اختصاصی WireGuard: ' + (nat ? 'موجود' : 'پیدا نشد؛ برای مودم بدون Peer ممکن است طبیعی باشد'));
-          const gateway = summarizePing(await apiFetch('/ping', 'POST', { address: modem.gateway, interface: modem.iface,
-              'src-address': modem.chrAddress, count: '3', interval: '300ms' }, 6000));
-          check();
-          report('پینگ گیت‌وی: ' + gateway.received + ' از ۳ پاسخ');
-          const external = await withModemProbe(modem, target, async send => summarizePing(await send('/ping', { count: '3', interval: '300ms' }, 6000)));
-          check();
-          report('پینگ اینترنت: ' + external.received + ' از ۳ پاسخ');
-          report(external.received ? 'مسیر ICMP اینترنت روی این مودم پاسخ می‌دهد.'
-              : gateway.received ? 'گیت‌وی پاسخ می‌دهد، اما مقصد اینترنت از این مودم پاسخ نداد؛ مسیر WAN یا ICMP مقصد را بررسی کنید.'
-                  : 'گیت‌وی و مقصد پاسخ ندادند؛ آدرس مبدأ، ARP و اتصال مودم به پورت CHR را بررسی کنید.');
-          return;
+      const [arp, addresses, routes, nats] = await Promise.all([
+          apiList('/ip/arp?.proplist=address,interface,status,mac-address'),
+          apiList('/ip/address?.proplist=address,interface,disabled,invalid'),
+          apiList('/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled'),
+          apiList('/ip/firewall/nat?.proplist=action,chain,out-interface,routing-mark,to-addresses,disabled')
+      ]);
+      check();
+      const table = modemTableName(modem.gateway);
+      report('گیت‌وی ' + modem.gateway + ' · اینترفیس ' + modem.iface + ' · مبدأ ' + modem.chrAddress);
+      const address = addresses.find(row => ipOnly(row.address) === modem.chrAddress && row.interface === modem.iface && !isTrue(row.disabled) && !isTrue(row.invalid));
+      const route = routes.find(row => row['routing-table'] === table && normPrefix(row['dst-address']) === '0.0.0.0/0' && !isTrue(row.disabled));
+      const nat = nats.some(row => row.chain === 'srcnat' && row.action === 'src-nat' && row['routing-mark'] === table
+          && row['out-interface'] === modem.iface && row['to-addresses'] === modem.chrAddress && !isTrue(row.disabled));
+      report('آدرس CHR: ' + (address ? 'فعال' : 'پیدا نشد یا نامعتبر است'));
+      report('ARP گیت‌وی: ' + (arp.find(row => row.address === modem.gateway && row.interface === modem.iface)?.status || 'نامشخص'));
+      report('مسیر اختصاصی: ' + (route ? (isTrue(route.active) ? 'فعال' : 'غیرفعال') + ' · ' + (route['immediate-gw'] || route.gateway) : 'پیدا نشد'));
+      report('NAT اختصاصی WireGuard: ' + (nat ? 'موجود' : 'پیدا نشد؛ برای مودم بدون Peer ممکن است طبیعی باشد'));
+      const gateway = summarizePing(await apiFetch('/ping', 'POST', { address: modem.gateway, interface: modem.iface,
+          'src-address': modem.chrAddress, count: '3', interval: '300ms' }, 6000));
+      check();
+      report('پینگ گیت‌وی: ' + gateway.received + ' از ۳ پاسخ');
+      const external = await withModemProbe(modem, target, async send => summarizePing(await send('/ping', { count: '3', interval: '300ms' }, 6000)));
+      check();
+      report('پینگ اینترنت: ' + external.received + ' از ۳ پاسخ');
+      report(external.received ? 'مسیر ICMP اینترنت روی این مودم پاسخ می‌دهد.'
+          : gateway.received ? 'گیت‌وی پاسخ می‌دهد، اما مقصد اینترنت از این مودم پاسخ نداد؛ مسیر WAN یا ICMP مقصد را بررسی کنید.'
+              : 'گیت‌وی و مقصد پاسخ ندادند؛ آدرس مبدأ، ARP و اتصال مودم به پورت CHR را بررسی کنید.');
+  }
+
+  async function rebuildModemRules(state) {
+      const modems = discoverModems(state).filter(modem => !modem.disabled);
+      if (!modems.length) throw new Error('مودم فعالی برای بازنویسی پیدا نشد.');
+      if (new Set(modems.map(modem => modem.gateway)).size !== modems.length) {
+          throw new Error('گیت‌وی تکراری روی چند مسیر مشاهده شد. ابتدا تداخل گیت‌وی را بررسی کنید.');
       }
-      if (options.mode === 'trace') {
-          await withModemProbe(modem, target, async send => {
-              check();
-              const rows = await send('/tool/traceroute', {
-                  protocol: options.protocol === 'udp' ? 'udp' : 'icmp', count: '3',
-                  'max-hops': '15', timeout: '500ms',
-                  ...(options.protocol === 'udp' ? { port: String(options.port) } : {})
-              }, 30000);
-              check();
-              report(rows.length ? 'Hop · IP · Loss · Sent · Last · Avg · Best · Worst' : 'هیچ Hop قابل گزارش نیست.');
-              for (const [index, row] of rows.entries()) {
-                  report([row.hop ?? row['#'] ?? index + 1, row.address || row.host || '*', row.loss || '—',
-                      row.sent || '—', row.last || '—', row.avg || '—', row.best || '—', row.worst || '—'].join(' · '));
-              }
-          });
-          return;
+      const [[interfaces], policy, clients] = await Promise.all([
+          readUplinks(), readIfaceModemPolicy(), apiList('/ip/firewall/address-list?.proplist=list,address,disabled')
+      ]);
+      const cache = {};
+      for (const modem of modems) await ensureModemEgress(modem, cache);
+      const lan = lanCidrOf(state);
+      const egress = lan && lanServer(state) ? ctx.egressModemFor(state, modems, lan.subnet) : null;
+      if (egress) await ensureModemInternet(lan.subnet, egress, { ensurePath: false });
+      await reconcileIfaceModems(interfaces, { updateDefault: false, modems, policy, egressPrepared: true });
+      const used = new Set();
+      for (const modem of modems) {
+          const list = ctx.live.CLIENT_MODEM_PREFIX + modemKey(modem);
+          const ips = clients.filter(row => row.list === list && !isTrue(row.disabled))
+              .map(row => ipOnly(row.address)).filter(isIpv4);
+          if (!ips.length) continue;
+          await ensureClientModemPath(list, modem);
+          for (const ip of ips) used.add(ip);
       }
-      await withModemProbe(modem, target, async send => {
-          let sent = 0;
-          let received = 0;
-          while (!signal.aborted && (options.count === 0 || sent < options.count)) {
-              check();
-              const count = options.count === 0 ? 1 : Math.min(5, options.count - sent);
-              const sample = summarizePing(await send('/ping', { count: String(count), interval: '500ms' }, 8000));
-              if (signal.aborted) break;
-              sent += count;
-              received += sample.received;
-              report(target + ' · ' + received + '/' + sent + (sample.avg ? ' · ' + sample.avg : ''));
-              if (options.count === 0) await new Promise(resolve => setTimeout(resolve, 500));
-          }
-      });
+      if (used.size) await flushClientConnections(used, { preserveGateways: true });
+      const affected = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)
+          && !isTrue(iface.disabled) && ctx.resolvedIfaceModem(iface.name, modems, policy).modem);
+      const failures = await ctx.restartAfterModemChanges(affected.map(iface => ({ iface })));
+      return 'قوانین خروجی ' + modems.length + ' مودم بازنویسی شد.'
+          + (failures.length ? ' راه‌اندازی دوبارهٔ بعضی اینترفیس‌ها ناموفق بود: ' + failures.join('، ') : '');
   }
 
   async function toggleModem(state, requested) {
@@ -430,5 +421,5 @@ export function createRouting(ctx) {
       return 'تنظیمات خروجی «' + label + '» بازسازی شد. پینگ اینترنت: ' + result.received + ' پاسخ.';
   }
 
-  return { syncModemGatewayAccess, useDefaultModem, placeFirstRouterRule, pingModemInternet, runModemDiagnostic, toggleModem, repairModemSetup };
+  return { syncModemGatewayAccess, useDefaultModem, placeFirstRouterRule, pingModemInternet, runModemDiagnostic, rebuildModemRules, toggleModem, repairModemSetup };
 }

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DnsPicker, dnsPresets, resolveDns } from './DnsPicker';
 import { ModemDiagnosticModal } from './ModemDiagnosticModal';
-import type { LanInput, ModemCardData, ModemDiagnosticMode, NetworkAction, NetworkSnapshot } from './types';
+import type { LanInput, ModemCardData, NetworkAction, NetworkSnapshot } from './types';
 
 const empty: NetworkSnapshot = { session: -1, connected: false, busy: false, status: '', modemStatus: '', addStatus: '', empty: 'بعد از اتصال به CHR، مودم‌ها اینجا دیده می‌شوند.', lan: { iface: '', address: '10.48.0.1/16', count: 200, egress: '', dns: [dnsPresets[0][1]], exists: false }, modems: [] };
 function useNetwork() {
@@ -75,7 +75,7 @@ export function ModemsPanel() {
   const snapshot = useNetwork();
   const [open, setOpen] = useState(false);
   const [gateway, setGateway] = useState('');
-  const [diagnostic, setDiagnostic] = useState<{ modem: ModemCardData; mode: ModemDiagnosticMode; opener: HTMLButtonElement } | null>(null);
+  const [diagnostic, setDiagnostic] = useState<{ modem: ModemCardData; opener: HTMLButtonElement } | null>(null);
   const [pending, setPending] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const alive = useRef(true);
@@ -106,7 +106,7 @@ export function ModemsPanel() {
     return () => document.removeEventListener('keydown', keydown);
   }, [open, disabled]);
   const action = (name: NetworkAction, value?: string) => void window.exitflowNetwork?.action(name, snapshot.session, value);
-  return <><section className="card dhcp-board"><div className="dhcp-head"><h2>مودم‌ها</h2><div className="dhcp-tools"><button type="button" disabled={disabled} onClick={() => action('gateway-access')}>دسترسی به گیت‌وی همهٔ مودم‌ها</button><button type="button" ref={opener} disabled={disabled} onClick={() => { if (snapshot.connected) { setAttempted(false); setOpen(true); } else action('modem-refresh'); }}>افزودن مودم</button><button type="button" disabled={disabled} onClick={() => action('modem-refresh')}>بروزرسانی</button></div></div>
+  return <><section className="card dhcp-board"><div className="dhcp-head"><h2>مودم‌ها</h2><div className="dhcp-tools"><button type="button" disabled={disabled} onClick={() => action('gateway-access')}>دسترسی به گیت‌وی همهٔ مودم‌ها</button><button type="button" ref={opener} disabled={disabled} onClick={() => { if (snapshot.connected) { setAttempted(false); setOpen(true); } else action('modem-refresh'); }}>افزودن مودم</button><button type="button" disabled={disabled || !snapshot.connected} onClick={() => action('rebuild-rules')}>بازنویسی قوانین همگانی</button><button type="button" disabled={disabled} onClick={() => action('modem-refresh')}>بروزرسانی</button></div></div>
     <p id="modemTabStatus" role="status">{snapshot.modemStatus}</p><div id="chrDhcpServers" className="client-cards">{snapshot.modems.length ? snapshot.modems.map(modem => <article key={modem.key} className={'client-card' + (modem.down ? ' is-offline' : '')}>
       <header className="client-card-header"><div><button type="button" className="client-name" dir="auto" disabled={disabled} title="برای تغییر نام دو بار کلیک کنید" onDoubleClick={() => {
         const name = window.prompt('نام مودم. برای بازگشت به نام پیش‌فرض، خالی بگذارید.', modem.name);
@@ -125,19 +125,15 @@ export function ModemsPanel() {
       </div>
       <footer className="relay-actions"><button type="button" className="relay-icon" title={modem.enabled ? 'غیرفعال کردن مودم' : 'فعال کردن مودم'}
         aria-label={modem.enabled ? 'غیرفعال کردن مودم' : 'فعال کردن مودم'} aria-pressed={modem.enabled} disabled={disabled}
-        onClick={() => action('toggle', modem.key)}><Icon name="power" /></button>{([
-        ['ping', 'continuous', 'پینگ با تعداد'],
-        ['trace', 'trace', 'MTR'],
-        ['diagnose', 'alert', 'عیب‌یابی مودم'],
-      ] as const).map(([mode, icon, label]) => <button key={mode} type="button" className="relay-icon" title={label} aria-label={label} disabled={disabled}
-        onClick={event => setDiagnostic({ modem, mode, opener: event.currentTarget })}><Icon name={icon} /></button>)}{([
+        onClick={() => action('toggle', modem.key)}><Icon name="power" /></button><button type="button" className="relay-icon" title="عیب‌یابی مودم" aria-label="عیب‌یابی مودم" disabled={disabled}
+        onClick={event => setDiagnostic({ modem, opener: event.currentTarget })}><Icon name="alert" /></button>{([
         ['ping', 'پینگ اینترنت این مودم (8.8.8.8)'],
         ['route', 'خروجی اینترنت از این مودم'],
         ['repair', 'تعمیر مودم'],
         ['remove', 'حذف مودم'],
       ] as const).map(([name, label]) => <button key={name} type="button" className="relay-icon" data-icon={name} title={label} aria-label={label} aria-pressed={name === 'route' ? modem.selected : undefined} disabled={disabled} onClick={() => action(name, modem.key)}><Icon name={name} /></button>)}</footer>
     </article>) : <p className="dhcp-empty">{snapshot.empty}</p>}</div></section>
-    {diagnostic && <ModemDiagnosticModal modem={diagnostic.modem} mode={diagnostic.mode} generation={snapshot.session} close={() => {
+    {diagnostic && <ModemDiagnosticModal modem={diagnostic.modem} generation={snapshot.session} close={() => {
       diagnostic.opener.focus();
       setDiagnostic(null);
     }} />}

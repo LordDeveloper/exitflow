@@ -122,7 +122,9 @@ runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = D
             state.next = 0;
             continue;
         }
-        if (status === 'sampling' || now < state.next) continue;
+        // No traffic is not an outage. Switching here can prevent the next
+        // WireGuard handshake and keep all modems idle on a shared CHR port.
+        if (status === 'sampling' || status === 'idle' || now < state.next) continue;
         if (chosen) state.tried.add(runtime.modemKey(chosen));
         const alternative = runtime.randomSmartIfaceModem(state.tried);
         if (!alternative) {

@@ -20,7 +20,7 @@ export interface ModemCardData {
   download: string;
   upload: string;
   rateNote: string;
-  trafficStatus: 'online' | 'upload-only' | 'unreachable' | 'sampling';
+  trafficStatus: 'online' | 'upload-only' | 'idle' | 'unreachable' | 'sampling';
   clients: { ip: string; name: string }[];
   interfaces: string[];
 }

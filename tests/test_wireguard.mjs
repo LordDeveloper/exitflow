@@ -190,6 +190,9 @@ test('smart modem assigns a random route, stays online, and switches again on a 
   states.set(second, 'sampling');
   await runtime.monitorSmartIfaceModems(now, session);
   assert.equal(writes.length, 1, 'A missing sample does not cause a switch');
+  states.set(second, 'idle');
+  await runtime.monitorSmartIfaceModems(now, session);
+  assert.equal(writes.length, 1, 'An idle shared-port modem is not an outage');
   states.set(second, 'upload-only');
   await runtime.monitorSmartIfaceModems(now, session);
   assert.deepEqual(writes, [smart(second), smart(third)]);
@@ -204,7 +207,7 @@ test('modem Status follows the current sample and distinguishes an unsampled por
   assert.equal(modemTrafficStatus({ rxSpeed: 10, txSpeed: 2 }, false), 'online');
   assert.equal(modemTrafficStatus({ rxSpeed: 5, txSpeed: 0 }, false), 'online');
   assert.equal(modemTrafficStatus({ rxSpeed: 0, txSpeed: 2 }, false), 'upload-only');
-  assert.equal(modemTrafficStatus({ rxSpeed: 0, txSpeed: 0 }, false), 'unreachable');
+  assert.equal(modemTrafficStatus({ rxSpeed: 0, txSpeed: 0 }, false), 'idle');
   assert.equal(modemTrafficStatus({ rxSpeed: 5, txSpeed: 0 }, true), 'unreachable');
   assert.equal(modemTrafficStatus(undefined, false), 'sampling');
 });

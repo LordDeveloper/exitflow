@@ -66,6 +66,7 @@ const modemStatusLabels = {
   online: 'در دسترس و آنلاین',
   'upload-only': 'اتمام ترافیک',
   unreachable: 'عدم دسترسی',
+  idle: 'بدون ترافیک',
   sampling: 'در انتظار نمونه',
 };
 

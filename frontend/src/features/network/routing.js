@@ -243,9 +243,13 @@ export function createRouting(ctx) {
       let summary;
       let message;
       try {
-          summary = await withModemProbe(modem, '8.8.8.8', async send =>
-              summarizePing(await send('/ping', { count: '1' }, 10000)));
-          message = '8.8.8.8 · ' + summary.received + ' از ۱ پاسخ' + (summary.avg ? ' · ' + summary.avg : '');
+          summary = await withModemProbe(modem, '8.8.8.8', async send => {
+              const first = summarizePing(await send('/ping', { count: '1' }, 10000));
+              if (first.received) return { ...first, sent: 1 };
+              const retry = summarizePing(await send('/ping', { count: '1' }, 10000));
+              return { ...retry, sent: 2 };
+          });
+          message = '8.8.8.8 · ' + summary.received + ' از ' + summary.sent + ' پاسخ' + (summary.avg ? ' · ' + summary.avg : '');
       } catch (error) {
           summary = { received: 0 };
           message = error.message;
@@ -285,9 +289,18 @@ export function createRouting(ctx) {
           'src-address': modem.chrAddress, count: '3', interval: '300ms' }, 6000));
       check();
       report('پینگ گیت‌وی: ' + gateway.received + ' از ۳ پاسخ');
-      const external = await withModemProbe(modem, target, async send => summarizePing(await send('/ping', { count: '3', interval: '300ms' }, 6000)));
+      const external = await withModemProbe(modem, target, async send => {
+          const measure = async () => summarizePing(await send('/ping', { count: '3', interval: '300ms' }, 6000));
+          const initial = await measure();
+          check();
+          report('پینگ اینترنت: ' + initial.received + ' از ۳ پاسخ');
+          if (initial.received === 3) return initial;
+          const repeated = await measure();
+          check();
+          report('پینگ مجدد روی همان مسیر: ' + repeated.received + ' از ۳ پاسخ');
+          return { received: initial.received + repeated.received };
+      });
       check();
-      report('پینگ اینترنت: ' + external.received + ' از ۳ پاسخ');
       report(external.received ? 'مسیر ICMP اینترنت روی این مودم پاسخ می‌دهد.'
           : gateway.received ? 'گیت‌وی پاسخ می‌دهد، اما مقصد اینترنت از این مودم پاسخ نداد؛ مسیر WAN یا ICMP مقصد را بررسی کنید.'
               : 'گیت‌وی و مقصد پاسخ ندادند؛ آدرس مبدأ، ARP و اتصال مودم به پورت CHR را بررسی کنید.');

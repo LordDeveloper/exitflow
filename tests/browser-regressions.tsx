@@ -47,7 +47,7 @@ async function modemCards() {
     const cards = [...container.querySelectorAll('.client-card')];
     check(cards.length === 5 && cards[0]?.querySelector('[data-traffic-status="online"]')?.textContent?.includes('آنلاین'),
       'Online modem has a traffic status badge');
-    check(cards[1]?.querySelector('[data-traffic-status="upload-only"]')?.textContent === 'اتمام ترافیک'
+    check(cards[1]?.querySelector('[data-traffic-status="upload-only"]')?.textContent === 'فقط ارسال ثبت شده'
       && cards[2]?.querySelector('[data-traffic-status="unreachable"]')?.textContent === 'عدم دسترسی'
       && cards[3]?.querySelector('[data-traffic-status="idle"]')?.textContent === 'بدون ترافیک'
       && cards[4]?.querySelector('[data-traffic-status="unreachable"]')?.textContent === 'غیرفعال',

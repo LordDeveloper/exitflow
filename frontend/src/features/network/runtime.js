@@ -115,12 +115,16 @@ export function createRuntime(ctx) {
           }
       }
       for (const row of connections) {
-          const address = ipOnly(row['reply-dst-address']);
           const destination = ipOnly(row['dst-address']);
-          const rx = Number(row['repl-bytes']);
-          const tx = Number(row['orig-bytes']);
-          if (!sources.has(address) || !row['.id'] || !isIpv4(destination) || isPrivateLan(destination)
-              || routerIps.has(destination) || isTrue(row.dstnat)
+          const source = ipOnly(row['src-address']);
+          const outgoingAddress = ipOnly(row['reply-dst-address']);
+          const inbound = sources.has(destination);
+          const address = inbound ? destination : outgoingAddress;
+          const remote = inbound ? source : destination;
+          const rx = Number(row[inbound ? 'orig-bytes' : 'repl-bytes']);
+          const tx = Number(row[inbound ? 'repl-bytes' : 'orig-bytes']);
+          if (!sources.has(address) || !row['.id'] || !isIpv4(remote) || isPrivateLan(remote)
+              || routerIps.has(remote) || isTrue(row.dstnat)
               || !Number.isFinite(rx) || !Number.isFinite(tx) || rx < 0 || tx < 0) continue;
           const key = JSON.stringify([row['.id'], row.protocol, row['src-address'], row['dst-address'], row['reply-dst-address']]);
           counters.set(key, { rx, tx });
@@ -168,7 +172,7 @@ export function createRuntime(ctx) {
       const portRate = !shared ? store.modemPortRates.get(port) : null;
       const rates = portRate || store.modemConnectionRates.get(modem.chrAddress);
       const down = Boolean(modem.disabled || state?.running.get(modem.port || modem.iface) === false);
-      return { port, rates, down, trafficStatus: modemTrafficStatus(rates, down) };
+      return { port, rates, down, shared, trafficStatus: modemTrafficStatus(rates, down) };
   }
 
   function getNetworkSnapshot(state = store.chrDhcpState) {
@@ -203,7 +207,7 @@ export function createRuntime(ctx) {
           empty: state ? modemMissNote(state) : 'بعد از اتصال به CHR، مودم‌ها اینجا دیده می‌شوند.',
           lan: store.networkLanSnapshot,
           modems: modems.map(modem => {
-              const { port, rates, down, trafficStatus } = modemTraffic(modem, modems, state);
+              const { port, rates, down, shared, trafficStatus } = modemTraffic(modem, modems, state);
               return {
                   ...attachments.get(modemKey(modem)),
                   trafficStatus,
@@ -214,7 +218,7 @@ export function createRuntime(ctx) {
                   dhcpEgress: Boolean(egress && modemKey(egress) === modemKey(modem)),
                   download: Number.isFinite(rates?.rxSpeed) ? formatSpeed(rates.rxSpeed) : '—',
                   upload: Number.isFinite(rates?.txSpeed) ? formatSpeed(rates.txSpeed) : '—',
-                  rateNote: rates ? '' : 'نمونهٔ جداگانهٔ ترافیک در دسترس نیست'
+                  rateNote: rates ? (shared ? 'ترافیک ثبت‌شده برای آدرس CHR روی پورت مشترک' : '') : 'نمونهٔ جداگانهٔ ترافیک در دسترس نیست'
               };
           })
       };

@@ -1,3 +1,4 @@
+import { createRuntime as createNetworkRuntime } from '../frontend/src/features/network/runtime.js';
 import { createRouting } from '../frontend/src/features/network/routing.js';
 import { createSessionRuntime } from '../frontend/src/features/session/runtime.js';
 import { register as modemReconciliation } from '../frontend/src/features/interfaces/modem-reconciliation.js';
@@ -1306,9 +1307,11 @@ test('a shared Ethernet modem gets the WireGuard routing mark before a terminati
   const existing = { '.id': '*1', chain: 'output', action: 'accept', comment: 'accept WAN traffic' };
   const rows = [existing];
   const calls = [];
+  const nat = [];
   const runtime = {
     IFACE_MODEM_RULE: 'modem ', modemTableName: () => 'wan1', isUdpProtocol: value => value === 'udp',
     ifaceModems: [modem], ifaceModemPolicy: { fallback: '192.168.1.1%ether1', byIface: new Map() },
+    ensureOwnedRouterRow: async (path, comment, fields) => { nat.push([path, comment, fields]); return true; },
     ensureModemEgress: async selected => assert.equal(selected.chrAddress, '192.168.1.254'),
     interfaceRequests: () => ({
       apiList: async () => [...rows],
@@ -1326,6 +1329,10 @@ test('a shared Ethernet modem gets the WireGuard routing mark before a terminati
   assert.equal(rows[0]['new-routing-mark'], 'wan1');
   assert.equal(rows[0]['src-port'], '55555');
   assert.equal(rows[1], existing);
+  assert.deepEqual(nat, [['/ip/firewall/nat', 'modem WireGuard SNAT target', {
+    chain: 'srcnat', action: 'src-nat', protocol: 'udp', 'src-port': '55555',
+    'out-interface': 'ether1', 'to-addresses': '192.168.1.254',
+  }]]);
   assert.deepEqual(calls[1], ['/ip/firewall/mangle/move', 'POST', { numbers: '*2', destination: '*1' }]);
 });
 
@@ -1363,7 +1370,7 @@ test('modem probes wait for the selected gateway FIB route, then clean up only p
     live: { monitoring: true, clientConnectionGeneration: 1 },
     connection: { base: 'router' }, isTrue, isIpv4, asList, assertId,
     asId: row => row['.id'], captureNetworkSession: () => session,
-    summarizePing: () => ({ received: 1 }),
+    summarizePing: () => ({ received: writes.length > 1 ? 1 : 0 }),
     apiFetch: async (path, method, fields) => {
       if (path === '/routing/table') {
         table = fields.name;
@@ -1382,12 +1389,15 @@ test('modem probes wait for the selected gateway FIB route, then clean up only p
       return [{ address: '8.8.8.8', loss: '0%' }];
     },
   });
-  assert.equal((await routing.pingModemInternet(modem, true)).received, 1);
+  const ping = await routing.pingModemInternet(modem, true);
+  assert.equal(ping.received, 1);
+  assert.equal(ping.sent, 2);
   assert.equal(checks, 2);
-  assert.deepEqual(writes, [['/ping', 'POST', {
+  const expected = ['/ping', 'POST', {
     count: '1',
     address: '8.8.8.8', 'src-address': '192.168.2.254', 'routing-table': table,
-  }]]);
+  }];
+  assert.deepEqual(writes, [expected, expected]);
   assert.deepEqual(cleanup, [['/ip/route/*2', 'DELETE'], ['/routing/table/*1', 'DELETE']]);
 });
 
@@ -1488,4 +1498,28 @@ test('adding a secondary modem rolls back its address if the previously reachabl
   });
   await assert.rejects(() => probe.detectNewModem({ allAddresses: [] }, '192.168.2.1/24'), /مسیر مودم قبلی/);
   assert.deepEqual(writes, [['PUT', '/ip/address', '192.168.2.254/24'], ['DELETE', '/ip/address', '*1']]);
+});
+
+test('shared-port modem sampling counts incoming WireGuard RX from the original tuple', () => {
+  const modem = { gateway: '192.168.1.1', iface: 'ether1', chrAddress: '192.168.1.254' };
+  const secondary = { gateway: '192.168.2.1', iface: 'ether1', chrAddress: '192.168.2.254' };
+  const store = { modemPortRates: new Map([['ether1', { rxSpeed: 999, txSpeed: 999 }]]) };
+  const live = { ifaceModems: [modem, secondary], SPEED_GAP_MAX: 5 };
+  const runtime = createNetworkRuntime({
+    store, live, ipOnly, isIpv4, isTrue, isPrivateLan: ip => ip.startsWith('192.168.'),
+    modemPortName: item => item.iface, modemKey: item => item.gateway + '%' + item.iface,
+  });
+  const incoming = { '.id': '*1', protocol: 'udp', 'src-address': '198.51.100.10:51820',
+    'dst-address': '192.168.1.254:53000', 'reply-dst-address': '198.51.100.10:51820',
+    'orig-bytes': '100', 'repl-bytes': '30' };
+  const outgoing = { '.id': '*2', protocol: 'udp', 'src-address': '192.168.2.254:53001',
+    'dst-address': '198.51.100.10:51820', 'reply-dst-address': '192.168.2.254:53001',
+    'orig-bytes': '40', 'repl-bytes': '20' };
+  runtime.sampleModemConnections([incoming, outgoing], 1000);
+  runtime.sampleModemConnections([
+    { ...incoming, 'orig-bytes': '160', 'repl-bytes': '50' },
+    { ...outgoing, 'orig-bytes': '70', 'repl-bytes': '100' },
+  ], 2000);
+  assert.deepEqual(runtime.modemTraffic(modem, live.ifaceModems).rates, { rxSpeed: 60, txSpeed: 20 });
+  assert.deepEqual(runtime.modemTraffic(secondary, live.ifaceModems).rates, { rxSpeed: 80, txSpeed: 30 });
 });

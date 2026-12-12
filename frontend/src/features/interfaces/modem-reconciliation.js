@@ -37,7 +37,10 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
         }
         wanted.set(iface.name, { modem, port, table: runtime.modemTableName(modem.gateway) });
     }
-    if (!wanted.size && !ours.length) return portsChanged;
+    const natPath = '/ip/firewall/nat';
+    const natPrefix = runtime.IFACE_MODEM_RULE + 'WireGuard SNAT ';
+    const natRows = await apiList(natPath + '?.proplist=.id,comment');
+    if (!wanted.size && !ours.length && !natRows.some(row => String(row.comment || '').startsWith(natPrefix))) return portsChanged;
     const cache = {};
     const prepared = new Set();
     for (const item of wanted.values()) {
@@ -46,6 +49,17 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
         await runtime.ensureModemEgress(item.modem, cache, session);
     }
     for (const [name, item] of wanted) {
+        if (item.modem.chrAddress) {
+            // Different modem gateways can use the same physical port.
+            // Bind the router-generated WireGuard UDP socket to the selected
+            // modem address even when srcnat sees no routing mark.
+            const changed = await runtime.ensureOwnedRouterRow(natPath, natPrefix + name, {
+                chain: 'srcnat', action: 'src-nat', protocol: 'udp',
+                'src-port': String(item.port), 'out-interface': item.modem.iface,
+                'to-addresses': item.modem.chrAddress
+            }, rule => rule.chain === 'srcnat' && !String(rule.comment || '').startsWith(natPrefix), session);
+            if (changed) portsChanged = true;
+        }
         const comment = runtime.IFACE_MODEM_RULE + name;
         const matches = ours.filter(rule => rule.comment === comment);
         const body = {
@@ -81,6 +95,15 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
         const name = String(rule.comment || '').slice(runtime.IFACE_MODEM_RULE.length);
         if ((!targetName || name === targetName || !names.has(name)) && !wanted.has(name) && rule['.id']) {
             await deleteById('/ip/firewall/mangle', rule['.id']);
+            portsChanged = true;
+        }
+    }
+    for (const row of repairModem ? [] : natRows) {
+        const comment = String(row.comment || '');
+        if (!comment.startsWith(natPrefix) || !row['.id']) continue;
+        const name = comment.slice(natPrefix.length);
+        if ((!targetName || targetName === name || !names.has(name)) && !wanted.get(name)?.modem.chrAddress) {
+            await deleteById(natPath, row['.id']);
             portsChanged = true;
         }
     }

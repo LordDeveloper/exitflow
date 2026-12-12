@@ -65,7 +65,7 @@ export function ChrDhcpPanel() {
 
 const modemStatusLabels = {
   online: 'در دسترس و آنلاین',
-  'upload-only': 'اتمام ترافیک',
+  'upload-only': 'فقط ارسال ثبت شده',
   unreachable: 'عدم دسترسی',
   idle: 'بدون ترافیک',
   sampling: 'در انتظار نمونه',

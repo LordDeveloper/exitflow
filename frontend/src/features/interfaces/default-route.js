@@ -60,5 +60,11 @@ runtime.deleteIfaceModemRule = async function deleteIfaceModemRule(name, mangles
     for (const row of rows) {
         if (row.comment === runtime.IFACE_MODEM_RULE + name && row['.id']) await deleteById('/ip/firewall/mangle', row['.id']);
     }
+    const nats = await apiList('/ip/firewall/nat?.proplist=.id,comment');
+    for (const row of nats) {
+        if (row.comment === runtime.IFACE_MODEM_RULE + 'WireGuard SNAT ' + name && row['.id']) {
+            await deleteById('/ip/firewall/nat', row['.id']);
+        }
+    }
 };
 }

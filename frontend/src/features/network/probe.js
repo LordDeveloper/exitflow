@@ -1,7 +1,5 @@
-import { CLIENT_BRIDGE } from './constants.js';
-
 export function createProbe(ctx) {
-  const { chrFormatIp, chrCidr, discoverModems, modemRecord, isDashboardAddress, dashboardHost, ensureModemPath, ensureModemInternet, setChrDhcpStatus, isTrue, ipOnly, apiList, apiFetch, assertId, deleteById, getBaseUrl, asList, asId } = ctx;
+  const { chrFormatIp, chrCidr, discoverModems, modemRecord, isDashboardAddress, dashboardHost, ensureModemPath, setChrDhcpStatus, isTrue, ipOnly, apiList, apiFetch, assertId, deleteById, getBaseUrl, asList, asId } = ctx;
 
   function hostInterfaces(state) {
       const names = new Set(state?.eligible || []);

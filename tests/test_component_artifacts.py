@@ -302,27 +302,20 @@ class ComponentArtifactsTests(unittest.TestCase):
             artifacts.plan(args)
         return artifacts.read_json(".ci/plan.json"), emitted.call_args.args[0], candidates_mock, fetch_mock
 
-    def test_tag_waits_for_the_successful_main_run_of_the_same_commit(self):
+    def test_tag_prefers_successful_main_run_of_the_same_commit(self):
         commit = "a" * 40
-        pending = {"id": 42, "head_branch": "main", "event": "push", "head_sha": commit,
-                   "status": "in_progress", "conclusion": None}
-        finished = {**pending, "status": "completed", "conclusion": "success"}
-        with mock.patch.object(artifacts, "api", side_effect=[
-            {"workflow_runs": []}, {"workflow_runs": [pending]}, {"workflow_runs": [finished]},
-        ]) as lookup, mock.patch.object(artifacts.time, "sleep"), mock.patch.object(
-            artifacts, "trusted_run", side_effect=lambda run: run["conclusion"] == "success",
-        ), redirect_stdout(io.StringIO()):
-            self.assertEqual(artifacts.await_main_build(commit), finished)
-        self.assertEqual(lookup.call_count, 3)
-        self.assertIn(f"branch=main&event=push&head_sha={commit}", lookup.call_args.args[0])
+        finished = {"id": 42, "head_branch": "main", "event": "push", "head_sha": commit,
+                    "status": "completed", "conclusion": "success"}
+        with mock.patch.object(artifacts, "api", return_value={"workflow_runs": [finished]}) as lookup, \
+                mock.patch.object(artifacts, "trusted_run", return_value=True):
+            self.assertEqual(artifacts.find_main_build(commit), finished)
+        lookup.assert_called_once()
+        self.assertIn(f"branch=main&event=push&head_sha={commit}&status=success", lookup.call_args.args[0])
 
-    def test_tag_does_not_wait_for_a_failed_main_run(self):
-        run = {"id": 42, "head_branch": "main", "event": "push", "head_sha": "a" * 40,
-               "status": "completed", "conclusion": "failure"}
-        with mock.patch.object(artifacts, "api", return_value={"workflow_runs": [run]}), \
-                mock.patch.object(artifacts.time, "sleep") as sleep:
-            self.assertIsNone(artifacts.await_main_build(run["head_sha"]))
-        sleep.assert_not_called()
+    def test_tag_does_not_poll_when_no_main_build_has_finished(self):
+        with mock.patch.object(artifacts, "api", return_value={"workflow_runs": []}) as lookup:
+            self.assertIsNone(artifacts.find_main_build("a" * 40))
+        lookup.assert_called_once()
 
     def test_plan_corrupt_cache_rebuilds_only_affected_component(self):
         receipts = {name: self.receipt(name) for name in ("agent-amd64", "agent-arm64")}
@@ -433,6 +426,20 @@ class ComponentArtifactsTests(unittest.TestCase):
         with mock.patch.object(artifacts, "api", return_value=[]):
             with self.assertRaisesRegex(ValueError, "Release v2.0.21 was not found"):
                 artifacts.release_for_tag("v2.0.21")
+
+    def test_reused_archive_is_downloaded_once_for_multiple_verified_components(self):
+        components = ("agent-amd64", "agent-arm64")
+        receipts = {name: self.receipt(name) for name in components}
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            for name in components:
+                archive.writestr(f"{name}/receipt.json", json.dumps(receipts[name]))
+                archive.writestr(f"{name}/payload.tar.gz", b"validated payload")
+        source = {"kind": "run", "artifacts": {"component-reused": {"id": 456}}}
+        with mock.patch.object(artifacts, "api", return_value=stream.getvalue()) as download:
+            for name in components:
+                self.assertEqual(artifacts.fetch_payload(name, receipts[name], source), b"validated payload")
+        download.assert_called_once()
 
     def test_fetch_payload_rejects_receipt_substitution_in_run_archive(self):
         receipt = self.receipt()

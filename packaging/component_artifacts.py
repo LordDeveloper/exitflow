@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import time
 import urllib.request
 import zipfile
 
@@ -124,31 +123,17 @@ def pipeline_validation():
     return fingerprint(ROOT, names, python="3.12.9")
 
 
-def await_main_build(commit):
-    """Give a concurrent main push time to publish the artifacts for this exact commit."""
+def find_main_build(commit):
+    """Prefer a completed build for this commit without blocking tag planning."""
     endpoint = (f"repos/{REPOSITORY}/actions/workflows/mullvad-ping.yml/runs"
-                f"?branch=main&event=push&head_sha={commit}&per_page=10")
-    discovery = time.monotonic() + 12
-    deadline = time.monotonic() + 240
-    waiting = False
-    while True:
-        try:
-            runs = [run for run in api(endpoint)["workflow_runs"] if run.get("head_sha") == commit
-                    and run.get("head_branch") == "main" and run.get("event") == "push"]
-        except (subprocess.CalledProcessError, ValueError, KeyError) as error:
-            print(f"Could not check the concurrent main build: {error}")
-            return None
-        for run in runs:
-            if trusted_run(run):
-                return run
-        pending = any(run.get("status") != "completed" for run in runs)
-        if pending and not waiting:
-            print(f"Waiting for the main build of {commit[:12]} to finish before planning the tag.", flush=True)
-            waiting = True
-        now = time.monotonic()
-        if now >= deadline or (not pending and (runs or waiting or now >= discovery)):
-            return None
-        time.sleep(min(10 if pending else 3, deadline - now))
+                f"?branch=main&event=push&head_sha={commit}&status=success&per_page=10")
+    try:
+        return next((run for run in api(endpoint)["workflow_runs"]
+                     if run.get("head_sha") == commit and run.get("head_branch") == "main"
+                     and run.get("event") == "push" and trusted_run(run)), None)
+    except (subprocess.CalledProcessError, ValueError, KeyError) as error:
+        print(f"Could not check for a completed main build: {error}")
+        return None
 
 
 def candidate_inventories(main_build=None):
@@ -210,10 +195,19 @@ def fetch_payload(component, receipt, source):
     if source["kind"] == "release":
         data = subprocess.check_output(["gh", "api", "-H", "Accept: application/octet-stream", asset["url"]])
     else:
-        members = archive_members(api(f"repos/{REPOSITORY}/actions/artifacts/{asset['id']}/zip", binary=True))
-        if json.loads(members[f"{component}/receipt.json"]) != receipt:
-            raise ValueError("Artifact receipt differs from validated inventory")
-        data = members[f"{component}/payload.tar.gz"]
+        endpoint = f"repos/{REPOSITORY}/actions/artifacts/{asset['id']}/zip"
+        if asset == source["artifacts"].get("component-reused"):
+            # Several receipts can point at one archive. Keep its compressed bytes
+            # only for this candidate inventory, and extract only the needed members.
+            if "reused_archive" not in source:
+                source["reused_archive"] = api(endpoint, binary=True)
+            blob = source["reused_archive"]
+        else:
+            blob = api(endpoint, binary=True)
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            if json.loads(archive.read(f"{component}/receipt.json")) != receipt:
+                raise ValueError("Artifact receipt differs from validated inventory")
+            data = archive.read(f"{component}/payload.tar.gz")
     verify_payload(receipt, data)
     return data
 
@@ -283,7 +277,7 @@ def plan(args):
     if not args.full and not args.cold and selected and os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
         main_build = None
         if args.release and os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF", "").startswith("refs/tags/"):
-            main_build = await_main_build(result["commit"])
+            main_build = find_main_build(result["commit"])
         for inventory, source in candidate_inventories(main_build):
             validated_pipeline |= (inventory.get("validation") == validation
                                    and (quick or inventory.get("commit") == result["commit"]

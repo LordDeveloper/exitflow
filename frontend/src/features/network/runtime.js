@@ -163,7 +163,7 @@ export function createRuntime(ctx) {
       const portRate = !shared ? store.modemPortRates.get(port) : null;
       const rates = portRate || store.modemConnectionRates.get(modem.chrAddress);
       const down = state?.running.get(modem.port || modem.iface) === false;
-      return { port, portRate, rates, down, trafficStatus: modemTrafficStatus(rates, down) };
+      return { port, rates, down, trafficStatus: modemTrafficStatus(rates, down) };
   }
 
   function getNetworkSnapshot(state = store.chrDhcpState) {
@@ -202,7 +202,7 @@ export function createRuntime(ctx) {
           empty: state ? modemMissNote(state) : 'بعد از اتصال به CHR، مودم‌ها اینجا دیده می‌شوند.',
           lan: store.networkLanSnapshot,
           modems: modems.map(modem => {
-              const { port, portRate, rates, down, trafficStatus } = modemTraffic(modem, modems, state);
+              const { port, rates, down, trafficStatus } = modemTraffic(modem, modems, state);
               return {
                   ...attachments.get(modemKey(modem)),
                   trafficStatus,
@@ -213,7 +213,7 @@ export function createRuntime(ctx) {
                   dhcpEgress: Boolean(egress && modemKey(egress) === modemKey(modem)),
                   download: Number.isFinite(rates?.rxSpeed) ? formatSpeed(rates.rxSpeed) : '—',
                   upload: Number.isFinite(rates?.txSpeed) ? formatSpeed(rates.txSpeed) : '—',
-                  rateNote: rates ? (portRate ? '' : 'برآورد از اتصال‌های IPv4 این مودم') : 'نمونهٔ جداگانهٔ ترافیک در دسترس نیست'
+                  rateNote: rates ? '' : 'نمونهٔ جداگانهٔ ترافیک در دسترس نیست'
               };
           })
       };

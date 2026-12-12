@@ -4,7 +4,7 @@ export function createRouting(ctx) {
   const store = ctx.store;
   const { discoverModems, modemDisplayName, modemTableName, lanServer, lanCidrOf, ensureModemInternet, isTrue, isIpv4, ipOnly, apiList, apiFetch, normPrefix, assertId, deleteById, ensureFibTable, matchesGatewayFlow, deleteTrackedConnections, ensureOwnedRouterRow, modemKey, getBaseUrl, setDefaultModemFromCard, asList, asId, summarizePing, showRelayToast, flushClientConnections, ensureClientModemPath, readUplinks, modemByKey, readIfaceModemPolicy, ensureModemEgress, ensureRouterDefaultViaModem, reconcileIfaceModems, confirmPanel, captureNetworkSession } = ctx;
 
-  async function syncModemGatewayAccess(state, enable) {
+  async function syncModemGatewayAccess(state, enable, gatewayAdded = null) {
       const lan = lanCidrOf(state);
       const server = lanServer(state);
       const activeLan = lan && server && !isTrue(server.disabled) && !isTrue(server.invalid);
@@ -18,7 +18,9 @@ export function createRouting(ctx) {
       }
       const targets = [...byGateway.values()].filter(owners => owners.size === 1)
           .map(owners => owners.values().next().value)
-          .filter(modem => !lan.contains(modem.gateway) && !state.routerIps.includes(modem.gateway));
+          .filter(modem => (!gatewayAdded || modem.gateway === gatewayAdded)
+              && !lan.contains(modem.gateway) && !state.routerIps.includes(modem.gateway));
+      if (gatewayAdded && !targets.length) return '';
       if (enable && !targets.length) throw new Error('گیت‌وی قابل‌مسیریابی روی CHR پیدا نشد.');
 
       const natPath = '/ip/firewall/nat';
@@ -30,7 +32,8 @@ export function createRouting(ctx) {
       if (targets.length && state.routes.some(row => row['routing-table'] === MODEM_GATEWAY_TABLE && !owned(row))) {
           throw new Error('جدول گیت‌وی مودم‌ها مسیر خارج از مدیریت Exitflow دارد.');
       }
-      const existingNats = state.nat.filter(owned);
+      const existingNats = state.nat.filter(row => owned(row)
+          && (!gatewayAdded || row.comment === MODEM_GATEWAY_TAG + 'nat ' + gatewayAdded));
       const refreshFlows = [];
       const keep = async (path, part, fields, before) => {
           const comment = MODEM_GATEWAY_TAG + part;
@@ -38,7 +41,7 @@ export function createRouting(ctx) {
           return ensureOwnedRouterRow(path, comment, fields, before);
       };
       const beforeForeign = (chain) => row => row.chain === chain && !owned(row);
-      if (targets.length) {
+      if (targets.length && !gatewayAdded) {
           await ensureFibTable(MODEM_GATEWAY_TABLE);
           await keep('/routing/rule', 'lookup', {
               'routing-mark': MODEM_GATEWAY_TABLE, action: 'lookup-only-in-table', table: MODEM_GATEWAY_TABLE
@@ -70,7 +73,7 @@ export function createRouting(ctx) {
           }, beforeForeign('prerouting'));
           if (routeChanged || natChanged || markChanged) refreshFlows.push(scope);
       }
-      for (const path of [markPath, natPath, filterPath, routePath]) {
+      for (const path of gatewayAdded ? [] : [markPath, natPath, filterPath, routePath]) {
           const rows = await apiList(path + '?.proplist=.id,comment');
           for (const row of rows) {
               if (row['.id'] && owned(row) && !wanted.has(row.comment)) await deleteById(path, row['.id']);
@@ -83,7 +86,7 @@ export function createRouting(ctx) {
           const connections = await apiList('/ip/firewall/connection?.proplist=.id,src-address,dst-address');
           await deleteTrackedConnections(connections.filter(row => row['.id'] && refreshFlows.some(scope => matchesGatewayFlow(scope, row))));
       }
-      const skipped = byGateway.size - targets.length;
+      const skipped = gatewayAdded ? 0 : byGateway.size - targets.length;
       return 'دسترسی LAN مشترک به ' + targets.length + ' گیت‌وی تنظیم شد.'
           + (skipped ? ' ' + skipped + ' گیت‌وی به دلیل تداخل آدرس یا اینترفیس کنار گذاشته شد.' : '');
   }

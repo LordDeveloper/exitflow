@@ -1,3 +1,4 @@
+import { createRouting } from '../frontend/src/features/network/routing.js';
 import { createSessionRuntime } from '../frontend/src/features/session/runtime.js';
 import { register as modemReconciliation } from '../frontend/src/features/interfaces/modem-reconciliation.js';
 import { register as modemEgress } from '../frontend/src/features/interfaces/modem-egress.js';
@@ -1318,4 +1319,25 @@ test('a shared Ethernet modem gets the WireGuard routing mark before a terminati
   assert.equal(rows[0]['src-port'], '55555');
   assert.equal(rows[1], existing);
   assert.deepEqual(calls[1], ['/ip/firewall/mangle/move', 'POST', { numbers: '*2', destination: '*1' }]);
+});
+
+
+test('adding a modem syncs only its gateway rules and preserves existing rules during partial discovery', async () => {
+  const second = { gateway: '192.168.2.1', iface: 'ether1', chrAddress: '192.168.2.254' };
+  const writes = [];
+  const reads = [];
+  const routing = createRouting({
+    lanCidrOf: () => ({ subnet: '10.48.0.0/16', contains: () => false }),
+    lanServer: () => ({}), isTrue, ipOnly,
+    discoverModems: () => [second],
+    modemKey: modem => modem.gateway + '%' + modem.iface,
+    ensureFibTable: async () => {},
+    ensureOwnedRouterRow: async (path, comment) => { writes.push([path, comment]); return false; },
+    apiList: async path => { reads.push(path); return []; },
+    deleteById: async () => assert.fail('Existing gateway rules must not be deleted on add'),
+  });
+  await routing.syncModemGatewayAccess({ routerIps: [], routes: [], nat: [] }, false, second.gateway);
+  assert.equal(writes.length, 3);
+  assert.ok(writes.every(([, comment]) => comment.endsWith(second.gateway)));
+  assert.equal(reads.length, 1, 'No stale rule scan or global connection flush');
 });

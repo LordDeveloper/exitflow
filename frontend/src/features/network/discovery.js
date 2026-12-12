@@ -14,7 +14,7 @@ export function createDiscovery(ctx) {
           includeLeases ? apiList('/ip/dhcp-server/lease?.proplist=.id,address,active-address,mac-address,active-mac-address,server,active-server,dynamic,status,host-name') : [],
           apiList('/ip/arp?.proplist=address,interface'),
           apiList('/ip/dhcp-server/network?.proplist=.id,address,gateway,dns-server,comment'),
-          apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance'),
+          apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance,pref-src'),
           apiList('/ip/firewall/nat?.proplist=.id,chain,action,disabled,out-interface,src-address,dst-address,to-addresses,comment'),
           apiList('/routing/rule?.proplist=.id,src-address,action,table,comment,disabled')
       ]);
@@ -78,7 +78,7 @@ export function createDiscovery(ctx) {
       ));
       const [arp, routes] = await Promise.all([
           apiList('/ip/arp?.proplist=address,interface'),
-          apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance')
+          apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance,pref-src')
       ]);
       return Object.assign({}, state, { arp, routes });
   }
@@ -192,7 +192,11 @@ export function createDiscovery(ctx) {
               iface = candidates[0].interface;
           }
           if (state.running.get(iface) === false) continue;
-          const address = candidates.find(row => row.interface === iface);
+          const reachable = candidates.filter(row => row.interface === iface);
+          const preferred = ipOnly(route['pref-src'] || '');
+          const address = reachable.find(row => ipOnly(row.address) === preferred)
+              || reachable.find(row => String(row.comment || '').split(' ').slice(0, 3).join(' ') === 'Exitflow modem ' + parsed.gateway)
+              || reachable[0];
           if (!address) continue;
           const distance = isTrue(route.active) ? Number(route.distance || 1) : Infinity;
           const seen = gatewayInArp(state, parsed.gateway, iface);

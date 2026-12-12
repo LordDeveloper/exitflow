@@ -7,7 +7,7 @@ runtime.readIfaceModems = async function readIfaceModems(session = runtime.inter
         apiList('/ip/address?.proplist=.id,address,interface,dynamic,disabled,invalid,comment'),
         apiList('/interface?.proplist=name,type,disabled,running,slave'),
         apiList('/ip/arp?.proplist=address,interface'),
-        apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance')
+        apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance,pref-src')
     ]);
     const eligible = new Set(interfaces.filter(row => ['ether', 'bridge', 'vlan'].includes(row.type)
         && !isTrue(row.disabled) && !isTrue(row.slave)).map(row => row.name));

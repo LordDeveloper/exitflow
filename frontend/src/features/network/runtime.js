@@ -6,7 +6,7 @@ export function createRuntime(ctx) {
   const store = ctx.store;
   const { readChrDhcp, modemMissNote, chrCidr, chrPoolSize, poolInsideCidr, discoverModems, modemDefaultName, modemDisplayName, readModemNames, writeModemName, serverPool, allocateChrPool, lanAddressRow, lanServer, lanCidrOf, egressModemFor, modemPortName, visibleClientPort, resetChrDhcpAccess, pinLanLeasesByMac, ensureDhcpResetScript, syncModemGatewayAccess, pingModemInternet, isTrue, isIpv4, ipOnly, modemKey, showRelayToast, isPrivateLan, modemByKey, formatSpeed, loadInterfacePanel, readIfaceModemPolicy, publishInterfaces, runInterfaceAction, captureNetworkSession } = ctx;
 
-  async function runChrDhcpAction(action, modemAction = false, enableGatewayAccess = false) {
+  async function runChrDhcpAction(action, modemAction = false, enableGatewayAccess = false, gatewayAdded = null) {
       if (store.chrDhcpBusy) return;
       if (!ctx.live.monitoring) { setNetworkStatus('ابتدا به CHR متصل شوید.', modemAction); return false; }
       const session = captureNetworkSession();
@@ -26,7 +26,7 @@ export function createRuntime(ctx) {
           let scriptError = '';
           if (enableGatewayAccess || (action && state.routingRules.some(row => row.comment === MODEM_GATEWAY_TAG + 'lookup'))) {
               try {
-                  const result = await syncModemGatewayAccess(state, enableGatewayAccess);
+                  const result = await syncModemGatewayAccess(state, enableGatewayAccess, gatewayAdded);
                   session.assertCurrent();
                   if (enableGatewayAccess) message = result;
               } catch (error) {
@@ -219,11 +219,11 @@ export function createRuntime(ctx) {
       window.dispatchEvent(new CustomEvent('exitflow:network', { detail: getNetworkSnapshot(state) }));
   }
 
-  async function loadModemPanel(action) {
+  async function loadModemPanel(action, gatewayAdded = null) {
       const session = captureNetworkSession();
       if (!ctx.live.monitoring) return false;
       const policyRead = action ? null : readIfaceModemPolicy().catch(() => null);
-      if (!await runChrDhcpAction(action, true) || !session.isCurrent()) return false;
+      if (!await runChrDhcpAction(action, true, false, gatewayAdded) || !session.isCurrent()) return false;
       const modems = discoverModems(store.chrDhcpState);
       if (!action) {
           const policy = await policyRead;
@@ -253,13 +253,15 @@ export function createRuntime(ctx) {
           if (action === 'save') return Boolean(await runChrDhcpAction((state, tx) => { session.assertCurrent(); return tx.saveLanDhcp(state, input); }));
           if (action === 'add') {
               let detected = false;
+              const address = String(input || '').trim();
+              const gateway = chrCidr(address.includes('/') ? address : address + '/24').host;
               await loadModemPanel(async (state, tx) => {
                   session.assertCurrent();
-                  const message = await tx.detectNewModem(state, String(input || '').trim());
+                  const message = await tx.detectNewModem(state, address);
                   session.assertCurrent();
                   detected = true;
                   return message;
-              });
+              }, gateway);
               return detected && session.isCurrent();
           }
           const key = typeof input === 'string' ? input : input?.key;

@@ -325,9 +325,15 @@ export function createLan(ctx) {
       }
       const mainActive = routes.some(row => row['dst-address'] === '0.0.0.0/0' && (row['routing-table'] || 'main') === 'main' && (preserveDefault || isTrue(row.active) && !isTrue(row.disabled)));
       if (!mainActive) {
-          await apiFetch('/ip/route', 'PUT', {
-              'dst-address': '0.0.0.0/0', gateway, comment: 'Internet via modem'
-          });
+          const main = { 'dst-address': '0.0.0.0/0', gateway, comment: 'Internet via modem' };
+          if (modem.chrAddress) main['pref-src'] = modem.chrAddress;
+          try {
+              await apiFetch('/ip/route', 'PUT', main);
+          } catch (error) {
+              if (!main['pref-src'] || !/unknown|argument|pref/i.test(error.message)) throw error;
+              delete main['pref-src'];
+              await apiFetch('/ip/route', 'PUT', main);
+          }
       }
   }
 

@@ -11,7 +11,7 @@ export function createMonitoringService(hooks, requests) {
   async function refreshAll() {
     const session = requests.capture();
     const now = Date.now();
-    const routes = Promise.all([wireguard.loadWireguardSection(now, session), hooks.refreshSstp()]).then(([result]) => result);
+    const routes = wireguard.loadWireguardSection(now, session);
     const results = await Promise.allSettled([routes, hooks.loadPanel('tabClients', () => clients.loadClientsSection(now, routes, session))]);
     requests.assertCurrent(session);
     const rejected = results.find((result) => result.status === 'rejected');

@@ -17,7 +17,6 @@ function serverKey(server: AgentServer) {
 export function ServerAgentsPanel() {
   const bridge = window.exitflowServers;
   const [servers, setServers] = useState(bridge.getServers);
-  const [selected, setSelected] = useState(bridge.getSelected);
   const [busy, setBusy] = useState(false);
   const [checks, setChecks] = useState<Record<string, AgentStatus>>({});
   const [checkCycle, setCheckCycle] = useState(0);
@@ -32,7 +31,7 @@ export function ServerAgentsPanel() {
 
   useEffect(() => {
     let active = true;
-    const update = () => { setServers(bridge.getServers()); setSelected(bridge.getSelected()); };
+    const update = () => { setServers(bridge.getServers()); };
     window.addEventListener('exitflow:servers-update', update);
     void bridge.read().catch((reason: unknown) => { if (active) setStatus(reason instanceof Error ? reason.message : 'خطا در سرور محلی'); });
     return () => { active = false; request.current++; window.removeEventListener('exitflow:servers-update', update); };
@@ -132,13 +131,12 @@ export function ServerAgentsPanel() {
       <div className="client-cards">{servers.map(server => {
         const info = checks[serverKey(server)];
         const connection = info?.connection ?? 'checking';
-        return <article className={`client-card agent-server-card${server.id === selected ? ' is-selected' : ''}`} key={server.id}>
+        return <article className="client-card agent-server-card" key={server.id}>
           <header className="client-card-header">
             <div><strong dir="auto">{server.label}</strong></div>
             <span className={`agent-connection is-${connection}`} title={info?.detail ?? (connection === 'offline' ? 'پورت ایجنت اتصال را رد کرد.' : undefined)}>
               {connectionLabels[connection]}
             </span>
-            {server.id === selected && <span className="badge">انتخاب‌شده</span>}
           </header>
           <div className="relay-metrics">
             <div className="relay-metric-wide"><strong dir="ltr">{server.host}</strong><span>آدرس</span></div>
@@ -149,12 +147,6 @@ export function ServerAgentsPanel() {
             </div>
           </div>
           <footer className="relay-actions">
-            <button type="button" className="relay-icon" data-icon="route" aria-label="انتخاب سرور" title="انتخاب سرور"
-              aria-pressed={server.id === selected} disabled={busy} onClick={() => {
-                setSelected(server.id);
-                bridge.select(server.id);
-                void run(async () => summary(await bridge.refresh(server.id)));
-              }}><Icon name="route" /></button>
             <button type="button" className="relay-icon" data-icon="edit" aria-label="ویرایش" title="ویرایش"
               disabled={busy} onClick={() => setEditing(server)}><Icon name="edit" /></button>
             <button type="button" className="relay-icon" data-icon="restart" aria-label="بررسی دوباره" title="بررسی دوباره"

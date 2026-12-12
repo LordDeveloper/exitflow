@@ -43,7 +43,6 @@ export function createWireguardCollector(hooks, requests, samples) {
     }
     request.assertCurrent();
     state.addressLists = addrLists.filter((row) => row.list && isClientAddressList(row.list) && !isTrue(row.disabled) && (!isSstp(row.list) || sstpMembership(row)));
-    hooks.paintSstp();
     const dnsClientExits = new Map();
     for (const row of addrLists) {
       if (isTrue(row.disabled) || !String(row.list || '').startsWith('gdns-')) continue;
@@ -61,7 +60,7 @@ export function createWireguardCollector(hooks, requests, samples) {
       peersByIface.get(peer.interface).push(peer);
     }
     state.wgInterfaces = wgList.filter((item) => item.name && !isNodeOnlyPeer(item) && !isServerNodeInterface(item)
-      && (String(item.name).startsWith('mv-wg-') || isExitIfaceName(item))).map((item) => {
+      && (String(item.name).startsWith('mv-wg-') || isExitIfaceName(item.name))).map((item) => {
       const iface = ifaceByName.get(item.name) || {};
       let health = handshakeInfo(peersByIface.get(item.name) || []);
       if (isTrue(item.disabled) || isTrue(iface.disabled) || iface.running === 'false' || item.running === 'false') {

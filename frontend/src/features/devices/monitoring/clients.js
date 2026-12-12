@@ -1,3 +1,9 @@
+export function clientLinkType(type) {
+  if (/^(ether|ethernet)$/i.test(type || '')) return 'wired';
+  if (/^(wlan|wifi|wireless)$/i.test(type || '')) return 'wireless';
+  return '';
+}
+
 export function createClientCollector(hooks, requests, samples) {
   const { state, ipOnly, isIpv4, isTrue, isPrivateLan, cleanHost, isExitIfaceName,
     endpointParts, chrCidr, egressModemFor, modemForClient, modemDisplayName } = hooks;
@@ -29,7 +35,7 @@ export function createClientCollector(hooks, requests, samples) {
       try { return await action(); }
       catch { request.assertCurrent(); return fallback; }
     };
-    const [leases, connections, arpRows, routerAddrs, routesReady, lanRules, modems] = await Promise.all([
+    const [leases, connections, arpRows, routerAddrs, routesReady, lanRules, modems, , interfaces, bridgeHosts] = await Promise.all([
       readClientDhcpLeases(session),
       request.apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address,reply-dst-address,dstnat,orig-bytes,repl-bytes'),
       optional(() => request.apiList('/ip/arp?.proplist=address,mac-address,interface,status,comment'), []),
@@ -38,6 +44,8 @@ export function createClientCollector(hooks, requests, samples) {
       optional(() => request.apiList('/routing/rule?.proplist=src-address,table,comment,disabled'), []),
       optional(() => hooks.readIfaceModems(session), undefined),
       optional(() => hooks.readModemNames(session), undefined),
+      optional(() => request.apiList('/interface?.proplist=name,type'), []),
+      optional(() => request.apiList('/interface/bridge/host?.proplist=mac-address,on-interface,local'), []),
     ]);
     request.assertCurrent();
     if (routesReady === false) return false;
@@ -78,6 +86,9 @@ export function createClientCollector(hooks, requests, samples) {
       if (!isPrivateLan(ip) || routerIps.has(ip) || /^(mv-wg-|lo)/i.test(iface) || isExitIfaceName(iface) || row.status === 'incomplete' || row.status === 'failed') continue;
       arpByIp.set(ip, row);
     }
+    const typeByName = new Map(interfaces.map(row => [row.name, row.type]));
+    const portByMac = new Map(bridgeHosts.filter(row => row['mac-address'] && row['on-interface'] && !isTrue(row.local))
+      .map(row => [String(row['mac-address']).toLowerCase(), row['on-interface']]));
     const clients = new Map();
     function client(ip, row, source) {
       const lease = leaseByIp.get(ip);
@@ -105,13 +116,17 @@ export function createClientCollector(hooks, requests, samples) {
       row.connected = Boolean(reachable || recentUploads.has(row.ip));
       row.offline = !row.connected;
       row.here = row.connected && sessionIps.has(row.ip);
-      if (!row.host) row.host = row.here ? 'همین کامپیوتر' : row.source === 'arp' ? 'دستگاه سیمی' : 'دستگاه ناشناس';
-      const place = row.iface ? ' · ' + row.iface : '';
+      const port = portByMac.get(row.mac.toLowerCase()) || row.iface;
+      row.linkType = clientLinkType(typeByName.get(port));
+      if (!row.host) row.host = row.here ? 'همین کامپیوتر' : 'دستگاه ناشناس';
+      const place = port ? ' · ' + port : '';
       const connTag = hasConnections ? ' · ' + (totals.get(row.ip)?.count || 0) + ' کانکشن ثبت‌شده' : ' · بدون کانکشن';
       const modem = modemForClient(row.ip, row.dhcpServer);
       const onSharedDhcp = row.dhcpServer === lanName || sharedLan?.contains(row.ip);
       row.modem = modem ? modemDisplayName(modem) : onSharedDhcp ? sharedEgress ? 'مشترک · ' + modemDisplayName(sharedEgress) : 'DHCP مشترک' : '';
-      row.kind = (row.here ? ' · همین دستگاه' : row.source === 'arp' ? ' · سیمی' : row.source === 'dhcp' ? ' · DHCP' : ' · شبکه') + place + connTag;
+      const linkLabel = row.linkType === 'wired' ? 'سیمی' : row.linkType === 'wireless' ? 'بی‌سیم' : '';
+      row.kind = [row.here ? 'همین دستگاه' : '', linkLabel, row.source === 'dhcp' ? 'DHCP' : '',
+        !row.here && !linkLabel && row.source !== 'dhcp' ? 'شبکه' : ''].filter(Boolean).join(' · ') + place + connTag;
     }
     clientRows.sort((a, b) => Number(b.here) - Number(a.here) || Number(b.connected) - Number(a.connected) || (totals.get(b.ip)?.count || 0) - (totals.get(a.ip)?.count || 0) || a.host.localeCompare(b.host, 'fa'));
     state.latestClientRows = clientRows;

@@ -28,14 +28,14 @@ runtime.monitoringService = createMonitoringService({
       markOf, isClientRouteTarget: runtime.isClientRouteTarget, describePeer: runtime.describePeer, clientsForPeer: runtime.clientsForPeer, gameSplitClients: runtime.gameSplitClients, isListedWireGuardPeer: runtime.isListedWireGuardPeer,
       ensureGamePath: (peer, session) => runtime.ensureGamePath(peer, session),
       flushClientConnections: (ips, session) => runtime.flushClientConnections(ips, {}, session),
-      paintSstp: runtime.paintSstp, flushFreshDnsClients: runtime.flushFreshDnsClients,
+      flushFreshDnsClients: runtime.flushFreshDnsClients,
       updatePortRates: rates => { runtime.modemPortRates = rates; runtime.paintModemSpeeds(); },
       noteConsoleDnsUse: runtime.noteConsoleDnsUse, publishNavigation: runtime.publishNavigation, syncInstalledRelays: runtime.syncInstalledRelays,
       activeTab: () => runtime.navigationSnapshot.tab, renderRelayManagement: runtime.renderRelayManagement, updateRelayCardStats: runtime.updateRelayCardStats, updateSummaryStatus: runtime.updateSummaryStatus,
       endpointParts, chrCidr: runtime.chrCidr, egressModemFor: runtime.egressModemFor, modemForClient: runtime.modemForClient, modemDisplayName: runtime.modemDisplayName,
       readIfaceModems: session => runtime.readIfaceModems(session), readModemNames: session => runtime.readModemNames(session),
       sampleModemConnections: runtime.sampleModemConnections, lanConfig: () => ({ lanComment: LAN_DHCP_COMMENT, lanName: LAN_DHCP_NAME }),
-      dashboardPorts: runtime.dashboardPorts, renderClientCards: runtime.renderClientCards, refreshSstp: runtime.refreshSstp, loadPanel: runtime.loadPanel,
+      dashboardPorts: runtime.dashboardPorts, renderClientCards: runtime.renderClientCards, loadPanel: runtime.loadPanel,
       resetModemSamples: () => {
           runtime.modemPortRates.clear(); runtime.modemConnectionRates.clear(); runtime.modemConnectionSample = null; runtime.paintModemSpeeds();
       },

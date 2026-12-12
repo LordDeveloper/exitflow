@@ -21,14 +21,7 @@ export function modemAttachments(runtime, modems, defaultModem, dhcpModem, lan) 
         const { modem } = runtime.resolvedIfaceModem(path, modems);
         modemByInterface.set(name, modem ? runtime.modemKey(modem) : fallback);
     }
-    const sstp = runtime.sstpService?.state.sstpInterfaces || new Map();
-    for (const [id, config] of sstp) {
-        if (isTrue(config.row.disabled)) continue;
-        const key = config.modem ?? (config.gateway && config.uplink ? config.gateway + '%' + config.uplink : '');
-        modemByInterface.set(id, key || fallback);
-    }
-    for (const [id, key] of modemByInterface) {
-        const name = sstp.get(id)?.row.name || id;
+    for (const [name, key] of modemByInterface) {
         groups.get(key)?.interfaces.push(name);
     }
     for (const client of runtime.latestClientRows || []) {

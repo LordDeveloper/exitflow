@@ -471,11 +471,12 @@ async function serverCards() {
       card('Server A').textContent?.includes('1.2.3'), 'Connected cards show the installed agent version');
     check(card('Server B').querySelector('.agent-connection.is-offline')?.textContent?.includes('خاموش') &&
       button(card('Server B'), 'به‌روزرسانی ایجنت').disabled, 'An offline agent cannot be updated');
-    await act(async () => button(card('Server B'), 'انتخاب سرور').click());
+    check(!card('Server B').querySelector('[data-icon="route"]'), 'Server cards have no route selection action');
+    await act(async () => button(card('Server B'), 'بررسی دوباره').click());
     await act(async () => button(card('Server A'), 'به‌روزرسانی ایجنت').click());
     check(agentUpdates.join() === 'server-a' && card('Server A').textContent?.includes('1.2.4'), 'Updating targets that card and refreshes the reported version');
 
-    check(selected === 'server-b' && refreshed.at(-1) === 'server-b' && card('Server B').classList.contains('is-selected'), 'Selection and refresh target the clicked card');
+    check(refreshed.at(-1) === 'server-b', 'Refresh targets the clicked card');
     await act(async () => button(card('Server A'), 'ویرایش').click());
     check(document.querySelector<HTMLDialogElement>('.agent-server-edit')?.matches(':modal'), 'Server editing uses a modal dialog');
     check(input('host').value === 'a.example' && input('port').value === '8443', 'Editing uses the clicked server rather than the selected server');
@@ -484,7 +485,7 @@ async function serverCards() {
     await act(async () => editForm().requestSubmit());
     const manual = updates.at(-1)!;
     check(manual.id === 'server-a' && 'host' in manual.changes && manual.changes.host === 'changed.example' && manual.changes.port === 443 && !('link' in manual.changes), 'Manual changes keep existing credentials at the backend');
-    check(!editForm() && card('Renamed A').textContent?.includes('changed.example') && selected === 'server-b', 'Saved cards refresh without changing selection');
+    check(!editForm() && card('Renamed A').textContent?.includes('changed.example'), 'Saved cards refresh independently');
     await act(async () => button(card('Server B'), 'ویرایش').click());
     rejectUpdate = true;
     input('port').value = '0';
@@ -509,7 +510,7 @@ async function serverCards() {
     check(!editForm() && updates.length === count, 'Cancel closes without saving');
     await act(async () => button(card('Renamed A'), 'برداشتن از فهرست').click());
     check(document.querySelectorAll('.agent-server-card').length === 1 && card('Server B'), 'Removal targets its own card');
-    results.push('Server cards, independent selection, address/port edits, link replacement, failed saves and cancellation');
+    results.push('Server cards, independent actions, address/port edits, link replacement, failed saves and cancellation');
   } finally {
     await act(async () => root.render(null));
     window.exitflowServers = original;

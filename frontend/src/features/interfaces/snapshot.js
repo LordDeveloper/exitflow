@@ -6,7 +6,8 @@ export function register(runtime) {
 runtime.renderInterfaceCards = function renderInterfaceCards(interfaces) {
     runtime.interfaceRows = interfaces.map(row => ({ ...row }));
     runtime.updateInterfaceCardStats();
-    runtime.paintModemSpeeds?.();
+    if (runtime.renderClientCards) runtime.renderClientCards();
+    else runtime.paintModemSpeeds?.();
 };
 
 runtime.interfacePingRecord = function interfacePingRecord(name) {

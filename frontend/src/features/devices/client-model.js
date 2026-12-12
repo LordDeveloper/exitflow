@@ -1,3 +1,4 @@
+import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 import { isTrue, cleanHost, ipOnly, sameIp } from '../../shared/router/utilities.js';
 import { parseRosDuration, formatAge } from '../../shared/router/formatting.js';
 import { SSTP_ID } from '../sstp/constants.js';
@@ -92,7 +93,6 @@ runtime.comparePeersByPing = function comparePeersByPing(a, b) {
 };
 
 runtime.peerMeta = function peerMeta(wg) {
-    if (wg?.sstp) return (wg.disabled ? 'غیرفعال · ' : '') + wg.endpoint;
     if (wg?.modem) return 'مودم · ' + wg.endpoint;
     const handshake = (wg && wg.handshake) || 'بدون هندشیک';
     const base = wg && wg.disabled ? ('غیرفعال · ' + handshake) : handshake;
@@ -101,18 +101,22 @@ runtime.peerMeta = function peerMeta(wg) {
 };
 
 runtime.pickerPeerOptions = function pickerPeerOptions() {
-    const peers = runtime.wgInterfaces.filter(peer => !peer.disabled).slice().sort(runtime.comparePeersByPing);
+    const peersByName = new Map(runtime.wgInterfaces.map(peer => [peer.name, peer]));
+    for (const iface of runtime.interfaceRows || []) {
+        if (!runtime.isExitIfaceName(iface.name) || isNodeOnlyPeer(iface) || isServerNodeInterface(iface)) continue;
+        peersByName.set(iface.name, {
+            name: iface.name, comment: iface.comment,
+            ...peersByName.get(iface.name), disabled: isTrue(iface.disabled)
+        });
+    }
+    const peers = [...peersByName.values()].filter(peer => !peer.disabled).sort(runtime.comparePeersByPing);
     const exits = peers.filter((peer) => runtime.isExitIfaceName(peer.name));
     const relays = peers.filter((peer) => !runtime.isExitIfaceName(peer.name));
     const modems = runtime.ifaceModems.map(modem => ({
         name: runtime.CLIENT_MODEM_PREFIX + runtime.modemKey(modem), comment: runtime.modemDisplayName(modem),
         endpoint: modem.gateway, modem: true
     }));
-    const sstp = [...runtime.sstpService.state.sstpInterfaces.values()].map(({ id, row, alias, endpoint, port }) => ({
-        name: id, iface: row.name, comment: alias, endpoint: endpoint + ':' + port,
-        disabled: isTrue(row.disabled), sstp: true
-    }));
-    return modems.concat(exits, relays, sstp);
+    return modems.concat(exits, relays);
 };
 
 runtime.clientRouteKey = function clientRouteKey(row) {
@@ -121,17 +125,14 @@ runtime.clientRouteKey = function clientRouteKey(row) {
 
 runtime.clientRoutePrefix = function clientRoutePrefix(key) {
     if (!key) return '';
-    if (SSTP_ID.test(key)) return 'SSTP';
+    if (SSTP_ID.test(key)) return 'مسیر قدیمی';
     if (runtime.clientModemKey(key)) return 'مودم';
     return runtime.isExitIfaceName(key) ? 'تونل خروجی' : 'رله';
 };
 
 runtime.clientRouteLabel = function clientRouteLabel(key) {
     if (!key) return 'اینترنت عادی';
-    if (SSTP_ID.test(key)) {
-        const config = runtime.sstpService.state.sstpInterfaces.get(key);
-        return config?.alias || config?.row.name || key;
-    }
+    if (SSTP_ID.test(key)) return 'مسیر قدیمی · ' + key;
     const modemId = runtime.clientModemKey(key);
     if (modemId) {
         const modem = runtime.modemByKey(runtime.ifaceModems, modemId);

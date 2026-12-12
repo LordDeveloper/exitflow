@@ -1,3 +1,4 @@
+import { clientLinkType } from '../frontend/src/features/devices/monitoring/clients.js';
 import { modemAttachments, modemTrafficStatus } from '../frontend/src/features/network/modem-status.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -62,8 +63,8 @@ test('modem cards group online clients by their routed egress and list the attac
     clientModemKey: route => route.startsWith('modem:') ? route.slice(6) : '', modemForClient: () => null,
   };
   const groups = modemAttachments(runtime, [first, second], first, null, null);
-  assert.deepEqual(groups.get(modemKey(first)).clients.map(row => row.name), ['Direct', 'SSTP']);
-  assert.deepEqual(groups.get(modemKey(first)).interfaces, ['sstp-exit']);
+  assert.deepEqual(groups.get(modemKey(first)).clients.map(row => row.name), ['Direct']);
+  assert.deepEqual(groups.get(modemKey(first)).interfaces, []);
   assert.deepEqual(groups.get(modemKey(second)).clients.map(row => row.name), ['VPN', 'Manual']);
   assert.deepEqual(groups.get(modemKey(second)).interfaces, ['exit', 'mv-wg-relay']);
 });
@@ -453,7 +454,8 @@ test('device and Mullvad catalogs omit server nodes but retain real CHR peers', 
   const state = { gameTestHostReady: true, sstpInterfaces: new Map(), mullvadUpstream: user.name };
   const noop = () => {};
   const collector = createWireguardCollector({ state, isTrue, ipOnly, isIpv4: () => true,
-    isManagedWireguardInterface: () => true, isExitIfaceName: () => true, readMvExitPolicy: () => new Map(),
+    isManagedWireguardInterface: row => row.name === realPeer.name,
+    isExitIfaceName: name => state.upstreamInterfaces.has(name), readMvExitPolicy: () => new Map(),
     peerFromGameList: () => '', isClientAddressList: () => false, isSstp: () => false, sstpMembership: () => true,
     handshakeInfo: () => ({ ok: true, text: 'ok' }), comparePeersByPing: () => 0, markOf: () => '',
     isClientRouteTarget: () => false, describePeer: name => name, clientsForPeer: () => [], gameSplitClients: () => [],
@@ -473,6 +475,25 @@ test('device and Mullvad catalogs omit server nodes but retain real CHR peers', 
   runtime.renderInterfaceCards(rows);
   assert.deepEqual(runtime.interfaceRows.map(row => row.name), rows.map(row => row.name),
     'Managed peer rows remain available to NodeManagement snapshots');
+});
+
+test('client picker offers managed WireGuard exits and omits old SSTP tunnels', () => {
+  const f = fixture();
+  Object.assign(f.runtime, {
+    wgInterfaces: [{ name: 'ef00000001' }, { name: 'disabled', disabled: true }, { name: 'mv-wg-relay' }],
+    interfaceRows: [{ name: 'ef00000002' }],
+    isExitIfaceName: name => /^ef0000000[12]$/.test(name), ifaceModems: [], comparePeersByPing: () => 0,
+    sstpService: { state: { sstpInterfaces: new Map([['ef-sstp-123456789abc', { row: { name: 'old' } }]]) } },
+  });
+  assert.deepEqual(f.runtime.pickerPeerOptions().map(row => row.name), ['ef00000001', 'ef00000002', 'mv-wg-relay']);
+});
+
+test('client media identifies Ethernet and Wi-Fi independently of DHCP', () => {
+  assert.equal(clientLinkType('ether'), 'wired');
+  assert.equal(clientLinkType('wlan'), 'wireless');
+  assert.equal(clientLinkType('wifi'), 'wireless');
+  assert.equal(clientLinkType('bridge'), '');
+  assert.equal(clientLinkType(undefined), '');
 });
 
 test('controller exposes server tunnel creation and managed peer creation with draft session', async () => {

@@ -6,11 +6,12 @@ import type { ClientCardData, ClientPanelBridge, ClientPanelSnapshot, ClientPeer
 
 const emptySnapshot: ClientPanelSnapshot = { monitoring: false, busy: false, rows: [], peers: [] };
 
-function readPreference(key: string) {
+function readPreference(key: string, fallback = false) {
   try {
-    return localStorage.getItem(key) === '1';
+    const stored = localStorage.getItem(key);
+    return stored === null ? fallback : stored === '1';
   } catch {
-    return false;
+    return fallback;
   }
 }
 
@@ -313,7 +314,7 @@ export function Devices() {
   const [query, setQuery] = useState('');
   const [route, setRoute] = useState('');
   const [showOffline, setShowOffline] = useState(false);
-  const [showWired, setShowWired] = useState(() => readPreference('mullvadDash.showWired'));
+  const [showWired, setShowWired] = useState(() => readPreference('mullvadDash.showWired', true));
   const [grouped, setGrouped] = useState(() => readPreference('mullvadDash.groupByInterface'));
   const [selections, setSelections] = useState<Record<string, string>>(() => Object.fromEntries(snapshot.rows.map((row) => [row.ip, row.assigned])));
   const previousOrder = useRef<string[]>([]);

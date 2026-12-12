@@ -59,6 +59,8 @@ runtime.modemForClient = function modemForClient(ip, serverName) {
 
 runtime.renderClientCards = function renderClientCards() {
     runtime.clientView.clear();
+    const options = runtime.pickerPeerOptions();
+    const peerByName = new Map(options.map(peer => [peer.name, peer]));
     const rows = runtime.latestClientRows.map((row) => {
         const lists = runtime.listsForIp(row.ip);
         const gamePeer = runtime.gameSplitRoutes.get(row.ip) || '';
@@ -81,7 +83,7 @@ runtime.renderClientCards = function renderClientCards() {
         }
         const name = runtime.clientDisplayName(row);
         const routeKey = runtime.clientRouteKey(row);
-        const assignedPeer = runtime.pickerPeerOptions().find((peer) => peer.name === assigned);
+        const assignedPeer = peerByName.get(assigned);
         const item = {
             ip: row.ip,
             host: row.host,
@@ -101,7 +103,7 @@ runtime.renderClientCards = function renderClientCards() {
             routeLabel: runtime.clientRouteLabel(routeKey),
             routePrefix: runtime.clientRoutePrefix(routeKey),
             routeType: modemRoute ? 'modem' : (lists.length || gamePeer) ? 'vpn' : 'direct',
-            wired: row.source === 'arp' && !lists.length && !gamePeer,
+            wired: row.linkType === 'wired',
             searchText: [name, row.host, row.ip, row.mac, row.kind, row.iface, row.modem, gamePeer ? 'بازی' : '', dnsExit ? 'متصل به DNS ' + dnsExit : '', ...lists].join(' '),
             gameSplit: Boolean(gamePeer),
             gameSplitEnabled: !SSTP_ID.test(assigned) && Boolean(gameLabeled || gamePeer),
@@ -115,7 +117,7 @@ runtime.renderClientCards = function renderClientCards() {
         runtime.clientView.set(row.ip, item);
         return item;
     });
-    const peers = runtime.pickerPeerOptions().map((peer) => {
+    const peers = options.map((peer) => {
         const country = /^mv-wg-([a-z]{2})-/.exec(peer.name)?.[1];
         const flagCode = country === 'uk' ? 'gb' : country;
         return {

@@ -35,8 +35,7 @@ runtime.loadConnectedPanels = function loadConnectedPanels(current) {
     void runtime.loadPanel('tabClients', async () => {
         if (!current()) return;
         const uplinks = runtime.loadPanel('tabInterfaces', runtime.loadInterfacePanel);
-        const wireguard = Promise.all([uplinks.then(() => current() ? runtime.loadWireguardSection(now) : undefined), runtime.refreshSstp(true)])
-            .then(([result]) => result);
+        const wireguard = uplinks.then(() => current() ? runtime.loadWireguardSection(now) : undefined);
         return runtime.loadClientsSection(now, wireguard);
     }).catch(error => { if (current()) runtime.setPollStatus('خطا در بارگذاری کلاینت‌ها: ' + error.message); })
         .finally(() => {

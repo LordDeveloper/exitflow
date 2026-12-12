@@ -77,22 +77,16 @@ export function createDeviceAssignment(hooks, requests) {
     const modemId = hooks.clientModemKey(target);
     const modem = hooks.modemByKey(hooks.modems(), modemId);
     if (modemId && (!modem || !hooks.isIpv4(modem.chrAddress))) throw new Error('مودم انتخاب‌شده در دسترس نیست.');
-    if (target && !modem && !hooks.isClientRouteTarget(target) && !hooks.isSstp(target)) throw new Error('مسیر خروجی نامعتبر است.');
-    if (gameOnly && (modem || hooks.isSstp(target))) throw new Error('مسیر جداگانهٔ بازی برای این انتخاب در دسترس نیست.');
+    if (hooks.isSstp(target)) throw new Error('مسیر قدیمی SSTP قابل انتخاب نیست. یک خروجی دیگر انتخاب کنید.');
+    if (target && !modem && !hooks.isClientRouteTarget(target)) throw new Error('مسیر خروجی نامعتبر است.');
+    if (gameOnly && modem) throw new Error('مسیر جداگانهٔ بازی برای این انتخاب در دسترس نیست.');
     if (gameOnly && !target) throw new Error('اول اینترفیس خروجی را انتخاب کن');
     const notes = [];
     const warnings = [];
     if (target) {
       try {
         if (modem) await hooks.ensureClientModemPath(target, modem, session);
-        else if (hooks.isSstp(target)) {
-          const config = (await hooks.readSstp(session)).get(target);
-          router.assertCurrent();
-          if (!config || hooks.isTrue(config.row.disabled)) throw new Error('اینترفیس SSTP در دسترس نیست یا غیرفعال است.');
-          await hooks.sstpTransaction(undo => hooks.sstpEnsurePath(session, config, undo));
-          router.assertCurrent();
-          if (!hooks.isTrue(config.row.running)) warnings.push('تونل SSTP هنوز متصل نشده است.');
-        } else {
+        else {
           const prepared = await (gameOnly ? hooks.ensureGamePath(target, session) : hooks.ensurePeerDataPath(target, session));
           router.assertCurrent();
           notes.push(...prepared.notes);
@@ -102,7 +96,7 @@ export function createDeviceAssignment(hooks, requests) {
         router.assertCurrent();
         throw new Error((modem ? 'آماده‌سازی مسیر مودم: ' : gameOnly ? 'آماده‌سازی مسیر بازی: ' : 'آماده‌سازی مسیر Peer: ') + error.message);
       }
-      if (dynamic && !hooks.isSstp(target)) {
+      if (dynamic) {
         try {
           if (!leaseId) throw new Error('شناسه DHCP lease پیدا نشد');
           await makeLeaseStatic(leaseId, true, session);

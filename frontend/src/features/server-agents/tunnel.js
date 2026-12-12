@@ -73,6 +73,7 @@ export function createTunnelProvisioning(context) {
     }
 
     async function openTunnelCreate(protocol, target = null, serverNode = false) {
+        if (protocol !== 'wireguard') throw new Error('فقط ساخت نود و Peer وایرگارد در پنل فعال است.');
         if (!live.monitoring) throw new Error('ابتدا به روتر متصل شوید.');
         const pending = live.tunnelDraft;
         const bulk = protocol === 'wireguard' && Boolean(target?.agentParent && target.bulkPeers);

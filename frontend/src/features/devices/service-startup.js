@@ -66,7 +66,7 @@ runtime.deviceAssignment = createDeviceAssignment({
       isSstp: value => SSTP_ID.test(value), modems: () => runtime.ifaceModems,
       gatewayTag: () => MODEM_GATEWAY_TAG, matchesGatewayFlow: runtime.matchesGatewayFlow,
       ensureClientModemPath: runtime.ensureClientModemPath, ensurePeerDataPath: runtime.ensurePeerDataPath, ensureGamePath: runtime.ensureGamePath,
-      readSstp: runtime.readSstp, sstpTransaction: runtime.sstpTransaction, sstpEnsurePath: runtime.sstpEnsurePath, sstpChangeAssignment: runtime.sstpChangeAssignment, syncConsoleDnsClients: runtime.syncConsoleDnsClients
+      sstpChangeAssignment: runtime.sstpChangeAssignment, syncConsoleDnsClients: runtime.syncConsoleDnsClients
   }, runtime.deviceRequests);
 runtime.clientModemPath = createClientModemPath({
       isTrue, assertId, normPrefix, modemKey: runtime.modemKey, parseRouteGateway: runtime.parseRouteGateway,

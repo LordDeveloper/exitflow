@@ -154,6 +154,7 @@ export function createProbe(ctx) {
           let probeId = null;
           let probeSource = '';
           let answered = false;
+          let cleanupError;
           try {
               const fresh = await apiList('/ip/address?.proplist=.id,address,interface,dynamic,disabled,invalid,comment');
               const present = staticModemAddress(fresh, holdIface, cidr, gateway);
@@ -235,11 +236,12 @@ export function createProbe(ctx) {
                       }
                       if (probeId) await cleanup.deleteById('/ip/address', probeId);
                   } catch (error) {
-                      throw new Error('پاک‌سازی آدرس آزمایشی مودم روی CHR تأیید نشد: ' + error.message);
+                      cleanupError = error;
                   }
               }
           }
           ctx.captureNetworkSession().assertCurrent();
+          if (cleanupError) throw new Error('پاک‌سازی آدرس آزمایشی مودم روی CHR تأیید نشد: ' + cleanupError.message);
           if (interrupted) {
               throw new Error('افزودن مودم متوقف شد تا مسیر مودم قبلی حفظ شود. ' + tried.at(-1));
           }

@@ -148,6 +148,7 @@ export function createNetworkService({ live, captureConnection, request, hooks }
 
   const bridge = {
     getSnapshot: () => call('getNetworkSnapshot'),
+    diagnostic: (...args) => call('runModemDiagnostic', args),
     preview: (...args) => call('networkLanPreview', args),
     action: (...args) => call('networkAction', args),
   };

@@ -1341,3 +1341,46 @@ test('adding a modem syncs only its gateway rules and preserves existing rules d
   assert.ok(writes.every(([, comment]) => comment.endsWith(second.gateway)));
   assert.equal(reads.length, 1, 'No stale rule scan or global connection flush');
 });
+
+test('modem probes wait for the selected gateway FIB route, then clean up only probe resources', async () => {
+  const modem = { gateway: '192.168.2.1', iface: 'ether1', chrAddress: '192.168.2.254' };
+  const writes = [];
+  const cleanup = [];
+  let table;
+  let checks = 0;
+  const controller = new AbortController();
+  const reports = [];
+  const session = { assertCurrent() {}, cleanup: async (path, method) => cleanup.push([path, method]) };
+  const routing = createRouting({
+    store: { activeModemPingSources: new Set(), chrDhcpState: {} },
+    live: { monitoring: true, clientConnectionGeneration: 1 },
+    connection: { base: 'router' }, isTrue, isIpv4, asList, assertId,
+    asId: row => row['.id'], captureNetworkSession: () => session,
+    discoverModems: () => [modem], modemByKey: () => modem,
+    apiFetch: async (path, method, fields) => {
+      if (path === '/routing/table') {
+        table = fields.name;
+        return { '.id': '*1' };
+      }
+      if (path === '/ip/route') {
+        assert.equal(fields.gateway, '192.168.2.1%ether1');
+        return { '.id': '*2' };
+      }
+      if (path.startsWith('/ip/route?')) {
+        checks++;
+        return [{ comment: table, active: checks > 1, 'immediate-gw': '192.168.2.1%ether1' }];
+      }
+      writes.push([path, method, fields]);
+      return [{ address: '8.8.8.8', loss: '0%' }];
+    },
+  });
+  await routing.runModemDiagnostic(1, 'modem', { mode: 'trace', target: '8.8.8.8', protocol: 'udp', port: 45678 },
+    line => reports.push(line), controller.signal);
+  assert.equal(checks, 2);
+  assert.deepEqual(writes, [['/tool/traceroute', 'POST', {
+    protocol: 'udp', count: '3', 'max-hops': '15', timeout: '500ms', port: '45678',
+    address: '8.8.8.8', 'src-address': '192.168.2.254', 'routing-table': table,
+  }]]);
+  assert.ok(reports.some(line => line.includes('8.8.8.8')));
+  assert.deepEqual(cleanup, [['/ip/route/*2', 'DELETE'], ['/routing/table/*1', 'DELETE']]);
+});

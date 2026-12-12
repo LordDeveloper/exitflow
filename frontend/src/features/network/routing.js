@@ -124,25 +124,17 @@ export function createRouting(ctx) {
       }
   }
 
-  async function pingModemInternet(modem, quiet = false) {
-      const viewSession = ctx.live.monitoring ? captureNetworkSession() : null;
-      const heading = 'پینگ اینترنت · ' + modemDisplayName(modem);
-      const target = '8.8.8.8';
-      const count = 1;
-      const unavailable = message => {
-          if (!quiet) showRelayToast(heading, message, true);
-          return { received: 0, message };
-      };
-      if (!ctx.live.monitoring || !modem.iface || !isIpv4(modem.gateway) || !isIpv4(modem.chrAddress)) {
-          return unavailable('برای تست، آدرس CHR و گیت‌وی مودم باید در دسترس باشند.');
+  async function withModemProbe(modem, target, run) {
+      if (!ctx.live.monitoring || !modem.iface || !isIpv4(modem.gateway) || !isIpv4(modem.chrAddress) || !isIpv4(target)) {
+          throw new Error('آدرس مقصد، آدرس CHR یا گیت‌وی مودم معتبر نیست.');
       }
-       const session = ctx.connection;
-       const router = (path, method, body, timeout) => apiFetch(path, method, body, timeout, session);
-       const cleanupRouter = captureNetworkSession().cleanup;
+      const session = ctx.connection;
+      const router = (path, method, body, timeout) => apiFetch(path, method, body, timeout, session);
+      const cleanupRouter = captureNetworkSession().cleanup;
       const table = 'ef-ping-' + Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16)).join('');
       const source = session.base + ':' + modem.chrAddress;
       if (store.activeModemPingSources.has(source)) {
-          return unavailable('تست دیگری با همین آدرس CHR در حال اجراست.');
+          throw new Error('تست دیگری با همین آدرس CHR در حال اجراست.');
       }
       store.activeModemPingSources.add(source);
       let tableId;
@@ -150,9 +142,9 @@ export function createRouting(ctx) {
       const rule = { path: '/routing/rule', key: 'comment', value: table, id: null };
       let routeAttempted = false;
       let ruleAttempted = false;
-      let message;
-      let summary;
-      let failed;
+      let failure;
+      let result;
+      let cleanupFailed = false;
       let stage = 'ساخت جدول موقت';
       const tableRejected = /unknown routing table|(?:unknown|invalid) (?:argument|parameter).*routing-table|does not match any value of routing-table|routing table.*(?:not found|does not exist)/i;
       try {
@@ -163,7 +155,7 @@ export function createRouting(ctx) {
               'routing-table': table, comment: table
           };
           routeAttempted = true;
-          // Registering the route is the readiness check. Some REST responses omit the FIB flag.
+          // RouterOS can take a moment to accept routes in a new FIB table.
           for (let attempt = 0; ; attempt++) {
               try {
                   routeId = asId(await router('/ip/route', 'PUT', route));
@@ -173,49 +165,48 @@ export function createRouting(ctx) {
                   await new Promise(resolve => setTimeout(resolve, 300));
               }
           }
-          stage = 'پینگ اینترنت مودم';
-          const ping = { address: target, 'src-address': modem.chrAddress };
-          const measure = async (routing) => {
-              const result = await router('/ping', 'POST', { ...ping, ...routing, count: String(count) }, 15000);
-              const rejected = asList(result).find(row => tableRejected.test(String(row.status || '')));
-              if (rejected) throw new Error(rejected.status);
-              return result;
-          };
-          let response;
-          try {
-              response = await measure({ 'routing-table': table });
-          } catch (error) {
-              if (!tableRejected.test(error.message)) throw error;
-              // Some RouterOS builds reject custom tables in /ping even when the FIB table exists.
-              stage = 'آماده‌سازی قانون موقت پینگ';
-              const src = modem.chrAddress + '/32';
-              const dst = target + '/32';
-              ruleAttempted = true;
-              rule.id = asId(await router(rule.path, 'PUT', {
-                  'src-address': src, 'dst-address': dst, disabled: 'no',
-                  action: 'lookup-only-in-table', table, comment: table
-              }));
-              await placeFirstRouterRule(router, rule, row => {
-                  // Simultaneous tests from other source addresses cannot match these packets.
-                  if (!/^ef-ping-[0-9a-f]+$/.test(row.comment || '') || row['dst-address'] !== dst) return true;
-                  const from = String(row['src-address'] || '').match(/^(\d+\.\d+\.\d+\.\d+)(?:\/32)?$/);
-                  return !from || from[1] === modem.chrAddress;
-              });
-              stage = 'پینگ اینترنت مودم';
-              response = await measure({});
+          stage = 'تأیید فعال شدن مسیر موقت';
+          let active = false;
+          for (let attempt = 0; attempt < 5; attempt++) {
+              const rows = asList(await router('/ip/route?comment=' + table + '&.proplist=comment,active,immediate-gw'));
+              const current = rows.find(row => row.comment === table);
+              if (isTrue(current?.active) && (!current['immediate-gw'] || String(current['immediate-gw']).split('@')[0] === modem.gateway + '%' + modem.iface)) {
+                  active = true;
+                  break;
+              }
+              await new Promise(resolve => setTimeout(resolve, 200));
           }
-          summary = summarizePing(response);
-          failed = summary.received === 0;
-          const pingStatus = asList(response).find(row => row.status && !/^timeout$/i.test(row.status))?.status;
-          message = failed
-              ? `از ${target} پاسخی دریافت نشد (${count} بسته).` + (pingStatus ? ' · ' + pingStatus : '')
-              : `${target} · ${summary.received} از ${summary.sent || count} پاسخ` + (summary.avg ? ' · ' + summary.avg : '');
+          if (!active) throw new Error('گیت‌وی ' + modem.gateway + ' روی ' + modem.iface + ' در FIB فعال نشد.');
+          stage = 'اجرای تست از مودم';
+          let fallback = false;
+          const send = async (path, fields, timeout) => {
+              const body = { ...fields, address: target, 'src-address': modem.chrAddress };
+              if (!fallback) {
+                  try {
+                      const response = asList(await router(path, 'POST', { ...body, 'routing-table': table }, timeout));
+                      if (response.some(row => tableRejected.test(String(row.status || '')))) throw new Error('unknown routing table');
+                      return response;
+                  } catch (error) {
+                      if (!tableRejected.test(error.message) && !/routing-table/i.test(error.message)) throw error;
+                  }
+                  ruleAttempted = true;
+                  const dst = target + '/32';
+                  rule.id = asId(await router(rule.path, 'PUT', {
+                      'src-address': modem.chrAddress + '/32', 'dst-address': dst, disabled: 'no',
+                      action: 'lookup-only-in-table', table, comment: table
+                  }));
+                  await placeFirstRouterRule(router, rule, row =>
+                      !/^ef-ping-[0-9a-f]+$/.test(row.comment || '') || row['dst-address'] !== dst
+                      || ipOnly(row['src-address']) === modem.chrAddress);
+                  fallback = true;
+              }
+              return asList(await router(path, 'POST', body, timeout));
+          };
+          result = await run(send);
       } catch (error) {
-          failed = true;
-          message = 'تست اجرا نشد (' + stage + '): ' + error.message;
+          failure = new Error(stage + ': ' + error.message);
       } finally {
           // Use the original router session even if the dashboard has switched routers.
-          let cleanupFailed = false;
           for (const [path, field, id, attempted] of [
               [rule.path, rule.key, rule.id, ruleAttempted],
               ['/ip/route', 'comment', routeId, routeAttempted],
@@ -230,14 +221,107 @@ export function createRouting(ctx) {
                   if (!/404|no such|not found/i.test(error.message)) cleanupFailed = true;
               }
           }
-          if (cleanupFailed) {
-              failed = true;
-              message += ' · پاک کردن مسیر موقت روی CHR تأیید نشد.';
-          }
           store.activeModemPingSources.delete(source);
-          if (!quiet && viewSession?.isCurrent()) showRelayToast(heading, message, failed);
       }
-      return failed ? { received: 0, message } : { ...summary, message };
+      if (cleanupFailed) throw new Error((failure ? failure.message + ' · ' : '') + 'پاک کردن مسیر موقت روی CHR تأیید نشد.');
+      if (failure) throw failure;
+      return result;
+  }
+
+  async function pingModemInternet(modem, quiet = false) {
+      const session = captureNetworkSession();
+      let summary;
+      let message;
+      try {
+          summary = await withModemProbe(modem, '8.8.8.8', async send =>
+              summarizePing(await send('/ping', { count: '1' }, 10000)));
+          message = '8.8.8.8 · ' + summary.received + ' از ۱ پاسخ' + (summary.avg ? ' · ' + summary.avg : '');
+      } catch (error) {
+          summary = { received: 0 };
+          message = error.message;
+      }
+      if (!quiet && session.isCurrent()) showRelayToast('پینگ اینترنت · ' + modemDisplayName(modem), message, !summary.received);
+      return { ...summary, message };
+  }
+
+  async function runModemDiagnostic(generation, key, options, report, signal) {
+      const session = captureNetworkSession();
+      if (generation !== ctx.live.clientConnectionGeneration) throw new Error('اتصال به روتر تغییر کرد.');
+      if (!store.chrDhcpState) throw new Error('ابتدا وضعیت مودم‌ها را بارگذاری کنید.');
+      const modem = modemByKey(discoverModems(store.chrDhcpState), key);
+      if (!modem) throw new Error('مودم پیدا نشد.');
+      const target = options.target;
+      if (!isIpv4(target)) throw new Error('یک IPv4 معتبر وارد کنید.');
+      if (options.mode === 'ping' && (!Number.isInteger(options.count) || options.count < 0 || options.count > 10000)) {
+          throw new Error('تعداد بسته باید بین ۰ و ۱۰۰۰۰ باشد.');
+      }
+      if (options.mode === 'trace' && options.protocol === 'udp'
+          && (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535)) {
+          throw new Error('پورت UDP باید بین ۱ و ۶۵۵۳۵ باشد.');
+      }
+      const check = () => { session.assertCurrent(); signal.throwIfAborted(); };
+      check();
+      if (options.mode === 'diagnose') {
+          const [arp, addresses, routes, nats] = await Promise.all([
+              apiList('/ip/arp?.proplist=address,interface,status,mac-address'),
+              apiList('/ip/address?.proplist=address,interface,disabled,invalid'),
+              apiList('/ip/route?.proplist=dst-address,gateway,immediate-gw,routing-table,active,disabled'),
+              apiList('/ip/firewall/nat?.proplist=action,chain,out-interface,routing-mark,to-addresses,disabled')
+          ]);
+          check();
+          const table = modemTableName(modem.gateway);
+          report('گیت‌وی ' + modem.gateway + ' · اینترفیس ' + modem.iface + ' · مبدأ ' + modem.chrAddress);
+          const address = addresses.find(row => ipOnly(row.address) === modem.chrAddress && row.interface === modem.iface && !isTrue(row.disabled) && !isTrue(row.invalid));
+          const route = routes.find(row => row['routing-table'] === table && normPrefix(row['dst-address']) === '0.0.0.0/0' && !isTrue(row.disabled));
+          const nat = nats.some(row => row.chain === 'srcnat' && row.action === 'src-nat' && row['routing-mark'] === table
+              && row['out-interface'] === modem.iface && row['to-addresses'] === modem.chrAddress && !isTrue(row.disabled));
+          report('آدرس CHR: ' + (address ? 'فعال' : 'پیدا نشد یا نامعتبر است'));
+          report('ARP گیت‌وی: ' + (arp.find(row => row.address === modem.gateway && row.interface === modem.iface)?.status || 'نامشخص'));
+          report('مسیر اختصاصی: ' + (route ? (isTrue(route.active) ? 'فعال' : 'غیرفعال') + ' · ' + (route['immediate-gw'] || route.gateway) : 'پیدا نشد'));
+          report('NAT اختصاصی WireGuard: ' + (nat ? 'موجود' : 'پیدا نشد؛ برای مودم بدون Peer ممکن است طبیعی باشد'));
+          const gateway = summarizePing(await apiFetch('/ping', 'POST', { address: modem.gateway, interface: modem.iface,
+              'src-address': modem.chrAddress, count: '3', interval: '300ms' }, 6000));
+          check();
+          report('پینگ گیت‌وی: ' + gateway.received + ' از ۳ پاسخ');
+          const external = await withModemProbe(modem, target, async send => summarizePing(await send('/ping', { count: '3', interval: '300ms' }, 6000)));
+          check();
+          report('پینگ اینترنت: ' + external.received + ' از ۳ پاسخ');
+          report(external.received ? 'مسیر ICMP اینترنت روی این مودم پاسخ می‌دهد.'
+              : gateway.received ? 'گیت‌وی پاسخ می‌دهد، اما مقصد اینترنت از این مودم پاسخ نداد؛ مسیر WAN یا ICMP مقصد را بررسی کنید.'
+                  : 'گیت‌وی و مقصد پاسخ ندادند؛ آدرس مبدأ، ARP و اتصال مودم به پورت CHR را بررسی کنید.');
+          return;
+      }
+      if (options.mode === 'trace') {
+          await withModemProbe(modem, target, async send => {
+              check();
+              const rows = await send('/tool/traceroute', {
+                  protocol: options.protocol === 'udp' ? 'udp' : 'icmp', count: '3',
+                  'max-hops': '15', timeout: '500ms',
+                  ...(options.protocol === 'udp' ? { port: String(options.port) } : {})
+              }, 30000);
+              check();
+              report(rows.length ? 'Hop · IP · Loss · Sent · Last · Avg · Best · Worst' : 'هیچ Hop قابل گزارش نیست.');
+              for (const [index, row] of rows.entries()) {
+                  report([row.hop ?? row['#'] ?? index + 1, row.address || row.host || '*', row.loss || '—',
+                      row.sent || '—', row.last || '—', row.avg || '—', row.best || '—', row.worst || '—'].join(' · '));
+              }
+          });
+          return;
+      }
+      await withModemProbe(modem, target, async send => {
+          let sent = 0;
+          let received = 0;
+          while (!signal.aborted && (options.count === 0 || sent < options.count)) {
+              check();
+              const count = options.count === 0 ? 1 : Math.min(5, options.count - sent);
+              const sample = summarizePing(await send('/ping', { count: String(count), interval: '500ms' }, 8000));
+              if (signal.aborted) break;
+              sent += count;
+              received += sample.received;
+              report(target + ' · ' + received + '/' + sent + (sample.avg ? ' · ' + sample.avg : ''));
+              if (options.count === 0) await new Promise(resolve => setTimeout(resolve, 500));
+          }
+      });
   }
 
   async function repairModemSetup(state, modem) {
@@ -289,5 +373,5 @@ export function createRouting(ctx) {
       return 'تنظیمات خروجی «' + label + '» بازسازی شد. پینگ اینترنت: ' + result.received + ' پاسخ.';
   }
 
-  return { syncModemGatewayAccess, useDefaultModem, placeFirstRouterRule, pingModemInternet, repairModemSetup };
+  return { syncModemGatewayAccess, useDefaultModem, placeFirstRouterRule, pingModemInternet, runModemDiagnostic, repairModemSetup };
 }

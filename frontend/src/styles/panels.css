@@ -776,3 +776,7 @@
     border-color: var(--accent);
     box-shadow: inset 0 0 0 1px var(--accent);
 }
+
+.modem-diagnostic-dialog { width: min(640px, calc(100vw - 32px)); color: inherit; margin: auto; }
+.modem-diagnostic-dialog::backdrop { background: #080d17b3; }
+.modem-diagnostic-log { max-height: 40vh; overflow: auto; margin-block-start: 12px; }

@@ -29,23 +29,33 @@ async function modemCards() {
   const snapshot: NetworkSnapshot = {
     session: 1, connected: true, busy: false, status: '', modemStatus: '', addStatus: '', empty: '',
     lan: { iface: 'ether3', address: '10.0.0.1/24', count: 10, egress: '', dns: [], exists: true },
-    modems: (['online', 'upload-only', 'unreachable'] as const).map((trafficStatus, index) => ({
+    modems: (['online', 'upload-only', 'unreachable', 'idle', 'unreachable'] as const).map((trafficStatus, index) => ({
       key: String(index), name: 'Modem ' + index, gateway: '192.168.1.1', address: '192.168.1.2',
-      port: 'ether' + index, subnet: '192.168.1.0/24', down: false, selected: index === 0, dhcpEgress: false,
+      port: 'ether' + index, subnet: '192.168.1.0/24', down: index === 4, enabled: index !== 4, selected: index === 0, dhcpEgress: false,
       seen: true, download: '0 B/s', upload: '0 B/s', rateNote: '', trafficStatus,
       clients: index === 0 ? [{ ip: '10.0.0.2', name: 'Desktop client' }] : [],
       interfaces: index === 0 ? ['exit-peer'] : [],
     })),
   };
-  window.exitflowNetwork = { ...previous, getSnapshot: () => snapshot };
+  const actions: unknown[][] = [];
+  window.exitflowNetwork = { ...previous, getSnapshot: () => snapshot, action: async (...args) => {
+    actions.push(args);
+    return true;
+  } } as NonNullable<typeof window.exitflowNetwork>;
   try {
     await act(async () => root.render(<ModemsPanel />));
     const cards = [...container.querySelectorAll('.client-card')];
-    check(cards.length === 3 && cards[0]?.querySelector('[data-traffic-status="online"]')?.textContent?.includes('آنلاین'),
+    check(cards.length === 5 && cards[0]?.querySelector('[data-traffic-status="online"]')?.textContent?.includes('آنلاین'),
       'Online modem has a traffic status badge');
     check(cards[1]?.querySelector('[data-traffic-status="upload-only"]')?.textContent === 'اتمام ترافیک'
-      && cards[2]?.querySelector('[data-traffic-status="unreachable"]')?.textContent === 'عدم دسترسی',
-      'Upload-only and idle modem states have distinct labels');
+      && cards[2]?.querySelector('[data-traffic-status="unreachable"]')?.textContent === 'عدم دسترسی'
+      && cards[3]?.querySelector('[data-traffic-status="idle"]')?.textContent === 'بدون ترافیک'
+      && cards[4]?.querySelector('[data-traffic-status="unreachable"]')?.textContent === 'غیرفعال',
+      'Upload-only, unavailable, idle and disabled modem states have distinct labels');
+    const enable = cards[4]?.querySelector<HTMLButtonElement>('button[aria-label="فعال کردن مودم"]');
+    check(enable?.getAttribute('aria-pressed') === 'false', 'Disabled modem has an unpressed power toggle');
+    await act(async () => enable?.click());
+    check(JSON.stringify(actions) === JSON.stringify([['toggle', 1, '4']]), 'Power toggle targets only the selected modem');
     const modem = cards[0]!;
     check(modem.querySelector('header [data-traffic-status="online"]')
       && !modem.textContent?.includes('همسایه'), 'Modem header holds the status badge without neighbor copy');

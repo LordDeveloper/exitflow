@@ -1,9 +1,10 @@
+import { defaultIfaceModem } from '../interfaces/modem-selection.js';
 import { modemTrafficStatus } from './modem-status.js';
 import { CHR_DNS_PRESETS, MODEM_GATEWAY_TAG } from './constants.js';
 
 export function createRuntime(ctx) {
   const store = ctx.store;
-  const { readChrDhcp, modemMissNote, chrCidr, chrPoolSize, poolInsideCidr, discoverModems, modemDefaultName, modemDisplayName, readModemNames, writeModemName, serverPool, allocateChrPool, lanAddressRow, lanServer, lanCidrOf, egressModemFor, modemPortName, visibleClientPort, resetChrDhcpAccess, pinLanLeasesByMac, ensureDhcpResetScript, syncModemGatewayAccess, pingModemInternet, isTrue, isIpv4, ipOnly, modemKey, showRelayToast, isPrivateLan, modemByKey, formatSpeed, loadInterfacePanel, publishInterfaces, runInterfaceAction, captureNetworkSession } = ctx;
+  const { readChrDhcp, modemMissNote, chrCidr, chrPoolSize, poolInsideCidr, discoverModems, modemDefaultName, modemDisplayName, readModemNames, writeModemName, serverPool, allocateChrPool, lanAddressRow, lanServer, lanCidrOf, egressModemFor, modemPortName, visibleClientPort, resetChrDhcpAccess, pinLanLeasesByMac, ensureDhcpResetScript, syncModemGatewayAccess, pingModemInternet, isTrue, isIpv4, ipOnly, modemKey, showRelayToast, isPrivateLan, modemByKey, formatSpeed, loadInterfacePanel, readIfaceModemPolicy, publishInterfaces, runInterfaceAction, captureNetworkSession } = ctx;
 
   async function runChrDhcpAction(action, modemAction = false, enableGatewayAccess = false) {
       if (store.chrDhcpBusy) return;
@@ -176,11 +177,7 @@ export function createRuntime(ctx) {
           .map(ip => ip.split('.').map(Number).join('.'));
       const egress = cidr ? egressModemFor(state, modems, cidr.subnet) : null;
       const preferred = ctx.live.ifaceModemPolicy.fallback;
-      const mainRoutes = state?.routes.filter(route => ctx.isMainDefault(route) && isTrue(route.active)) || [];
-      const gateways = mainRoutes.sort((a, b) => Number(a.distance || 1) - Number(b.distance || 1))
-          .map(ctx.parseRouteGateway).filter(Boolean);
-      const defaultModem = modemByKey(modems, preferred) || gateways.map(gateway =>
-          modems.find(modem => modem.gateway === gateway.gateway && (!gateway.iface || modem.iface === gateway.iface))).find(Boolean);
+      const defaultModem = defaultIfaceModem(modems, modemByKey(modems, preferred));
       const attachments = modems.length ? ctx.modemAttachments(modems, defaultModem, egress, cidr) : new Map();
       const lan = {
           iface: visibleClientPort(state, modems),
@@ -224,9 +221,18 @@ export function createRuntime(ctx) {
 
   async function loadModemPanel(action) {
       const session = captureNetworkSession();
-      if (!ctx.live.monitoring || !await runChrDhcpAction(action, true)) return false;
-      if (!session.isCurrent()) return false;
-      const loaded = await loadInterfacePanel({ modems: discoverModems(store.chrDhcpState) });
+      if (!ctx.live.monitoring) return false;
+      const policyRead = action ? null : readIfaceModemPolicy().catch(() => null);
+      if (!await runChrDhcpAction(action, true) || !session.isCurrent()) return false;
+      const modems = discoverModems(store.chrDhcpState);
+      if (!action) {
+          const policy = await policyRead;
+          if (!session.isCurrent()) return false;
+          ctx.updateModemInventory(modems, policy);
+          renderChrDhcp(store.chrDhcpState);
+          return true;
+      }
+      const loaded = await loadInterfacePanel({ modems });
       if (loaded && session.isCurrent()) renderChrDhcp(store.chrDhcpState);
       return loaded && session.isCurrent();
   }

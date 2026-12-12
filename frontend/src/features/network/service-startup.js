@@ -61,6 +61,11 @@ runtime.networkService = createNetworkService({
           makeLeaseStatic: (...args) => runtime.makeLeaseStatic(...args),
           modemAttachments: (...args) => modemAttachments(runtime, ...args),
           formatSpeed: (...args) => formatSpeed(...args),
+          updateModemInventory: (modems, policy) => {
+              runtime.ifaceModems = modems;
+              if (policy) runtime.ifaceModemPolicy = policy;
+              runtime.publishInterfaces();
+          },
           loadInterfacePanel: (...args) => runtime.loadInterfacePanel(...args),
           publishInterfaces: (...args) => runtime.publishInterfaces(...args),
           runInterfaceAction: (...args) => runtime.runInterfaceAction(...args),

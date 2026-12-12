@@ -1103,10 +1103,10 @@ test('modem discovery skips unusable gateways and probes distinct candidates con
 test('Peer modem reconciliation repairs only the requested interface and keeps other policies', async () => {
   const other = { '.id': '*1', chain: 'output', action: 'mark-routing', comment: 'modem other' };
   const writes = [];
-  const modem = { gateway: '192.168.1.1', iface: 'ether1' };
-  const policy = { fallback: '192.168.1.1%ether1', mine: [], byIface: new Map() };
+  const modem = { gateway: '192.168.1.1', iface: 'ether1', mainDefault: true };
+  const policy = { fallback: '', mine: [], byIface: new Map() };
   const runtime = {
-    IFACE_MODEM_RULE: 'modem ', modemByKey: () => modem, modemTableName: () => 'wan1',
+    IFACE_MODEM_RULE: 'modem ', modemTableName: () => 'wan1',
     interfaceRequests: () => ({
       apiList: async () => [other], apiFetch: async (...args) => { writes.push(args); },
       deleteById: async () => assert.fail('Unexpected deletion'),
@@ -1172,4 +1172,19 @@ test('switching several Peer modems reads connections once and clears only their
   assert.equal(reads.filter(path => path.startsWith('/ip/firewall/connection?')).length, 1);
   assert.deepEqual(writes.filter(([, method]) => method === 'DELETE'), [['/ip/firewall/connection', 'DELETE', '*A']]);
   assert.deepEqual(writes.slice(-2).map(([, , body]) => body.disabled), ['false', 'false']);
+});
+
+
+test('Peer default modem follows the unique active main WAN and respects explicit overrides', () => {
+  const preferred = { gateway: '192.168.1.1', iface: 'ether1', mainDefault: true, mainDefaultDistance: 1 };
+  const alternate = { gateway: '192.168.2.1', iface: 'ether2', mainDefault: true, mainDefaultDistance: 5 };
+  const policy = { fallback: '', byIface: new Map([['manual', '192.168.2.1%ether2']]) };
+  const runtime = { ifaceModems: [alternate, preferred], ifaceModemPolicy: policy, SMART_MODEM_PREFIX: 'smart:' };
+  modemSelection(runtime);
+  assert.equal(runtime.resolvedIfaceModem('auto').modem, preferred);
+  assert.equal(runtime.resolvedIfaceModem('manual').modem, alternate);
+  alternate.mainDefaultDistance = 1;
+  assert.equal(runtime.resolvedIfaceModem('auto').modem, null);
+  policy.fallback = '192.168.2.1%ether2';
+  assert.equal(runtime.resolvedIfaceModem('auto').modem, alternate);
 });

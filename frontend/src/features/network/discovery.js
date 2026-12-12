@@ -78,7 +78,7 @@ export function createDiscovery(ctx) {
       ));
       const [arp, routes] = await Promise.all([
           apiList('/ip/arp?.proplist=address,interface'),
-          apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment')
+          apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance')
       ]);
       return Object.assign({}, state, { arp, routes });
   }
@@ -194,13 +194,17 @@ export function createDiscovery(ctx) {
           if (state.running.get(iface) === false) continue;
           const address = candidates.find(row => row.interface === iface);
           if (!address) continue;
+          const distance = isTrue(route.active) ? Number(route.distance || 1) : Infinity;
           const seen = gatewayInArp(state, parsed.gateway, iface);
           if (!isTrue(route.active) && !seen) continue;
           const cidr = chrCidr(address.address);
           const key = parsed.gateway + '%' + iface;
           const existing = found.get(key);
           if (existing) {
-              if (isTrue(route.active)) existing.mainDefault = true;
+              if (isTrue(route.active)) {
+                  existing.mainDefault = true;
+                  existing.mainDefaultDistance = Math.min(existing.mainDefaultDistance, distance);
+              }
               continue;
           }
           found.set(key, {
@@ -210,7 +214,7 @@ export function createDiscovery(ctx) {
               prefix: cidr.prefix,
               subnet: cidr.subnet,
               cidr,
-              seen, mainDefault: isTrue(route.active)
+              seen, mainDefault: isTrue(route.active), mainDefaultDistance: distance
           });
       }
       for (const row of state.addresses) {

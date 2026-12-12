@@ -72,7 +72,10 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
     }
     for (const rule of repairModem ? [] : ours) {
         const name = String(rule.comment || '').slice(runtime.IFACE_MODEM_RULE.length);
-        if ((!targetName || name === targetName) && !wanted.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
+        if ((!targetName || name === targetName) && !wanted.has(name) && rule['.id']) {
+            await deleteById('/ip/firewall/mangle', rule['.id']);
+            portsChanged = true;
+        }
     }
     const outputRules = async () => (await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,comment,disabled'))
         .filter(rule => rule.chain === 'output' && !isTrue(rule.disabled));
@@ -101,10 +104,11 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
 
 runtime.applyProvisionedPeerModem = async function applyProvisionedPeerModem(name, session) {
     const policy = await runtime.readIfaceModemPolicy(session);
-    if (!policy.fallback && !policy.byIface.get(name)) return;
+    const configured = policy.fallback || policy.byIface.get(name);
     let modems = runtime.ifaceModems;
     if (!runtime.resolvedIfaceModem(name, modems, policy).modem) modems = await runtime.readIfaceModems(session);
     if (!runtime.resolvedIfaceModem(name, modems, policy).modem) {
+        if (!configured) return;
         throw new Error('مودم خروجی Peer روی روتر پیدا نشد.');
     }
     const [interfaces] = await runtime.readUplinks(session);

@@ -1,3 +1,4 @@
+import type { InterfacesSnapshot } from '../frontend/src/features/interfaces/types';
 import { ModemsPanel } from '../frontend/src/features/network/NetworkPanels';
 import type { NetworkSnapshot } from '../frontend/src/features/network/types';
 import { act } from 'react';
@@ -327,7 +328,13 @@ async function agentNodeLifecycle() {
       { parent_id: parent.id, address: '203.0.113.10', available: true }] });
   let request: Record<string, unknown> | undefined;
   const removed: string[] = [];
-  window.exitflowFeedback = { ...originalFeedback, toast: () => {}, confirm: async () => true } as typeof window.exitflowFeedback;
+  const groupCalls: string[] = [];
+  const confirmations: string[] = [];
+  let confirmBatch = true;
+  window.exitflowFeedback = { ...originalFeedback, toast: () => {}, confirm: async (message) => {
+    confirmations.push(message);
+    return confirmBatch;
+  } } as typeof window.exitflowFeedback;
   let load: (id: string) => Promise<AgentInventory> = async id => inventory(id === 'server-a' ? 'Node A' : 'Node B');
   window.exitflowServers = { ...originalServers, getServers: () => servers,
     read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id),
@@ -335,17 +342,22 @@ async function agentNodeLifecycle() {
       request = fields;
       if (fields.action === 'remove') removed.push(id + ':' + fields.id);
     } };
-  const routerSnapshot = { session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
+  const routerSnapshot: InterfacesSnapshot = { session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
   let peerInterface: string | undefined;
   window.exitflowInterfaces = { ...originalInterfaces,
     snapshot: () => routerSnapshot,
     refresh: async () => {
-      window.dispatchEvent(new CustomEvent('exitflow:interfaces', { detail: { ...routerSnapshot, cards: [{
+      routerSnapshot.cards = [{
         id: '*1', name: 'ef87654321', serverId: servers[0]!.id, serverHost: 'old.example', serverPort: 9443,
         serverPeerId: peer.id, serverParentExitId: parent.id, handshake: '10s', online: true, clientCount: 3, mullvadCount: 2,
-        publicIp: '203.0.113.20', modem: '', modemNote: 'Diagnostic modem note', test: 'Traffic diagnostic detail',
-      }] } }));
+        publicIp: '203.0.113.20', modem: 'smart', modemName: 'UTEL #2', modemNote: 'Diagnostic modem note', test: 'Traffic diagnostic detail',
+      }] as InterfacesSnapshot['cards'];
+      window.dispatchEvent(new CustomEvent('exitflow:interfaces', { detail: { ...routerSnapshot } }));
       return true;
+    },
+    action: async (action, _session, name) => { groupCalls.push(action + ':' + name); },
+    removeNodePeerExits: async (_session, names, onRemoved) => {
+      for (const name of names) { groupCalls.push('remove:' + name); onRemoved(name); }
     },
     pingNodePeers: async (_session, peers, progress) => {
       request = { action: 'pingAll', peers };
@@ -369,8 +381,40 @@ async function agentNodeLifecycle() {
     check(allPeers[0]?.textContent?.includes('203.0.113.20IP خروجی') &&
       allPeers[0]?.textContent?.includes('10.0.0.2آدرس آیپی') && allPeers[1]?.textContent?.includes('203.0.113.9IP خروجی'),
       'Peer cards show cached public IP, compact tunnel address and saved allocation before a probe');
+    check(allPeers[0]?.textContent?.includes('UTEL #2مودم متصل'), 'Smart Peer cards show the resolved modem name');
     check(!allPeers[0]?.textContent?.includes('Traffic diagnostic detail')
       && !allPeers[0]?.textContent?.includes('مودم خروجی CHR'), 'Peer cards leave test details to toasts and use the shorter modem label');
+    await act(async () => allPeers[0]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 })));
+    check(allPeers[0]?.getAttribute('data-selected') === 'true', 'Double-click enters Peer selection mode');
+    await act(async () => {
+      allPeers[1]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true, pointerId: 7 }));
+      await new Promise(resolve => setTimeout(resolve, 520));
+      allPeers[1]!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', isPrimary: true, pointerId: 7 }));
+      allPeers[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    });
+    check(allPeers[1]?.getAttribute('data-selected') === 'true', 'A touch hold adds the second Peer without toggling back');
+    const batch = container.querySelector<HTMLElement>('.peer-batch-tools')!;
+    const selectBatch = async (label: string) => {
+      await act(async () => batch.querySelector<HTMLButtonElement>('[aria-label="عملیات گروهی Peer"]')!.click());
+      await act(async () => [...batch.querySelectorAll<HTMLButtonElement>('.peer-option')]
+        .find(option => option.textContent === label)!.click());
+    };
+    const runBatch = () => [...batch.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'اجرا')!.click();
+    await selectBatch('پینگ گرفتن');
+    await act(async () => runBatch());
+    check(groupCalls.join() === 'ping:ef87654321', 'Group ping runs for the selected connected Peer only');
+    await selectBatch('حذف');
+    confirmBatch = false;
+    await act(async () => runBatch());
+    check(confirmations.at(-1)?.includes('2 Peer') && !removed.length && groupCalls.length === 1,
+      'Declining batch removal leaves all selected peers untouched');
+    confirmBatch = true;
+    await act(async () => runBatch());
+    check(groupCalls.at(-1) === 'remove:ef87654321' && removed.join() === 'server-b:' + peer.id,
+      'Confirmed removal deletes both the linked and unlinked selected peers');
+    check(!container.querySelector('#tabNodeInterfaces .node-peer-card'), 'Successfully removed peers leave the global tab');
+    removed.length = 0;
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     await act(async () => root.render(<NodeManagement />));
     await act(async () => container.querySelector<HTMLButtonElement>('.node-actions button')!.click());
     const peers = container.querySelector<HTMLDialogElement>('.node-peer-dialog')!;

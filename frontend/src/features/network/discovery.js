@@ -194,7 +194,11 @@ export function createDiscovery(ctx) {
           if (!isTrue(route.active) && !seen) continue;
           const cidr = chrCidr(address.address);
           const key = parsed.gateway + '%' + iface;
-          if (found.has(key)) continue;
+          const existing = found.get(key);
+          if (existing) {
+              if (isTrue(route.active)) existing.mainDefault = true;
+              continue;
+          }
           found.set(key, {
               gateway: parsed.gateway,
               iface,
@@ -202,7 +206,7 @@ export function createDiscovery(ctx) {
               prefix: cidr.prefix,
               subnet: cidr.subnet,
               cidr,
-              seen
+              seen, mainDefault: isTrue(route.active)
           });
       }
       for (const row of state.addresses) {

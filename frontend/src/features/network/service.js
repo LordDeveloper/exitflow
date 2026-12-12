@@ -16,7 +16,7 @@ const localCalls = new Set([
   'poolOutsideModems', 'serverOutsideModems', 'pickFreshChrAddress', 'dhcpResetSource', 'stickyLeaseSource',
   'pinLanLeasesSource', 'leaseIdOrder', 'hostInterfaces', 'clientInterfaces', 'pingAnswered', 'staticModemAddress',
   'pickProbeAddress', 'sameCidrAddress', 'protectsDashboard', 'networkLanPreview', 'sampleModemConnections',
-  'paintModemSpeeds', 'showDhcpToast', 'setChrDhcpStatus', 'setNetworkStatus', 'getNetworkSnapshot',
+  'paintModemSpeeds', 'showDhcpToast', 'setChrDhcpStatus', 'setNetworkStatus', 'getNetworkSnapshot', 'modemTraffic',
   'publishNetwork', 'renderChrDhcp',
 ]);
 

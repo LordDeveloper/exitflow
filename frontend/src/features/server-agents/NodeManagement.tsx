@@ -1,3 +1,4 @@
+import { usePeerSelection } from './usePeerSelection';
 import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { matchesAgentPeer } from './peer-link.js';
@@ -8,6 +9,15 @@ import type { AgentInventory, AgentParent, AgentPeer, AgentServer } from './type
 
 type NodeRecord = AgentParent & { server: AgentServer; peers: AgentPeer[]; capacity: number; unavailable?: boolean };
 const emptySnapshot: InterfacesSnapshot = { session: 0, connected: false, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
+
+const batchOptions = [
+  { value: 'remove', label: 'حذف' },
+  { value: 'ping', label: 'پینگ گرفتن' },
+  { value: 'traffic', label: 'تست ترافیک' },
+  { value: 'publicIp', label: 'دریافت آیپی خروجی' },
+] as const;
+type PeerBatchAction = (typeof batchOptions)[number]['value'];
+const peerKey = (node: NodeRecord, peer: AgentPeer) => [node.server.id, node.id, peer.id].join(':');
 
 function isParent(value: AgentInventory['exits'][number]): value is AgentParent {
   return value.kind === 'interface' && value.protocol === 'wireguard';
@@ -46,6 +56,9 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   const [nodes, setNodes] = useState<NodeRecord[]>([]);
   const [inventoryError, setInventoryError] = useState('');
   const [status, setStatus] = useState('');
+  const [selectedPeers, setSelectedPeers] = useState<Set<string>>(() => new Set());
+  const [batchAction, setBatchAction] = useState<PeerBatchAction | ''>('');
+  const batchRunning = useRef(false);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<NodeRecord | null>(null);
   const [peerEditing, setPeerEditing] = useState<{ node: NodeRecord; peer: AgentPeer } | null>(null);
@@ -146,6 +159,11 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   const routerSession = snapshot.session;
   const routerConnected = snapshot.connected;
   useEffect(() => {
+    setSelectedPeers(new Set());
+    setBatchAction('');
+  }, [routerSession, view]);
+
+  useEffect(() => {
     if (!managingId && view !== 'interfaces') return;
     let current = true;
     setRouterRead('pending');
@@ -205,6 +223,98 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
       }
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { setBusy(false); }
+  }
+
+  const allPeers = nodes.flatMap(node => node.peers.map(peer => ({ node, peer, key: peerKey(node, peer) })));
+  const selection = allPeers.filter(item => selectedPeers.has(item.key) && !item.node.unavailable);
+  const batchDisabled = busy || snapshot.busy || snapshot.pingAllBusy || !snapshot.connected || routerRead !== 'ready';
+  const selecting = selection.length > 0;
+  function togglePeer(key: string) {
+    if (batchRunning.current) return;
+    setSelectedPeers(current => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  async function runPeerBatch() {
+    if (!batchAction || !selecting || batchDisabled || batchRunning.current) return;
+    const interfaces = window.exitflowInterfaces;
+    const generation = snapshot.session;
+    batchRunning.current = true;
+    setBusy(true);
+    setStatus('');
+    let done = 0;
+    const skipped: string[] = [];
+    function removed(item: (typeof selection)[number]) {
+      applyRemoval(item.node, item.peer.id);
+      setSelectedPeers(current => {
+        const next = new Set(current);
+        next.delete(item.key);
+        return next;
+      });
+      done++;
+    }
+    function currentRouter() {
+      const current = interfaces.snapshot();
+      if (!current.connected || current.session !== generation) throw new Error('اتصال به روتر تغییر کرد.');
+      return current;
+    }
+    try {
+      if (batchAction === 'remove') {
+        const hasUnlinked = selection.some(({ node, peer }) => !peerCard(snapshot.cards, node, peer));
+        const message = `${selection.length} Peer انتخاب‌شده حذف شوند؟ کلاینت‌های متصل روی این روتر به اینترنت عادی منتقل می‌شوند.`
+          + (hasUnlinked ? ' اگر Peer روی روتر دیگری استفاده می‌شود، اتصال آن روتر قطع می‌شود.' : '');
+        if (!await confirmRemoval(message)) return;
+        if (!await interfaces.refresh(generation)) throw new Error('وضعیت خروجی‌های Peer از RouterOS دریافت نشد.');
+        const current = currentRouter();
+        const linked = new Map<string, (typeof selection)[number]>();
+        const unlinked = [];
+        for (const item of selection) {
+          const card = peerCard(current.cards, item.node, item.peer);
+          if (card) linked.set(card.name, item);
+          else unlinked.push(item);
+        }
+        if (linked.size) await interfaces.removeNodePeerExits(generation, [...linked.keys()], name => {
+          const item = linked.get(name);
+          if (item) removed(item);
+        });
+        for (const item of unlinked) {
+          currentRouter();
+          await bridge.request(item.node.server.id, { action: 'remove', id: item.peer.id });
+          removed(item);
+        }
+      } else {
+        for (const { node, peer } of selection) {
+          const card = peerCard(currentRouter().cards, node, peer);
+          if (!card || card.disabled || !peer.enabled || peer.activation_pending
+              || (peer.allowed_mode === 'node' && (batchAction !== 'ping' || !node.local))) {
+            skipped.push(label(peer));
+            continue;
+          }
+          try {
+            if (batchAction === 'ping' && peer.allowed_mode === 'node') {
+              await interfaces.pingNodePeers(generation, [{ name: card.name, target: node.local }], () => {}, false);
+            } else {
+              await interfaces.action(batchAction, generation, card.name);
+            }
+            done++;
+          } catch (error) {
+            reportError(label(peer), error);
+            skipped.push(label(peer));
+          }
+        }
+      }
+      window.exitflowFeedback?.toast(batchOptions.find(option => option.value === batchAction)!.label,
+        `${done} Peer پردازش شد${skipped.length ? ' · انجام نشد: ' + skipped.join('، ') : ''}`, Boolean(skipped.length));
+    } catch (error) {
+      reportError('عملیات گروهی Peer', done > 0 ? `${done} Peer پردازش شد · ${error instanceof Error ? error.message : String(error)}` : error);
+    } finally {
+      batchRunning.current = false;
+      setBusy(false);
+    }
   }
 
   async function pingAllPeers(node: NodeRecord) {
@@ -291,11 +401,24 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     <div id="tabNodeInterfaces" className="tab-panel" role="tabpanel" hidden={view !== 'interfaces'}>
       {view === 'interfaces' && <section className="card node-management" aria-busy={busy || routerRead === 'pending'}>
         <div className="relay-board-head"><h2>اینترفیس‌های وایرگارد</h2></div>
+        {selecting && <div className="peer-batch-tools">
+          <span className="badge" role="status">{selection.length} Peer انتخاب شده</span>
+          <DialogPicker label="عملیات گروهی Peer" placeholder="انتخاب عملیات" options={[...batchOptions]}
+            value={batchAction} disabled={batchDisabled} onChange={value => {
+              const option = batchOptions.find(item => item.value === value);
+              if (option) setBatchAction(option.value);
+            }} />
+          <button type="button" className={batchAction === 'remove' ? 'danger' : 'success'}
+            disabled={batchDisabled || !batchAction} onClick={() => void runPeerBatch()}>اجرا</button>
+          <button type="button" className="ghost" disabled={busy} onClick={() => { setSelectedPeers(new Set()); setBatchAction(''); }}>لغو انتخاب</button>
+        </div>}
         <div className="client-cards">
-          {nodes.flatMap(node => node.peers.map(peer =>
-            <PeerCard key={node.server.id + ':' + node.id + ':' + peer.id} node={node} peer={peer} snapshot={snapshot}
+          {allPeers.map(({ node, peer, key }) =>
+            <PeerCard key={key} node={node} peer={peer} snapshot={snapshot}
               routerRead={routerRead} showNode busy={busy || Boolean(node.unavailable) || routerRead === 'pending'}
-              action={(kind, target, value) => void peerAction(node, target, kind, value)} />))}
+              selected={selectedPeers.has(key)} selecting={selecting}
+              toggle={batchDisabled || node.unavailable ? undefined : () => togglePeer(key)}
+              action={(kind, target, value) => void peerAction(node, target, kind, value)} />)}
         </div>
         {!busy && !inventoryError && !nodes.some(node => node.peers.length) && <p className="empty">Peer وایرگارد وجود ندارد.</p>}
         {feedback}
@@ -349,11 +472,12 @@ function linkMessage(routerRead: 'pending' | 'ready' | 'unavailable', connected:
       : connected ? 'وضعیت اتصال Peer از CHR دریافت نشد.' : 'ابتدا به CHR متصل شوید.';
 }
 
-function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, action }: {
+function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, selecting = false, selected, toggle, action }: {
   node: NodeRecord; peer: AgentPeer; snapshot: InterfacesSnapshot;
-  routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; showNode?: boolean;
+  routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; showNode?: boolean; selecting?: boolean; selected?: boolean; toggle?: () => void;
   action(action: PeerAction, peer: AgentPeer, value?: string): void;
 }) {
+  const gestures = usePeerSelection(toggle, selecting);
   const card = peerCard(snapshot.cards, node, peer);
   const actions: [PeerAction, string, boolean][] = [
     ['edit', 'ویرایش Peer', false],
@@ -364,7 +488,8 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, ac
   if (!card) actions.unshift(['install', 'اتصال به روتر', routerRead !== 'ready' || !peer.active]);
   if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
     [kind, title, !snapshot.connected || card.disabled || (peer.allowed_mode === 'node' && (kind !== 'ping' || !node.local))]));
-  return <article className={`client-card node-peer-card${card?.offline ? ' is-offline' : ''}`}>
+  return <article className={`client-card node-peer-card${card?.offline ? ' is-offline' : ''}`}
+    data-selected={selected} data-selectable={Boolean(toggle)} {...gestures}>
     <header className="client-card-header">
       <div><strong>{label(peer)}</strong><small className="muted" dir="ltr">{card?.name || peer.interface}</small></div>
       <div className="card-header-badges">
@@ -386,6 +511,7 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, ac
       <div><strong dir="ltr">{peer.remote || '—'}</strong><span>آدرس آیپی</span></div>
       <div><strong>{card?.ping || '—'}</strong><span>آخرین پینگ</span></div>
       <div><strong>{card?.handshake || '—'}</strong><span>آخرین هندشیک</span></div>
+      <div className="relay-metric-wide"><strong dir="auto">{card?.modemName || '—'}</strong><span>مودم متصل</span></div>
     </div>
     {card && <PeerModem name={label(peer)} modem={card.modem} snapshot={snapshot}
       disabled={busy} change={value => action('modem', peer, value)} />}

@@ -1,4 +1,4 @@
-import { isIpv4 } from '../../shared/router/utilities.js';
+import { isIpv4, isTrue } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
 runtime.ifacePolicyAddress = function ifacePolicyAddress(name) {
@@ -88,49 +88,50 @@ runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, pr
     }
 };
 
+runtime.randomSmartIfaceModem = function randomSmartIfaceModem(excluded = new Set()) {
+    const choices = runtime.ifaceModems.filter(modem => !excluded.has(runtime.modemKey(modem)));
+    return choices[Math.floor(Math.random() * choices.length)];
+};
+
 runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = Date.now(), session = runtime.interfaceToolSession(null)) {
     if (!runtime.monitoring || !runtime.isLive || runtime.smartModemMonitorBusy || runtime.interfaceBusy || runtime.relayBusy || runtime.chrDhcpBusy || runtime.interfacePingAllBusy) return;
-    const candidate = runtime.wgCatalog.find(model => !model.disabled && !/^mv-wg-/i.test(model.name)
-        && runtime.ifaceModemPolicy.byIface.get(model.name)?.startsWith(runtime.SMART_MODEM_PREFIX)
-        && now >= (runtime.smartModemChecks.get(model.name)?.next || 0));
-    if (!candidate) return;
     runtime.assertInterfaceSession(session);
-    const name = candidate.name;
     const router = runtime.getBaseUrl();
-    const previous = runtime.ifaceModemPolicy.byIface.get(name);
-    const state = runtime.smartModemChecks.get(name) || { failures: 0, tried: new Set() };
-    state.next = now + 60000;
-    runtime.smartModemChecks.set(name, state);
-    const current = () => runtime.interfaceToolConnected(session) && runtime.monitoring && runtime.isLive && runtime.getBaseUrl() === router
-        && runtime.smartModemChecks.get(name) === state && runtime.ifaceModemPolicy.byIface.get(name) === previous;
-    runtime.smartModemMonitorBusy = true;
-    try {
-        const result = await runtime.testUplinkPublicIp(name, true);
-        if (!current()) return;
-        if (result !== false) {
-            state.failures = 0;
-            if (result === true) state.tried.clear();
-            return;
+    const interfaces = new Map([...runtime.interfaceRows, ...runtime.wgCatalog].map(iface => [iface.name, iface]));
+    for (const { name, disabled } of interfaces.values()) {
+        const previous = runtime.ifaceModemPolicy.byIface.get(name) || '';
+        if (isTrue(disabled) || /^mv-wg-/i.test(name) || !previous.startsWith(runtime.SMART_MODEM_PREFIX)) continue;
+        const chosen = runtime.modemByKey(runtime.ifaceModems, runtime.selectedModemKey(previous));
+        const status = chosen ? runtime.networkService.call('modemTraffic', [chosen, runtime.ifaceModems]).trafficStatus : 'unreachable';
+        const state = runtime.smartModemChecks.get(name) || { next: 0, tried: new Set() };
+        if (status === 'online') {
+            state.tried.clear();
+            state.next = 0;
+            continue;
         }
-        state.failures += 1;
-        if (state.failures < 2) {
-            state.next = Date.now() + 15000;
-            return;
+        if (status === 'sampling' || now < state.next) continue;
+        if (chosen) state.tried.add(runtime.modemKey(chosen));
+        const alternative = runtime.randomSmartIfaceModem(state.tried);
+        if (!alternative) {
+            state.tried.clear();
+            state.next = now + 30000;
+            runtime.smartModemChecks.set(name, state);
+            continue;
         }
-        const { modem } = runtime.resolvedIfaceModem(name);
-        if (modem) state.tried.add(runtime.modemKey(modem));
-        if (!runtime.ifaceModems.some(item => !state.tried.has(runtime.modemKey(item)))) return;
-        const alternative = await runtime.chooseSmartIfaceModem(router, state.tried, session);
-        if (!alternative || !current() || runtime.interfaceBusy || runtime.relayBusy || runtime.chrDhcpBusy || runtime.interfacePingAllBusy) return;
-        await runtime.runInterfaceAction(async () => {
-            await runtime.saveIfaceModemChoice(name, runtime.SMART_MODEM_PREFIX + runtime.modemKey(alternative), previous, router, true, session);
-            state.failures = 0;
-            state.next = Date.now() + 60000;
-            await runtime.loadInterfacePanel({}, session);
-            runtime.showRelayToast('مودم خروجی · ' + name, 'پس از قطع اینترنت، مسیر به ' + runtime.modemDisplayName(alternative) + ' تغییر کرد.');
-        });
-    } finally {
-        runtime.smartModemMonitorBusy = false;
+        state.next = now + 8000;
+        runtime.smartModemChecks.set(name, state);
+        runtime.smartModemMonitorBusy = true;
+        try {
+            await runtime.runInterfaceAction(async () => {
+                if (!runtime.isLive || runtime.ifaceModemPolicy.byIface.get(name) !== previous) return false;
+                await runtime.saveIfaceModemChoice(name, runtime.SMART_MODEM_PREFIX + runtime.modemKey(alternative), previous, router, true, session);
+                await runtime.loadInterfacePanel({}, session);
+                runtime.showRelayToast('مودم خروجی · ' + name, 'مسیر به ' + runtime.modemDisplayName(alternative) + ' تغییر کرد.');
+            });
+        } finally {
+            runtime.smartModemMonitorBusy = false;
+        }
+        return;
     }
 };
 

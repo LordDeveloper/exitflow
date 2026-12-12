@@ -1,3 +1,5 @@
+import { register as modemSelection } from '../frontend/src/features/interfaces/modem-selection.js';
+import { register as modemActions } from '../frontend/src/features/interfaces/modem-actions.js';
 import { clientLinkType } from '../frontend/src/features/devices/monitoring/clients.js';
 import { modemAttachments, modemTrafficStatus } from '../frontend/src/features/network/modem-status.js';
 import assert from 'node:assert/strict';
@@ -33,6 +35,59 @@ const nat = '/ip/firewall/nat';
 const key = 'A'.repeat(43) + '=';
 const otherKey = 'B'.repeat(43) + '=';
 const managedComment = 'ExitFlow peer ef12345678 SNAT 203.0.113.8';
+
+test('smart modem assigns a random route, stays online, and switches again on a traffic status change', async t => {
+  const name = 'ef00000001';
+  const first = { gateway: '192.168.1.1', iface: 'ether1' };
+  const second = { gateway: '192.168.2.1', iface: 'ether2' };
+  const third = { gateway: '192.168.3.1', iface: 'ether3' };
+  const states = new Map([[first, 'online'], [second, 'online'], [third, 'online']]);
+  const policy = { byIface: new Map() };
+  const writes = [];
+  const session = {};
+  const runtime = {
+    ifaceModems: [first, second, third], ifaceModemPolicy: policy,
+    interfaceRows: [{ name, disabled: 'false' }], wgCatalog: [],
+    SMART_MODEM_PREFIX: 'smart:', SMART_MODEM_OPTION: 'smart', SMART_MODEM_DEFAULT: 'default',
+    smartModemChecks: new Map(), monitoring: true, isLive: true,
+    interfaceToolSession: () => session, assertInterfaceSession: value => assert.equal(value, session),
+    getBaseUrl: () => 'router-a', runInterfaceAction: async action => action(),
+    loadInterfacePanel: async () => {}, showRelayToast() {}, modemDisplayName: modem => modem.iface,
+    networkService: { call: (method, [modem]) => {
+      assert.equal(method, 'modemTraffic');
+      return { trafficStatus: states.get(modem) };
+    } },
+  };
+  modemSelection(runtime);
+  modemActions(runtime);
+  const smart = modem => 'smart:' + runtime.modemKey(modem);
+  runtime.saveIfaceModemChoice = async (target, key, previous, router, apply, captured) => {
+    assert.equal(target, name);
+    assert.equal(previous, policy.byIface.get(name) || '');
+    assert.equal(captured, session);
+    assert.equal(apply, true);
+    assert.equal(router, 'router-a');
+    policy.byIface.set(name, key);
+    writes.push(key);
+  };
+  t.mock.method(Math, 'random', () => 0.6);
+  await runtime.changeInterfaceModem(name, 'smart', session);
+  assert.deepEqual(writes, [smart(second)]);
+  const now = Date.now() + 9000;
+  await runtime.monitorSmartIfaceModems(now, session);
+  assert.equal(writes.length, 1, 'Online modem remains selected');
+  states.set(second, 'sampling');
+  await runtime.monitorSmartIfaceModems(now, session);
+  assert.equal(writes.length, 1, 'A missing sample does not cause a switch');
+  states.set(second, 'upload-only');
+  await runtime.monitorSmartIfaceModems(now, session);
+  assert.deepEqual(writes, [smart(second), smart(third)]);
+  await runtime.monitorSmartIfaceModems(now + 9000, session);
+  states.set(third, 'unreachable');
+  await runtime.monitorSmartIfaceModems(now + 10000, session);
+  assert.deepEqual(writes, [smart(second), smart(third), smart(second)],
+    'A later outage starts a new round after the Peer has used an online modem');
+});
 
 test('modem Status follows the current sample and distinguishes an unsampled port', () => {
   assert.equal(modemTrafficStatus({ rxSpeed: 10, txSpeed: 2 }, false), 'online');

@@ -42,14 +42,18 @@ runtime.changeInterfaceModem = async function changeInterfaceModem(name, choice,
         try {
             let key = choice;
             if (choice === runtime.SMART_MODEM_OPTION) {
-                const { modem } = runtime.resolvedIfaceModem(name);
-                key = runtime.SMART_MODEM_PREFIX + (modem ? runtime.modemKey(modem) : runtime.SMART_MODEM_DEFAULT);
+                const modem = runtime.randomSmartIfaceModem();
+                if (!modem) throw new Error('مودمی برای انتخاب هوشمند پیدا نشد.');
+                key = runtime.SMART_MODEM_PREFIX + runtime.modemKey(modem);
             } else if (choice && !runtime.modemByKey(runtime.ifaceModems, choice)) {
                 throw new Error('این مودم الان در دسترس نیست.');
             }
             if (!runtime.monitoring || runtime.getBaseUrl() !== router) return false;
-            await runtime.saveIfaceModemChoice(name, key, previous, router, choice !== runtime.SMART_MODEM_OPTION, session);
+            await runtime.saveIfaceModemChoice(name, key, previous, router, true, session);
             runtime.smartModemChecks.delete(name);
+            if (choice === runtime.SMART_MODEM_OPTION) {
+                runtime.smartModemChecks.set(name, { next: Date.now() + 8000, tried: new Set() });
+            }
             await runtime.loadInterfacePanel({}, session);
             runtime.showRelayToast(heading, runtime.ifaceModemNote(name));
         } catch (error) {

@@ -8,7 +8,7 @@ export interface InterfaceCard {
   ping: string; pingTitle: string; pingRunning: boolean; publicIp: string;
   handshake: string; endpoint: string; rxSpeed: string; txSpeed: string;
   rx: string; tx: string; test: string; trafficRunning: boolean;
-  modem: string; modemNote: string; dns: { ips?: string[]; ip?: string; state?: string; detail?: string }; dnsLive: boolean;
+  modem: string; modemName?: string; modemNote: string; dns: { ips?: string[]; ip?: string; state?: string; detail?: string }; dnsLive: boolean;
   serverId?: string; serverHost?: string; serverPort?: number;
   serverExitId?: string; serverPeerId?: string; serverParentExitId?: string;
   serverNode?: boolean; nodeOnlyPeer?: boolean;

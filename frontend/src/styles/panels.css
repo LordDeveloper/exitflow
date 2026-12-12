@@ -758,3 +758,17 @@
     .backup-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: #19304a; color: #7dd3fc; font-size: 19px; }
         .backup-card form { display: grid; gap: 10px; }
         #mainTabsReact { display: contents; }
+
+.peer-batch-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+.peer-batch-tools .peer-picker { min-width: min(220px, 100%); }
+.node-peer-card[data-selectable="true"] { cursor: pointer; }
+.node-peer-card[data-selected="true"] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}

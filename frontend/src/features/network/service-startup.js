@@ -24,6 +24,7 @@ runtime.networkService = createNetworkService({
           set modemConnectionSample(value) { runtime.modemConnectionSample = value; },
           get monitoring() { return runtime.monitoring; },
           get clientConnectionGeneration() { return runtime.clientConnectionGeneration; },
+          get ifaceModems() { return runtime.ifaceModems; },
           get ifaceModemPolicy() { return runtime.ifaceModemPolicy; },
           get SPEED_GAP_MAX() { return runtime.SPEED_GAP_MAX; },
           get CLIENT_MODEM_PREFIX() { return runtime.CLIENT_MODEM_PREFIX; },

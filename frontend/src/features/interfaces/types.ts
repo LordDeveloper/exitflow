@@ -3,6 +3,7 @@ import type { AgentServer } from '../server-agents/types';
 export type RouterRow = Record<string, string>;
 export interface InterfaceCard {
   id: string; name: string; isNew: boolean; disabled: boolean; offline: boolean;
+  online?: boolean; clientCount?: number; mullvadCount?: number;
   selected: boolean; state: string; mtu: string; port: string;
   ping: string; pingTitle: string; pingRunning: boolean; publicIp: string;
   handshake: string; endpoint: string; rxSpeed: string; txSpeed: string;
@@ -31,7 +32,7 @@ export interface InterfacesBridge {
   snapshot(): InterfacesSnapshot;
   refresh(session: number): Promise<boolean>;
   action(action: 'route' | 'power' | 'restart' | 'ping' | 'traffic' | 'publicIp' | 'continuous' | 'mtu' | 'game' | 'remove' | 'dns' | 'modem' | 'pingAll' | 'createTunnel', session: number, name?: string, value?: string): Promise<boolean | void>;
-  pingNodePeers(session: number, peers: { name: string; target?: string }[], progress: (done: number, total: number) => void): Promise<void>;
+  pingNodePeers(session: number, peers: { name: string; target?: string }[], progress: (done: number, total: number) => void, quiet?: boolean): Promise<void>;
   removeNodePeerExits(session: number, names: string[], onRemoved: (name: string) => void): Promise<void>;
   manageAgentPeer(session: number, server: AgentServer, parentId: string, peerId: string, action: 'start' | 'stop' | 'restart', name?: string): Promise<void>;
   attachAgentPeer(session: number, serverId: string, parentId: string, peerId: string): Promise<void>;

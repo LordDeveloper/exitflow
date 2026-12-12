@@ -18,9 +18,9 @@ import { ServerAgentsPanel } from '../features/server-agents/ServerAgentsPanel';
 import { TunnelCreateDialog } from '../features/server-agents/TunnelCreateDialog';
 import { SharedFeedback } from '../shared/feedback/SharedFeedback';
 
-const panels: Record<TabId, ReactNode> = {
+const panels: Record<Exclude<TabId, 'nodes' | 'nodeInterfaces'>, ReactNode> = {
   clients: <Devices />, wireguard: <RelaysPanel />,
-  nodes: <NodeManagement />, serverAgents: <ServerAgentsPanel />, modems: <ModemsPanel />,
+  serverAgents: <ServerAgentsPanel />, modems: <ModemsPanel />,
   chr: <ChrDhcpPanel />, credentials: <CredentialsPanel />,
   backup: <section className="card"><BrowserBackup /><ChrBackup /></section>,
 };
@@ -32,10 +32,11 @@ export function App() {
     <div className="container">
       <SessionHeader /><LoginCard /><SessionStatus />
       <div className="tab-bar" id="mainTabs"><TabNavigation /></div>
-      {tabs.map(tab => <div key={tab.id} id={tab.panel} className="tab-panel" role="tabpanel" hidden={active !== tab.id}
+      {tabs.filter(tab => tab.id !== 'nodes' && tab.id !== 'nodeInterfaces').map(tab => <div key={tab.id} id={tab.panel} className="tab-panel" role="tabpanel" hidden={active !== tab.id}
         aria-busy={loading[tab.panel]?.loading || undefined}>
         <PanelContent panel={tab.panel}>{panels[tab.id]}</PanelContent>
       </div>)}
+      <NodeManagement view={active === 'nodes' ? 'nodes' : active === 'nodeInterfaces' ? 'interfaces' : 'hidden'} />
     </div>
     <Monitoring /><DiagnosticsModals /><TunnelCreateDialog /><SharedFeedback />
   </>;

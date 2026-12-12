@@ -41,7 +41,7 @@ async function confirmRemoval(message: string) {
   }) ?? false;
 }
 
-export function NodeManagement() {
+export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interfaces' | 'hidden' } = {}) {
   const bridge = window.exitflowServers;
   const [nodes, setNodes] = useState<NodeRecord[]>([]);
   const [inventoryError, setInventoryError] = useState('');
@@ -125,7 +125,8 @@ export function NodeManagement() {
     mounted.current = true;
     const update = () => { void refresh(); };
     const onTabChange = (event: Event) => {
-      if ((event as CustomEvent<{ tab: string }>).detail.tab === 'nodes') void readServers();
+      const { tab } = (event as CustomEvent<{ tab: string }>).detail;
+      if (tab === 'nodes' || tab === 'nodeInterfaces') void readServers();
     };
     const interfaces = (event: WindowEventMap['exitflow:interfaces']) => setSnapshot(event.detail);
     window.addEventListener('exitflow:servers-update', update);
@@ -145,7 +146,7 @@ export function NodeManagement() {
   const routerSession = snapshot.session;
   const routerConnected = snapshot.connected;
   useEffect(() => {
-    if (!managingId) return;
+    if (!managingId && view !== 'interfaces') return;
     let current = true;
     setRouterRead('pending');
     const read = async () => {
@@ -159,7 +160,7 @@ export function NodeManagement() {
     };
     void read();
     return () => { current = false; };
-  }, [managingId, routerSession, routerConnected]);
+  }, [managingId, routerSession, routerConnected, view]);
 
   function applyRemoval(node: NodeRecord, peerId?: string) {
     const matches = (current: NodeRecord) => current.server.id === node.server.id && current.id === node.id;
@@ -182,7 +183,7 @@ export function NodeManagement() {
     try {
       if (action === 'install') {
         await window.exitflowInterfaces.attachAgentPeer(snapshot.session, node.server.id, node.id, peer.id);
-        setStatus('مسیر خروجی Peer روی روتر آماده است.');
+        window.exitflowFeedback?.toast('Peer متصل شد', 'مسیر خروجی Peer روی روتر آماده است.');
       } else if (action === 'restart' || action === 'power') {
         if (!snapshot.connected) throw new Error('ابتدا به CHR وصل شوید تا وضعیت Peer در هر دو سمت هماهنگ شود.');
         const enabled = peer.enabled && !card?.disabled;
@@ -197,7 +198,7 @@ export function NodeManagement() {
           applyRemoval(node, peer.id);
         }
       } else if (action === 'ping' && peer.allowed_mode === 'node' && card && node.local && snapshot.connected) {
-        await window.exitflowInterfaces.pingNodePeers(snapshot.session, [{ name: card.name, target: node.local }], () => {});
+        await window.exitflowInterfaces.pingNodePeers(snapshot.session, [{ name: card.name, target: node.local }], () => {}, false);
       } else if (card && snapshot.connected) {
         const completed = await window.exitflowInterfaces.action(action, snapshot.session, card.name, value);
         if (action === 'remove' && completed === true) applyRemoval(node, peer.id);
@@ -213,8 +214,8 @@ export function NodeManagement() {
     setBusy(true);
     try {
       await window.exitflowInterfaces.pingNodePeers(snapshot.session, peers, (done, total) =>
-        setStatus(done === total ? `پینگ همگانی پایان یافت · ${done} Peer بررسی شد.`
-          : `پینگ همگانی · ${done + 1} از ${total}`));
+        setStatus(done === total ? '' : `پینگ همگانی · ${done + 1} از ${total}`));
+      window.exitflowFeedback?.toast('پینگ همگانی پایان یافت', `${peers.length} Peer بررسی شد.`);
     } catch (error) {
       setStatus('');
       reportError('پینگ همگانی انجام نشد', error);
@@ -264,29 +265,49 @@ export function NodeManagement() {
     finally { setBusy(false); }
   }
 
-  return <section className="card node-management" aria-busy={busy}>
-    <div className="relay-board-head"><h2>مدیریت نودهای WireGuard</h2>
-      <button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={async () => {
-        try { await window.exitflowInterfaces.action('createTunnel', snapshot.session); }
-        catch (error) { reportError('ساخت نود انجام نشد', error); }
-      }}>ایجاد نود WireGuard</button>
+  const feedback = <>
+    {inventoryError && <p><button type="button" className="compact" data-retry-nodes
+      disabled={busy} onClick={() => void readServers()}>تلاش دوباره برای دریافت نودها</button></p>}
+    <p role="status">{status}</p>
+  </>;
+  return <>
+    <div id="tabNodes" className="tab-panel" role="tabpanel" hidden={view !== 'nodes'}>
+      {view === 'nodes' && <section className="card node-management" aria-busy={busy}>
+          <div className="relay-board-head"><h2>مدیریت نودهای WireGuard</h2>
+            <button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={async () => {
+              try { await window.exitflowInterfaces.action('createTunnel', snapshot.session); }
+              catch (error) { reportError('ساخت نود انجام نشد', error); }
+            }}>ایجاد نود WireGuard</button>
+          </div>
+          <div className="client-cards">{nodes.map(node => <article className="client-card node-card" key={node.server.id + ':' + node.id}>
+            <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active && !node.unavailable && !node.activation_pending ? '' : ' is-offline'}`}>{node.unavailable ? 'سرور در دسترس نیست؛ آخرین وضعیت' : node.activation_pending ? 'در انتظار تکمیل ساخت' : node.active ? 'فعال' : 'متوقف'}</span></header>
+            <div className="relay-meta" dir="ltr">{node.interface} · UDP {node.port}</div>
+            <div className="relay-metrics"><div><strong>{node.peers.length}</strong><span>Peer</span></div><div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div><div className="relay-metric-wide"><strong>{node.enabled ? 'Provisioned' : 'Disabled'}</strong><span>وضعیت سرویس</span></div></div>
+            <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(node)}><Icon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><Icon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><Icon name="remove" /></button></footer>
+          </article>)}{!nodes.length && !busy && !inventoryError && <p className="empty">نود WireGuard وجود ندارد.</p>}</div>
+          {feedback}
+      </section>}
     </div>
-    <div className="client-cards">{nodes.map(node => <article className="client-card node-card" key={node.server.id + ':' + node.id}>
-      <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active && !node.unavailable && !node.activation_pending ? '' : ' is-offline'}`}>{node.unavailable ? 'سرور در دسترس نیست؛ آخرین وضعیت' : node.activation_pending ? 'در انتظار تکمیل ساخت' : node.active ? 'فعال' : 'متوقف'}</span></header>
-      <div className="relay-meta" dir="ltr">{node.interface} · UDP {node.port}</div>
-      <div className="relay-metrics"><div><strong>{node.peers.length}</strong><span>Peer</span></div><div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div><div className="relay-metric-wide"><strong>{node.enabled ? 'Provisioned' : 'Disabled'}</strong><span>وضعیت سرویس</span></div></div>
-      <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(node)}><Icon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><Icon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><Icon name="remove" /></button></footer>
-    </article>)}{!nodes.length && !busy && !inventoryError && <p className="empty">نود WireGuard وجود ندارد.</p>}</div>
+    <div id="tabNodeInterfaces" className="tab-panel" role="tabpanel" hidden={view !== 'interfaces'}>
+      {view === 'interfaces' && <section className="card node-management" aria-busy={busy || routerRead === 'pending'}>
+        <div className="relay-board-head"><h2>اینترفیس‌های وایرگارد</h2></div>
+        <div className="client-cards">
+          {nodes.flatMap(node => node.peers.map(peer =>
+            <PeerCard key={node.server.id + ':' + node.id + ':' + peer.id} node={node} peer={peer} snapshot={snapshot}
+              routerRead={routerRead} showNode busy={busy || Boolean(node.unavailable) || routerRead === 'pending'}
+              action={(kind, target, value) => void peerAction(node, target, kind, value)} />))}
+        </div>
+        {!busy && !inventoryError && !nodes.some(node => node.peers.length) && <p className="empty">Peer وایرگارد وجود ندارد.</p>}
+        {feedback}
+      </section>}
+    </div>
     {editing && <NameEditDialog node={editing} serverId={editing.server.id} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} routerRead={routerRead} busy={busy || Boolean(managing.unavailable) || routerRead === 'pending'}
       status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)} addAllPeers={() => void addPeer(managing, true)} pingAll={() => void pingAllPeers(managing)}
       action={(kind, peer, value) => void peerAction(managing, peer, kind, value)} />}
     {peerEditing && <NameEditDialog node={peerEditing.peer} serverId={peerEditing.node.server.id}
       close={() => setPeerEditing(null)} saved={() => { setPeerEditing(null); void refresh(); }} />}
-    {inventoryError && <p><button type="button" className="compact" data-retry-nodes
-      disabled={busy} onClick={() => void readServers()}>تلاش دوباره برای دریافت نودها</button></p>}
-    <p role="status">{status}</p>
-  </section>;
+  </>;
 }
 
 const routerActions = [
@@ -306,9 +327,6 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
     return () => element.close();
   }, []);
   const canAdd = !busy && snapshot.connected && !node.activation_pending && node.capacity > node.peers.length;
-  const linkMessage = routerRead === 'pending' ? 'در حال بررسی اتصال روی CHR…'
-    : routerRead === 'ready' ? 'به این روتر متصل نشده است.'
-      : snapshot.connected ? 'وضعیت اتصال Peer از CHR دریافت نشد.' : 'ابتدا به CHR متصل شوید.';
   return <dialog ref={dialog} className="interface-tool-dialog node-peer-dialog" aria-labelledby="nodePeersTitle"
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="peer-manager-header">
@@ -317,37 +335,68 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
         || !pingTargets(node, snapshot.cards).length} onClick={pingAll}>پینگ همگانی</button>
     </header>
     <div className="interface-edit-body"><div className="client-cards">
-      {node.peers.map(peer => {
-        const card = peerCard(snapshot.cards, node, peer);
-        const actions: [PeerAction, string, boolean][] = [
-          ['edit', 'ویرایش Peer', false],
-          ['power', peer.enabled && !card?.disabled ? 'غیرفعال‌کردن Peer' : 'فعال‌کردن Peer', !snapshot.connected || (!card && routerRead !== 'ready')],
-          ['restart', 'ریستارت', !snapshot.connected || (!card && routerRead !== 'ready')],
-          ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
-        ];
-        if (!card) actions.unshift(['install', 'اتصال به روتر', routerRead !== 'ready' || !peer.active]);
-        if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
-          [kind, title, !snapshot.connected || card.disabled || (peer.allowed_mode === 'node' && (kind !== 'ping' || !node.local))]));
-        return <article className={`client-card${card?.offline ? ' is-offline' : ''}`} key={peer.id}>
-          <header className="client-card-header"><div><strong>{label(peer)}</strong><small className="muted" dir="ltr">{peer.address} · {card?.name || peer.interface}</small></div><span className="badge">{peer.activation_pending ? 'در انتظار تکمیل' : card?.state || (peer.active ? 'فعال' : 'متوقف')}</span></header>
-          <div className="relay-metrics"><div><strong title={card?.pingTitle}>{card?.ping || '—'}</strong><span>آخرین پینگ</span></div><div><strong dir="ltr">{card?.publicIp || '—'}</strong><span>IP خروجی</span></div><div className="relay-metric-wide"><strong>{card?.handshake || '—'}</strong><span>آخرین هندشیک</span></div></div>
-          {peer.remote && <div className="relay-meta">آدرس تونلی CHR <bdi>{peer.remote}/32</bdi></div>}
-          {card?.test && <div className="relay-meta">{card.test}</div>}
-          {!card && <p className="muted">{linkMessage}</p>}
-          {card && <PeerModem name={label(peer)} modem={card.modem} note={card.modemNote} snapshot={snapshot}
-            disabled={busy} change={value => action('modem', peer, value)} />}
-          <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
-            <button type="button" key={kind} className="relay-icon" data-icon={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} title={title}
-              aria-label={`${title} ${label(peer)}`} disabled={busy || disabled}
-              aria-pressed={kind === 'route' ? card?.selected : kind === 'power' ? peer.enabled && !card?.disabled : undefined}
-              onClick={() => action(kind, peer)}><Icon name={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} /></button>)}</footer>
-        </article>;
-      })}
+      {node.peers.map(peer => <PeerCard key={peer.id} node={node} peer={peer} snapshot={snapshot}
+        routerRead={routerRead} busy={busy} action={action} />)}
       {!node.peers.length && <p className="empty">هنوز Peerای برای این نود ساخته نشده است.</p>}
     </div></div>
     <footer className="interface-edit-footer"><p role="status">{status}</p><div className="interface-edit-actions"><button type="button" className="success" disabled={!canAdd} onClick={addPeer}>افزودن Peer و خروجی</button><button type="button" disabled={!canAdd} onClick={addAllPeers}>افزودن تمام ظرفیت</button><button type="button" onClick={close}>بستن</button></div></footer>
   </dialog>;
 }
+
+function linkMessage(routerRead: 'pending' | 'ready' | 'unavailable', connected: boolean) {
+  return routerRead === 'pending' ? 'در حال بررسی اتصال روی CHR…'
+    : routerRead === 'ready' ? 'به این روتر متصل نشده است.'
+      : connected ? 'وضعیت اتصال Peer از CHR دریافت نشد.' : 'ابتدا به CHR متصل شوید.';
+}
+
+function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, action }: {
+  node: NodeRecord; peer: AgentPeer; snapshot: InterfacesSnapshot;
+  routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; showNode?: boolean;
+  action(action: PeerAction, peer: AgentPeer, value?: string): void;
+}) {
+  const card = peerCard(snapshot.cards, node, peer);
+  const actions: [PeerAction, string, boolean][] = [
+    ['edit', 'ویرایش Peer', false],
+    ['power', peer.enabled && !card?.disabled ? 'غیرفعال‌کردن Peer' : 'فعال‌کردن Peer', !snapshot.connected || (!card && routerRead !== 'ready')],
+    ['restart', 'ریستارت', !snapshot.connected || (!card && routerRead !== 'ready')],
+    ['remove', 'حذف', !snapshot.connected || (!card && routerRead !== 'ready')],
+  ];
+  if (!card) actions.unshift(['install', 'اتصال به روتر', routerRead !== 'ready' || !peer.active]);
+  if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
+    [kind, title, !snapshot.connected || card.disabled || (peer.allowed_mode === 'node' && (kind !== 'ping' || !node.local))]));
+  return <article className={`client-card node-peer-card${card?.offline ? ' is-offline' : ''}`}>
+    <header className="client-card-header">
+      <div><strong>{label(peer)}</strong><small className="muted" dir="ltr">{card?.name || peer.interface}</small></div>
+      <div className="card-header-badges">
+        <span className="badge" title={!card ? linkMessage(routerRead, snapshot.connected) : undefined} data-peer-state={card?.online ? 'online' : undefined}>
+          {peer.activation_pending ? 'در انتظار تکمیل' : card?.online ? 'آنلاین' : card?.state
+            || (snapshot.connected ? 'خروجی متصل نیست' : 'وضعیت CHR نامشخص')}
+        </span>
+        {showNode && <span className="badge peer-node-badge" title={node.server.label}>نود · {label(node)}</span>}
+        {showNode && ((card?.clientCount ?? 0) > 0 || (card?.mullvadCount ?? 0) > 0)
+          && <span className="badge" data-peer-state="online">در حال استفاده</span>}
+      </div>
+    </header>
+    <div className="relay-metrics">
+      <div><strong>{card?.clientCount ?? 0}</strong><span>کلاینت‌ها</span></div>
+      <div><strong>{card?.mullvadCount ?? 0}</strong><span>اینترفیس‌های Mullvad</span></div>
+    </div>
+    <div className="relay-metrics">
+      <div><strong dir="ltr">{card?.publicIp && card.publicIp !== '—' ? card.publicIp : peer.address || '—'}</strong><span>IP خروجی</span></div>
+      <div><strong dir="ltr">{peer.remote || '—'}</strong><span>آدرس آیپی</span></div>
+      <div><strong>{card?.ping || '—'}</strong><span>آخرین پینگ</span></div>
+      <div><strong>{card?.handshake || '—'}</strong><span>آخرین هندشیک</span></div>
+    </div>
+    {card && <PeerModem name={label(peer)} modem={card.modem} snapshot={snapshot}
+      disabled={busy} change={value => action('modem', peer, value)} />}
+    <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
+      <button type="button" key={kind} className="relay-icon" data-icon={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} title={title}
+        aria-label={`${title} ${label(peer)}`} disabled={busy || disabled}
+        aria-pressed={kind === 'route' ? card?.selected : kind === 'power' ? peer.enabled && !card?.disabled : undefined}
+        onClick={() => action(kind, peer)}><Icon name={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} /></button>)}</footer>
+  </article>;
+}
+
 
 function NameEditDialog({ node, serverId, unavailable, close, saved }: {
   node: AgentParent | AgentPeer; serverId: string; unavailable?: boolean; close(): void; saved(): void;
@@ -435,11 +484,11 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
   </dialog>;
 }
 
-function PeerModem({ name, modem, note, snapshot, disabled, change }: {
-  name: string; modem: string; note?: string; snapshot: InterfacesSnapshot;
+function PeerModem({ name, modem, snapshot, disabled, change }: {
+  name: string; modem: string; snapshot: InterfacesSnapshot;
   disabled: boolean; change(value: string): void;
 }) {
-  return <div className="uplink-modem">مودم خروجی CHR
+  return <div className="uplink-modem">مودم خروجی
     <DialogPicker label={`مودم خروجی ${name}`} value={modem} searchable
       disabled={disabled || !snapshot.connected || snapshot.busy} onChange={change}
       options={[
@@ -447,6 +496,6 @@ function PeerModem({ name, modem, note, snapshot, disabled, change }: {
         ...snapshot.modems,
         ...(modem && modem !== 'smart' && !snapshot.modems.some(item => item.value === modem)
           ? [{ value: modem, label: modem + ' (در دسترس نیست)' }] : []),
-      ]} />{note && <small>{note}</small>}
+      ]} />
   </div>;
 }

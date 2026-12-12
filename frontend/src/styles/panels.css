@@ -310,14 +310,11 @@
         #chrDhcpServers .relay-icon[data-icon="power"][aria-pressed="true"],
         .dhcp-subhead { margin: 18px 0 0; font-size: 15px; }
         #chrLanDhcpForm { margin-top: 12px; }
-        .modem-status-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-        .modem-status-row .badge[data-traffic-status="online"] { color: #b9f3d1; background: #1e3328; border-color: #35664c; }
-        .modem-status-row .badge[data-traffic-status="upload-only"] { color: #ffd7a8; background: #3a2e22; border-color: #6a4e30; }
-        .modem-status-row .badge[data-traffic-status="unreachable"] { color: #ffdad6; background: #3c2226; border-color: #6e353c; }
-        .modem-attachments > div { align-content: start; justify-content: stretch; min-width: 0; }
-        .modem-attachments ul { list-style: none; margin: 3px 0 0; padding: 0; max-height: 7em; overflow-y: auto; overflow-wrap: anywhere; }
-        .modem-attachments li { padding: 3px 2px; color: var(--text); font-size: 12px; }
-        .modem-attachments li + li { border-top: 1px solid var(--border); }
+        .card-header-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+        .badge[data-traffic-status="online"], .badge[data-peer-state="online"] { color: #b9f3d1; background: #1e3328; border-color: #35664c; }
+        .badge[data-traffic-status="upload-only"] { color: #ffd7a8; background: #3a2e22; border-color: #6a4e30; }
+        .badge[data-traffic-status="unreachable"] { color: #ffdad6; background: #3c2226; border-color: #6e353c; }
+        .badge.peer-node-badge { color: #d5e2f7; background: #243044; border-color: #3d5270; overflow-wrap: anywhere; }
         .relay-icon[data-icon="ping"] { background: #1d3532; color: #b7efe3; border-color: #2f6b62; }
         .relay-icon[data-icon="traffic"] { background: #1c3338; color: #c2e7f2; border-color: #2d5d68; }
         .relay-icon[data-icon="trace"] { background: #2e2642; color: #e0d4ff; border-color: #53407a; }

@@ -56,12 +56,12 @@ runtime.peerPingTargetBusy = function peerPingTargetBusy(target) {
 runtime.testPeerTraffic = async function testPeerTraffic(name) {
     if (!runtime.monitoring || runtime.peerTrafficTests.get(name)?.running) return;
     if (runtime.peerTests.get(name)?.state === 'running') {
-        runtime.setStatus('تست پینگ این نود هنوز تمام نشده.', true);
+        runtime.showRelayToast('تست ترافیک · ' + name, 'تست پینگ این نود هنوز تمام نشده.', true);
         return;
     }
     const target = '1.1.1.1';
     if (runtime.peerPingTargetBusy(target)) {
-        runtime.setStatus('تست دیگری به همین مقصد در حال اجراست. بعد از پایان آن دوباره امتحان کن.', true);
+        runtime.showRelayToast('تست ترافیک · ' + name, 'تست دیگری به همین مقصد در حال اجراست.', true);
         return;
     }
     runtime.peerTrafficTests.set(name, { running: true, target });

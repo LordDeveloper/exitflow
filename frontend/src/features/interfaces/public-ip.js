@@ -4,7 +4,9 @@ export function register(runtime) {
 runtime.testUplinkPublicIp = async function testUplinkPublicIp(name, quiet = false) {
     if (!runtime.monitoring) return;
     const heading = 'IP خروجی · ' + name;
-    const session = { base: runtime.getBaseUrl(), headers: runtime.getAuthHeaders(false) };
+    const session = { base: runtime.getBaseUrl(), headers: runtime.getAuthHeaders(false), generation: runtime.clientConnectionGeneration };
+    const isCurrent = () => runtime.monitoring && runtime.getBaseUrl() === session.base
+        && runtime.clientConnectionGeneration === session.generation;
     if (runtime.uplinkIpTests.has(session.base)) {
         if (!quiet) runtime.showRelayToast(heading, 'صبر کنید تا بررسی IP اینترفیس دیگر تمام شود.', true);
         return;
@@ -83,7 +85,7 @@ runtime.testUplinkPublicIp = async function testUplinkPublicIp(name, quiet = fal
             .map(row => ipOnly(row.address)).find(ip => isIpv4(ip) && ip !== '0.0.0.0');
         if (!local) throw new Error('اینترفیس آدرس IPv4 فعال ندارد.');
         const primary = await probe('1.1.1.1', local);
-        const report = primary.retryable && !primary.cleanupFailed && runtime.monitoring && runtime.getBaseUrl() === session.base
+        const report = primary.retryable && !primary.cleanupFailed && isCurrent()
             ? await probe('1.0.0.1', local) : primary;
         measuredIp = report.ip;
         offline = !report.cleanupFailed && primary.offline && report.offline;
@@ -94,13 +96,13 @@ runtime.testUplinkPublicIp = async function testUplinkPublicIp(name, quiet = fal
         message = 'بررسی IP خروجی ناموفق بود. ' + error.message;
     } finally {
         runtime.uplinkIpTests.delete(session.base);
-        if (!quiet && runtime.monitoring && runtime.getBaseUrl() === session.base) {
+        if (isCurrent()) {
             if (measuredIp && runtime.interfacePublicIps.get(name) !== measuredIp) {
                 runtime.interfacePublicIps.set(name, measuredIp);
                 runtime.saveInterfacePublicIps();
                 runtime.updateInterfaceCardStats();
             }
-            runtime.showRelayToast(heading, message, !measuredIp);
+            if (!quiet) runtime.showRelayToast(heading, message, !measuredIp);
         }
     }
     return measuredIp ? true : offline ? false : null;

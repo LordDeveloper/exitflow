@@ -108,19 +108,17 @@ export function ModemsPanel() {
       <header className="client-card-header"><div><button type="button" className="client-name" dir="auto" disabled={disabled} title="برای تغییر نام دو بار کلیک کنید" onDoubleClick={() => {
         const name = window.prompt('نام مودم. برای بازگشت به نام پیش‌فرض، خالی بگذارید.', modem.name);
         if (name !== null) void window.exitflowNetwork?.action('rename', snapshot.session, { key: modem.key, name });
-      }}>{modem.name}</button></div><span className="badge">{modem.selected ? 'مودم پیش‌فرض' : modem.down ? 'قطع' : modem.seen ? 'آماده' : 'بدون همسایه'}</span></header>
-      <div className="relay-meta">{modem.seen ? 'همسایه دیده شد' : 'همسایه دیده نشد'} · {modem.subnet}</div><div className="relay-metrics">{[[modem.port, 'پورت مودم'], [modem.gateway, 'گیت‌وی'], [modem.address, 'آدرس CHR'], [modem.dhcpEgress ? 'فعال' : '—', 'خروجی DHCP']].map(([value, label]) => <div key={label}><strong dir="ltr">{value}</strong><span>{label}</span></div>)}</div>
+      }}>{modem.name}</button></div><div className="card-header-badges">
+        <span className="badge" data-traffic-status={modem.trafficStatus}
+          title={modem.trafficStatus === 'upload-only' ? 'در نمونهٔ فعلی فقط آپلود ثبت شده است.' : undefined}>
+          {modemStatusLabels[modem.trafficStatus]}</span>
+        {modem.selected && <span className="badge">مودم پیش‌فرض</span>}
+      </div></header>
+      <div className="relay-meta" dir="ltr">{modem.subnet}</div><div className="relay-metrics">{[[modem.port, 'پورت مودم'], [modem.gateway, 'گیت‌وی'], [modem.address, 'آدرس CHR'], [modem.dhcpEgress ? 'فعال' : '—', 'خروجی DHCP']].map(([value, label]) => <div key={label}><strong dir="ltr">{value}</strong><span>{label}</span></div>)}</div>
       <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دانلود</span><strong>{modem.download}</strong></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> آپلود</span><strong>{modem.upload}</strong></div><small className="modem-rate-note" hidden={!modem.rateNote}>{modem.rateNote}</small></div>
-      <div className="modem-status-row"><span>وضعیت</span><span className="badge" data-traffic-status={modem.trafficStatus}
-        title={modem.trafficStatus === 'upload-only' ? 'در نمونهٔ فعلی فقط آپلود ثبت شده است.' : undefined}>
-        {modemStatusLabels[modem.trafficStatus]}</span></div>
       <div className="relay-metrics modem-attachments">
-        <div><strong>{modem.clients.length}</strong><span>کلاینت‌های متصل</span>
-          {modem.clients.length > 0 && <ul aria-label="نام کلاینت‌ها">{modem.clients.map(client =>
-            <li key={client.ip}><bdi title={client.ip}>{client.name}</bdi></li>)}</ul>}</div>
-        <div><strong>{modem.interfaces.length}</strong><span>اینترفیس‌های متصل</span>
-          {modem.interfaces.length > 0 && <ul aria-label="نام اینترفیس‌ها">{modem.interfaces.map(name =>
-            <li key={name}><bdi>{name}</bdi></li>)}</ul>}</div>
+        <div><strong>{modem.clients.length}</strong><span>کلاینت‌های متصل</span></div>
+        <div><strong>{modem.interfaces.length}</strong><span>اینترفیس‌های متصل</span></div>
       </div>
       <footer className="relay-actions">{([
         ['ping', 'پینگ اینترنت این مودم (8.8.8.8)'],

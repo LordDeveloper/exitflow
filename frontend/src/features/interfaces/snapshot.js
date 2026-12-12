@@ -36,6 +36,12 @@ runtime.updateInterfaceCardStats = function updateInterfaceCardStats() {
 
 runtime.interfacesSnapshot = function interfacesSnapshot() {
     const models = new Map(runtime.wgCatalog.map(model => [model.name, model]));
+    const mullvadCounts = new Map();
+    for (const model of models.values()) {
+        if (model.disabled || !/^mv-wg-/i.test(model.name)) continue;
+        const uplink = runtime.resolvedMullvadExit?.(model.name);
+        if (uplink) mullvadCounts.set(uplink, (mullvadCounts.get(uplink) || 0) + 1);
+    }
     return { session: runtime.clientConnectionGeneration, connected: runtime.monitoring, busy: runtime.interfaceBusy || runtime.relayBusy || runtime.chrDhcpBusy,
         pingAllBusy: runtime.interfacePingAllBusy, status: runtime.interfaceStatus,
         modems: runtime.ifaceModems.map(modem => ({ value: runtime.modemKey(modem), label: runtime.modemDisplayName(modem) })),
@@ -58,6 +64,9 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
         }
         return {
             id: iface['.id'], name, isNew: runtime.isNewWireguardInterface(iface), disabled, offline: Boolean(offline),
+            online: Boolean(model?.health.ok && !disabled),
+            clientCount: new Set((model?.clients || []).map(client => client.ip).filter(Boolean)).size,
+            mullvadCount: mullvadCounts.get(name) || 0,
             selected: name === runtime.mullvadUpstream, mtu: iface.mtu || '—', port: iface['listen-port'] || '—',
             state: disabled ? 'غیرفعال' : offline ? model?.health.text || 'آفلاین' : model || isTrue(iface.running) ? 'فعال' : 'متوقف',
             modem: runtime.SMART_MODEM_PREFIX && saved.startsWith(runtime.SMART_MODEM_PREFIX) ? runtime.SMART_MODEM_OPTION : saved, modemNote: runtime.ifaceModemNote?.(name) || '',

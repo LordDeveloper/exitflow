@@ -45,9 +45,13 @@ async function modemCards() {
     check(cards[1]?.querySelector('[data-traffic-status="upload-only"]')?.textContent === 'اتمام ترافیک'
       && cards[2]?.querySelector('[data-traffic-status="unreachable"]')?.textContent === 'عدم دسترسی',
       'Upload-only and idle modem states have distinct labels');
-    check(cards[0]?.querySelector('.modem-attachments')?.textContent?.includes('Desktop client')
-      && cards[0]?.querySelector('.modem-attachments')?.textContent?.includes('exit-peer'), 'Modem cards list connected names');
-    results.push('Modem cards show traffic status and client/interface names');
+    const modem = cards[0]!;
+    check(modem.querySelector('header [data-traffic-status="online"]')
+      && !modem.textContent?.includes('همسایه'), 'Modem header holds the status badge without neighbor copy');
+    check([...modem.querySelectorAll('.modem-attachments strong')].map(item => item.textContent).join(',') === '1,1'
+      && !modem.textContent?.includes('Desktop client') && !modem.textContent?.includes('exit-peer'),
+      'Modem cards show counts without names');
+    results.push('Modem cards show a header status and attachment counts');
   } finally {
     await act(async () => root.render(null));
     window.exitflowNetwork = previous;
@@ -338,7 +342,8 @@ async function agentNodeLifecycle() {
     refresh: async () => {
       window.dispatchEvent(new CustomEvent('exitflow:interfaces', { detail: { ...routerSnapshot, cards: [{
         id: '*1', name: 'ef87654321', serverId: servers[0]!.id, serverHost: 'old.example', serverPort: 9443,
-        serverPeerId: peer.id, serverParentExitId: parent.id, handshake: '10s',
+        serverPeerId: peer.id, serverParentExitId: parent.id, handshake: '10s', online: true, clientCount: 3, mullvadCount: 2,
+        publicIp: '203.0.113.20', modem: '', modemNote: 'Diagnostic modem note', test: 'Traffic diagnostic detail',
       }] } }));
       return true;
     },
@@ -354,6 +359,19 @@ async function agentNodeLifecycle() {
   try {
     await act(async () => root.render(<NodeManagement />));
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
+    await act(async () => root.render(<NodeManagement view="interfaces" />));
+    const allPeers = [...container.querySelectorAll('#tabNodeInterfaces .node-peer-card')];
+    check(allPeers.length === 2 && allPeers[0]?.querySelector('.peer-node-badge')?.textContent?.includes('Node A')
+      && allPeers[1]?.querySelector('.peer-node-badge')?.textContent?.includes('Node B'),
+      'The global WireGuard tab labels every Peer with its own node');
+    check(allPeers[0]?.textContent?.includes('3کلاینت‌ها') && allPeers[0]?.textContent?.includes('2اینترفیس‌های Mullvad'),
+      'Peer cards show client and Mullvad interface counts');
+    check(allPeers[0]?.textContent?.includes('203.0.113.20IP خروجی') &&
+      allPeers[0]?.textContent?.includes('10.0.0.2آدرس آیپی') && allPeers[1]?.textContent?.includes('203.0.113.9IP خروجی'),
+      'Peer cards show cached public IP, compact tunnel address and saved allocation before a probe');
+    check(!allPeers[0]?.textContent?.includes('Traffic diagnostic detail')
+      && !allPeers[0]?.textContent?.includes('مودم خروجی CHR'), 'Peer cards leave test details to toasts and use the shorter modem label');
+    await act(async () => root.render(<NodeManagement />));
     await act(async () => container.querySelector<HTMLButtonElement>('.node-actions button')!.click());
     const peers = container.querySelector<HTMLDialogElement>('.node-peer-dialog')!;
     check(peers.matches(':modal') && peers.textContent?.includes('Peer A'), 'Peers open in the native top layer');

@@ -370,10 +370,13 @@ test('a CHR HTTPS reset retries the public IP probe through the same Peer with c
   const name = 'efc2eac76e';
   const f = fixture({ '/ip/address': [{ address: '10.245.0.2/32', interface: name }] });
   const targets = [];
+  const toasts = [];
+  let saved = 0;
+  let measured = '203.0.113.8';
   const original = f.runtime.apiFetch;
   Object.assign(f.runtime, {
     getAuthHeaders: () => ({}), uplinkIpTests: new Set(), interfacePublicIps: new Map(),
-    placeFirstRouterRule: async () => {}, showRelayToast() {}, saveInterfacePublicIps() {}, updateInterfaceCardStats() {},
+    placeFirstRouterRule: async () => {}, showRelayToast(...args) { toasts.push(args); }, saveInterfacePublicIps() { saved++; }, updateInterfaceCardStats() {},
     apiFetch: async (path, method, body, timeout) => {
       if (path !== '/tool/fetch') return original(path, method, body, timeout);
       const target = new URL(body.url).hostname;
@@ -382,13 +385,22 @@ test('a CHR HTTPS reset retries the public IP probe through the same Peer with c
       assert.equal(body['check-certificate'], 'yes-without-crl');
       assert.deepEqual(f.tables.get('/ip/route').map(row => [row.gateway, row['dst-address']]), [[name, target + '/32']]);
       if (targets.length === 1) throw new Error('HTTP 500: failure: SSL: internal error: Connection reset by peer (6)');
-      return [{ data: 'ip=203.0.113.8\n' }];
+      return [{ data: 'ip=' + measured + '\n' }];
     },
   });
   publicIp(f.runtime);
   assert.equal(await f.runtime.testUplinkPublicIp(name), true);
   assert.deepEqual(targets, ['1.1.1.1', '1.0.0.1']);
   assert.equal(f.runtime.interfacePublicIps.get(name), '203.0.113.8');
+  assert.equal(toasts.length, 1);
+  measured = '203.0.113.9';
+  assert.equal(await f.runtime.testUplinkPublicIp(name, true), true);
+  assert.equal(f.runtime.interfacePublicIps.get(name), measured);
+  assert.equal(saved, 2, 'A successful quiet refresh also persists the new address');
+  assert.equal(toasts.length, 1, 'Quiet refresh does not show a toast');
+  measured = 'invalid address';
+  assert.equal(await f.runtime.testUplinkPublicIp(name, true), null);
+  assert.equal(f.runtime.interfacePublicIps.get(name), '203.0.113.9', 'A failed check retains the last valid address');
   for (const resource of ['/routing/table', '/ip/route', '/routing/rule', '/ip/firewall/mangle']) {
     assert.deepEqual(f.tables.get(resource), []);
   }

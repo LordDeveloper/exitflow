@@ -148,14 +148,14 @@ export function createInterfaceController(ctx) {
         check(session); void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
       });
     },
-    async pingNodePeers(generation, peers, progress) {
+    async pingNodePeers(generation, peers, progress, quiet = true) {
       const session = capture(generation);
       await operation(session, async () => {
         for (const [index, peer] of peers.entries()) {
           check(session);
           if (peer.target && !hooks.isIpv4(peer.target)) throw new Error('آدرس تونلی نود نامعتبر است.');
           progress(index, peers.length);
-          await hooks.testUplinkInternetPing(target(peer.name).name, true, peer.target);
+          await hooks.testUplinkInternetPing(target(peer.name).name, quiet, peer.target);
         }
         check(session);
         progress(peers.length, peers.length);

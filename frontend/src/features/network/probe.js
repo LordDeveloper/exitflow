@@ -137,6 +137,10 @@ export function createProbe(ctx) {
           return rank(a.name) - rank(b.name) || a.name.localeCompare(b.name);
       });
       if (!ordered.length) throw new Error('اینترفیس آزادی برای تست مودم پیدا نشد.');
+      const activeMain = existingModems.filter(modem => modem.mainDefault && !modem.disabled);
+      const incumbent = activeMain.length === 1 ? activeMain[0] : null;
+      const verifiedBefore = incumbent ? (await ctx.pingModemInternet(incumbent, true)).received > 0 : false;
+      let interrupted = false;
       const tested = new Set();
       let hit = '';
       let address = '';
@@ -196,6 +200,15 @@ export function createProbe(ctx) {
               }
               setChrDhcpStatus('پینگ ' + gateway + ' از ' + holdIface + ' با ' + source + '…');
               answered = await pingFromInterface(gateway, holdIface, source);
+              if (answered && probeId && verifiedBefore) {
+                  // A new CHR address installs a connected route even before
+                  // we create the modem's dedicated routing table.
+                  const first = await ctx.pingModemInternet(incumbent, true);
+                  if (!first.received && !(await ctx.pingModemInternet(incumbent, true)).received) {
+                      interrupted = true;
+                      throw new Error('پس از افزودن آدرس CHR، مسیر مودم قبلی ' + incumbent.gateway + ' پاسخ نداد.');
+                  }
+              }
               if (answered && probeId) {
                   await apiFetch('/ip/address/' + assertId(probeId), 'PATCH', {
                       comment: 'Exitflow modem ' + gateway + ' ' + iface
@@ -221,10 +234,15 @@ export function createProbe(ctx) {
                               && item.address === probeSource + '/' + cidr.prefix)?.['.id'];
                       }
                       if (probeId) await cleanup.deleteById('/ip/address', probeId);
-                  } catch { /* try the next port */ }
+                  } catch (error) {
+                      throw new Error('پاک‌سازی آدرس آزمایشی مودم روی CHR تأیید نشد: ' + error.message);
+                  }
               }
           }
           ctx.captureNetworkSession().assertCurrent();
+          if (interrupted) {
+              throw new Error('افزودن مودم متوقف شد تا مسیر مودم قبلی حفظ شود. ' + tried.at(-1));
+          }
           if (hit) break;
       }
       if (!hit) {

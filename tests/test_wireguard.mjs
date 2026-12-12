@@ -1170,7 +1170,7 @@ test('modem NAT moves before generic masquerade by internal ID and stays there o
   const modem = { gateway: '192.168.1.1', iface: 'ether1', chrAddress: '192.168.1.2' };
   const cache = {
     routes: [{ 'routing-table': 'wan', 'dst-address': '0.0.0.0/0', gateway: '192.168.1.1%ether1', 'pref-src': modem.chrAddress }],
-    rules: [{ '.id': '*1', action: 'lookup-only-in-table', table: 'wan', 'routing-mark': 'wan', comment: 'Exitflow iface modem mark: wan' }],
+    rules: [{ '.id': '*1', action: 'lookup', table: 'wan', 'routing-mark': 'wan', comment: 'Exitflow iface modem mark: wan' }],
     nats: [{ '.id': '*2', chain: 'srcnat', action: 'masquerade' },
       { '.id': '*3', chain: 'srcnat', action: 'src-nat', 'out-interface': 'ether1', 'routing-mark': 'wan',
         'to-addresses': modem.chrAddress, comment: 'Exitflow modem egress: 192.168.1.1' }],
@@ -1461,4 +1461,31 @@ test('global modem rebuild restores WireGuard and explicit client egress without
     ['egress', active], ['wireguard'], ['client', 'via-' + modemKey(active), active],
     ['flush', ['10.0.0.5']], ['restart', [{ iface }]]
   ]);
+});
+
+test('adding a secondary modem rolls back its address if the previously reachable WAN stops responding', async () => {
+  const { chrCidr, chrFormatIp } = createDiscovery({ isIpv4 });
+  const primary = { mainDefault: true, gateway: '192.168.1.1', iface: 'ether1',
+    chrAddress: '192.168.1.254', cidr: chrCidr('192.168.1.254/24') };
+  const writes = [];
+  let checks = 0;
+  const probe = createProbe({
+    chrCidr, chrFormatIp, isTrue, ipOnly, assertId, asId: row => row['.id'], asList,
+    discoverModems: () => [primary], dashboardHost: () => '', isDashboardAddress: () => false,
+    setChrDhcpStatus() {}, captureNetworkSession: () => ({ assertCurrent() {} }),
+    cleanupContext: () => ({ deleteById: async (...args) => { writes.push(['DELETE', ...args]); } }),
+    pingModemInternet: async modem => {
+      assert.equal(modem, primary);
+      return { received: checks++ === 0 ? 1 : 0 };
+    },
+    ensureModemPath: async () => assert.fail('The dedicated route must not be installed after the incumbent fails'),
+    apiList: async path => path.startsWith('/interface?') ? [{ name: 'ether1', type: 'ether' }] : [],
+    apiFetch: async (path, method, fields) => {
+      if (path === '/ping') return [{ received: fields['arp-ping'] ? '0' : '1' }];
+      writes.push([method, path, fields.address]);
+      return { '.id': '*1' };
+    },
+  });
+  await assert.rejects(() => probe.detectNewModem({ allAddresses: [] }, '192.168.2.1/24'), /مسیر مودم قبلی/);
+  assert.deepEqual(writes, [['PUT', '/ip/address', '192.168.2.254/24'], ['DELETE', '/ip/address', '*1']]);
 });

@@ -49,10 +49,13 @@ export function createClientModemPath(hooks, requests, assignment) {
       throw new Error('مسیر مودم ' + modem.gateway + ' از اینترفیس ' + modem.iface + ' روی CHR فعال نیست.');
     }
     await ensure('/routing/rule', 'lookup', { 'routing-mark': table, action: 'lookup-only-in-table', table }, rule => !rule['routing-mark'] || rule['routing-mark'] === table);
-    // Prerouting already marks this modem's traffic. Match that mark
-    // directly so a forward-chain rule cannot prevent source NAT.
-    await ensure('/ip/firewall/nat', 'egress-nat', { chain: 'srcnat', action: 'src-nat', 'src-address-list': list,
-      'routing-mark': table, 'out-interface': modem.iface, 'to-addresses': modem.chrAddress }, rule => rule.chain === 'srcnat');
+    // Preserve the per-modem connection identity through source NAT on shared Ethernet.
+    await ensure('/ip/firewall/mangle', 'connection', {
+      chain: 'forward', action: 'mark-connection', 'connection-state': 'new', 'src-address-list': list,
+      'out-interface': modem.iface, 'routing-mark': table, 'new-connection-mark': table, passthrough: 'yes',
+    }, rule => rule.chain === 'forward' && ['mark-connection', 'accept', 'jump', 'return'].includes(rule.action));
+    await ensure('/ip/firewall/nat', 'source-nat', { chain: 'srcnat', action: 'src-nat', 'src-address-list': list,
+      'connection-mark': table, 'out-interface': modem.iface, 'to-addresses': modem.chrAddress }, rule => rule.chain === 'srcnat');
     const filters = await router.apiList('/ip/firewall/filter?.proplist=.id,chain,action,disabled');
     const fastTrack = rule => rule.chain === 'forward' && rule.action === 'fasttrack-connection';
     if (filters.some(row => fastTrack(row) && !hooks.isTrue(row.disabled))) {
@@ -66,13 +69,10 @@ export function createClientModemPath(hooks, requests, assignment) {
     await ensure('/ip/firewall/mangle', 'mark', { ...routing, 'dst-address-list': '!' + lanList }, beforeOtherRoutes);
     // Gateway access must use the same selected modem NAT despite the ordinary LAN exclusion.
     await ensure('/ip/firewall/mangle', 'gateway', { ...routing, 'dst-address': modem.gateway + '/32' }, beforeOtherRoutes);
-    for (const [path, comments] of [
-      ['/ip/firewall/nat', ['nat', 'source-nat']],
-      ['/ip/firewall/mangle', ['connection']],
-    ]) {
-      const owned = new Set(comments.map(part => 'Exitflow client modem ' + part + ' ' + key));
-      const rows = await router.apiList(path + '?.proplist=.id,comment');
-      for (const row of rows.filter(row => row['.id'] && owned.has(row.comment))) await router.deleteById(path, row['.id']);
+    const obsolete = new Set(['nat', 'egress-nat'].map(part => 'Exitflow client modem ' + part + ' ' + key));
+    const nats = await router.apiList('/ip/firewall/nat?.proplist=.id,comment');
+    for (const row of nats.filter(row => row['.id'] && obsolete.has(row.comment))) {
+      await router.deleteById('/ip/firewall/nat', row['.id']);
     }
   }
   return { ensureOwnedRouterRow, ensureClientModemPath };

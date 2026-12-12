@@ -1,6 +1,7 @@
 __pycache__/
 mikrotik_audit_report.json
 mullvad-interfaces.rsc
+/mullvad-offline.rsc
 .env
 simple.rsc
 /storage/database/

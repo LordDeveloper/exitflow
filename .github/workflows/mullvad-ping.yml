@@ -235,7 +235,7 @@ jobs:
       - name: Compile and validate Ping
         shell: bash
         run: |
-          python build_mullvad_ping.py
+          python packaging/build_mullvad_ping.py
           mkdir -p payload
           cp "${{ matrix.binary }}" "payload/${{ matrix.asset }}"
           chmod +x "payload/${{ matrix.asset }}"

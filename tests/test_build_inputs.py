@@ -54,7 +54,7 @@ class BuildInputsTests(unittest.TestCase):
                 'shiboken6==6.12.1; sys_platform != "win32"\n'
                 "unrelated-package==1.0\n"
             ),
-            "build_mullvad_ping.py": "pass\n",
+            "packaging/build_mullvad_ping.py": "pass\n",
             "mullvad-ping.py": "pass\n",
             "storage/relays.json": "[]",
             "assets/flags/us.svg": "<svg/>",
@@ -297,7 +297,7 @@ class BuildInputsTests(unittest.TestCase):
 
     def test_actual_build_scripts_only_invalidate_their_outputs_and_dependents(self):
         expected = {
-            "build_mullvad_ping.py": {"ping-linux", "ping-windows", "metadata"},
+            "packaging/build_mullvad_ping.py": {"ping-linux", "ping-windows", "metadata"},
             "packaging/build_agent.py": {"agent-amd64", "agent-arm64", "metadata"},
             "packaging/build_desktop.py": {"backend-linux", "backend-windows", "installer-linux", "installer-windows", "metadata"},
         }

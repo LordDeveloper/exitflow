@@ -4,18 +4,15 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "mullvad-ping.py"
 RELAYS_SRC = ROOT / "storage" / "relays.json"
-RELAYS_COPY = ROOT / "relays.json"
 DIST = ROOT / "dist"
 BUILD = ROOT / "build" / "mullvad-ping"
-SPEC = ROOT / "mullvad-ping.spec"
 
 
 def main() -> int:
@@ -26,7 +23,6 @@ def main() -> int:
         print(f"Missing {RELAYS_SRC}", file=sys.stderr)
         return 1
 
-    shutil.copy2(RELAYS_SRC, RELAYS_COPY)
     subprocess.check_call([
         sys.executable, "-m", "pip", "install", "PyInstaller==6.22.3",
         "-c", str(ROOT / "packaging" / "requirements-build.lock"),
@@ -34,8 +30,9 @@ def main() -> int:
 
     # Windows uses ; as the add-data separator, Unix uses :
     sep = ";" if os.name == "nt" else ":"
-    add_data = f"{RELAYS_COPY}{sep}."
+    add_data = f"{RELAYS_SRC}{sep}."
 
+    BUILD.mkdir(parents=True, exist_ok=True)
     cmd = [
         sys.executable,
         "-m",
@@ -52,7 +49,7 @@ def main() -> int:
         "--workpath",
         str(BUILD),
         "--specpath",
-        str(ROOT),
+        str(BUILD),
         str(SCRIPT),
     ]
     print("Running:", " ".join(cmd))

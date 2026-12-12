@@ -100,7 +100,7 @@ def inputs(component: str, files: list[str], root: Path = ROOT) -> set[str]:
     if component == "frontend":
         selected = frontend
     elif component == "ping":
-        selected = {"mullvad-ping.py", "build_mullvad_ping.py", "storage/relays.json"}
+        selected = {"mullvad-ping.py", "packaging/build_mullvad_ping.py", "storage/relays.json"}
         selected |= {n for n in requirements if "build" in n or "ping" in n}
     elif component == "agent":
         selected = local_imports(root, {n for n in available if n.startswith("agent/") and n.endswith(".py")})
@@ -292,7 +292,7 @@ def identities(root: Path = ROOT, release_version: str = "0.0.0") -> dict[str, s
             names.add("packaging/build_agent.py")
         else:
             names = local_imports(root, {"mullvad-ping.py"})
-            names |= {"build_mullvad_ping.py", "storage/relays.json"}
+            names |= {"packaging/build_mullvad_ping.py", "storage/relays.json"}
         identity(component, names, constraints=constraints,
                  python=PYTHON_VERSION, pyinstaller=PYINSTALLER_VERSION,
                  os="windows-2022" if target == "windows" else "ubuntu-24.04" if target == "arm64" else "ubuntu-22.04",
@@ -350,7 +350,7 @@ def classify(changed: list[str], files: list[str], root: Path = ROOT, full: bool
                 result["frontend_tests"] = True
             else:
                 result["python"] = True
-        elif name in {"mullvad-ping.py", "build_mullvad_ping.py"}:
+        elif name in {"mullvad-ping.py", "packaging/build_mullvad_ping.py"}:
             result["ping"] = result["python"] = True
         elif name.startswith("agent/"):
             result["agent"] = result["python"] = True

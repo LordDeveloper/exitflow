@@ -1,3 +1,7 @@
+import { isIpv4 } from '../frontend/src/shared/router/utilities.js';
+import { createLan } from '../frontend/src/features/network/lan.js';
+import { createProbe } from '../frontend/src/features/network/probe.js';
+import { createDiscovery } from '../frontend/src/features/network/discovery.js';
 import { register as peerProbes } from '../frontend/src/features/diagnostics/peer-probes.js';
 import { createServerRegistry } from '../frontend/src/features/server-agents/registry.js';
 import { createRelaySnapshot } from '../frontend/src/features/relays/snapshot.js';
@@ -1014,4 +1018,51 @@ test('interface snapshots retain node links and classify node-only peers separat
   assert.equal(card.nodeOnlyPeer, false);
   assert.equal(cards[1].nodeOnlyPeer, true);
   assert.equal(cards[2].serverNode, true);
+});
+
+
+test('adding a modem probes on its bridge without changing DHCP or existing addresses', async () => {
+  const { chrCidr } = createDiscovery({ isIpv4 });
+  const calls = [];
+  const existing = { '.id': '*1', interface: 'bridge1', address: '192.168.10.2/24' };
+  const ctx = {
+    chrCidr, discoverModems: () => [], dashboardHost: () => '', isDashboardAddress: () => false,
+    isTrue: value => value === true, asList: value => value, setChrDhcpStatus() {},
+    modemRecord: (gateway, iface, address) => ({ gateway, iface, address }),
+    ensureModemPath: async (...args) => { calls.push(args); },
+    captureNetworkSession: () => ({ assertCurrent() {} }),
+    apiList: async path => {
+      if (path.startsWith('/interface/bridge/port?')) return [{ interface: 'ether2', bridge: 'bridge1' }];
+      if (path.startsWith('/interface?')) return [{ name: 'ether2', type: 'ether' }];
+      if (path.startsWith('/ip/address?')) return [existing];
+      throw new Error('Unexpected read: ' + path);
+    },
+    apiFetch: async (path, method, fields) => {
+      calls.push([path, method, fields]);
+      return [{ received: '1' }];
+    },
+  };
+  await createProbe(ctx).detectNewModem({ allAddresses: [existing] }, '192.168.10.1/24');
+  assert.deepEqual(calls, [
+    ['/ping', 'POST', { address: '192.168.10.1', interface: 'bridge1', count: '1', 'src-address': '192.168.10.2' }],
+    [{ gateway: '192.168.10.1', iface: 'bridge1', address: '192.168.10.2/24' }, { preserveDefault: true }],
+  ]);
+});
+
+test('a new modem route cannot replace a configured default or reuse a conflicting table', async () => {
+  const writes = [];
+  const routes = [{ 'dst-address': '0.0.0.0/0', 'routing-table': 'main', active: 'false' }];
+  const modem = { gateway: '192.168.2.1', iface: 'ether2', chrAddress: '192.168.2.2' };
+  const lan = createLan({
+    modemTableName: () => 'ef-modem', isTrue: value => value === 'true',
+    apiList: async path => path.startsWith('/routing/table') ? [{ name: 'ef-modem' }] : routes,
+    apiFetch: async (...args) => { writes.push(args); },
+  });
+  await lan.ensureModemPath(modem, { preserveDefault: true });
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][2]['routing-table'], 'ef-modem');
+  assert.equal(writes[0][2].gateway, '192.168.2.1%ether2');
+  routes.push({ ...writes[0][2], gateway: '192.168.2.1%ether1' });
+  await assert.rejects(() => lan.ensureModemPath(modem, { preserveDefault: true }), /گیت‌وی/);
+  assert.equal(writes.length, 1);
 });

@@ -1,7 +1,7 @@
 import { CLIENT_BRIDGE } from './constants.js';
 
 export function createProbe(ctx) {
-  const { readChrDhcp, chrFormatIp, chrCidr, parseRouteGateway, discoverModems, lanServer, lanCidrOf, egressModemFor, modemRecord, isDashboardAddress, dashboardHost, ensureModemPath, ensureModemInternet, setChrDhcpStatus, isTrue, ipOnly, apiList, apiFetch, normPrefix, assertId, deleteById, getBaseUrl, asList, asId } = ctx;
+  const { chrFormatIp, chrCidr, discoverModems, modemRecord, isDashboardAddress, dashboardHost, ensureModemPath, ensureModemInternet, setChrDhcpStatus, isTrue, ipOnly, apiList, apiFetch, assertId, deleteById, getBaseUrl, asList, asId } = ctx;
 
   function hostInterfaces(state) {
       const names = new Set(state?.eligible || []);
@@ -108,61 +108,19 @@ export function createProbe(ctx) {
       return false;
   }
 
-  async function bridgeMembership(port) {
-      const ports = await apiList('/interface/bridge/port?.proplist=.id,interface,bridge,horizon');
-      return ports.find(row => row.interface === port) || null;
-  }
-
-  async function liftForProbe(port) {
-      const existing = await bridgeMembership(port);
-      if (!existing?.['.id']) return null;
-      const addresses = await apiList('/ip/address?.proplist=interface,comment,address,dynamic,invalid');
-      const host = dashboardHost();
-      const carriesSession = row => isDashboardAddress(row, host) || (host && ipOnly(row.address) === host);
-      if (addresses.some(row => (row.interface === port || row.interface === existing.bridge) && carriesSession(row))) {
-          return existing.bridge === CLIENT_BRIDGE ? 'stay' : null;
-      }
-      if (existing.bridge === CLIENT_BRIDGE) return 'stay';
-      try { await deleteById('/interface/bridge/port', existing['.id']); }
-      catch (error) {
-          if (!ctx.captureNetworkSession().isCurrent()) {
-              await ctx.cleanupContext().restoreLiftedPort(port, existing).catch(() => undefined);
-          }
-          throw error;
-      }
-      return { bridge: existing.bridge, horizon: existing.horizon || '1' };
-  }
-
-  async function restoreLiftedPort(port, lifted) {
-      if (!lifted?.bridge || await bridgeMembership(port)) return;
-      const body = { interface: port, bridge: lifted.bridge };
-      if (lifted.bridge === CLIENT_BRIDGE) body.horizon = String(lifted.horizon || '1');
-      await apiFetch('/interface/bridge/port', 'PUT', body);
-  }
-
-  async function ensureDetectedModemRoute(gateway, iface) {
-      const routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,disabled,gateway,immediate-gw,comment');
-      const gatewayOnIface = gateway + '%' + iface;
-      const existing = routes.find(row => normPrefix(row['dst-address']) === '0.0.0.0/0'
-          && (row['routing-table'] || 'main') === 'main'
-          && parseRouteGateway(row)?.gateway === gateway);
-      if (!existing) {
-          await apiFetch('/ip/route', 'PUT', {
-              'dst-address': '0.0.0.0/0', gateway: gatewayOnIface, comment: 'Internet via modem'
-          });
-          return;
-      }
-      const parsed = parseRouteGateway(existing);
-      if (isTrue(existing.disabled) || parsed?.iface !== iface) {
-          await apiFetch('/ip/route/' + assertId(existing['.id']), 'PATCH', { gateway: gatewayOnIface, disabled: 'no' });
-      }
-  }
-
   async function detectNewModem(state, raw) {
       const text = raw.includes('/') ? raw : raw + '/24';
       const cidr = chrCidr(text);
       const gateway = cidr.host;
-      const interfaces = await apiList('/interface?.proplist=name,type,disabled,running');
+      if (discoverModems(state).some(modem => modem.gateway === gateway)) {
+          throw new Error('مودمی با این گیت‌وی از قبل ثبت شده است.');
+      }
+      const [interfaces, bridgePorts] = await Promise.all([
+          apiList('/interface?.proplist=name,type,disabled,running'),
+          apiList('/interface/bridge/port?.proplist=interface,bridge,disabled')
+      ]);
+      const bridges = new Map(bridgePorts.filter(row => !isTrue(row.disabled))
+          .map(row => [row.interface, row.bridge]));
       const physical = interfaces.filter(row => ['ether', 'vlan'].includes(row.type)
           && !isTrue(row.disabled) && row.name !== 'ef-dns');
       const host = dashboardHost();
@@ -175,41 +133,38 @@ export function createProbe(ctx) {
           return rank(a.name) - rank(b.name) || a.name.localeCompare(b.name);
       });
       if (!ordered.length) throw new Error('اینترفیس آزادی برای تست مودم پیدا نشد.');
-      const preferred = pickProbeAddress(cidr, gateway, new Set());
+      const tested = new Set();
       let hit = '';
+      let address = '';
       const tried = [];
       for (const row of ordered) {
           const iface = row.name;
-          const lifted = await liftForProbe(iface);
-          const stayOnBridge = lifted === 'stay';
-          const removed = stayOnBridge ? null : lifted;
-          const holdIface = stayOnBridge ? CLIENT_BRIDGE : iface;
+          const holdIface = bridges.get(iface) || iface;
+          if (tested.has(holdIface)) continue;
+          tested.add(holdIface);
           let probeId = null;
           let probeSource = '';
           let answered = false;
-          const displaced = [];
           try {
               const fresh = await apiList('/ip/address?.proplist=.id,address,interface,dynamic,disabled,invalid,comment');
               const present = staticModemAddress(fresh, holdIface, cidr, gateway);
+              if (!present && fresh.some(item => {
+                  if (item.interface === holdIface || isTrue(item.disabled) || isTrue(item.invalid)) return false;
+                  try {
+                      const existing = chrCidr(item.address);
+                      return existing.contains(gateway) || cidr.contains(existing.host);
+                  } catch { return false; }
+              })) {
+                  tried.push(holdIface + ': هم‌پوشانی با شبکهٔ یک اینترفیس دیگر');
+                  continue;
+              }
               let source = '';
               if (present) {
                   source = chrCidr(present.address).host;
               } else {
-                  const holders = fresh.filter(item => item['.id'] && item.interface !== holdIface && ipOnly(item.address) === preferred);
-                  const unsafe = holders.some(item => protectsDashboard(item, host) || accessPorts.has(item.interface));
-                  const canTake = !unsafe && holders.every(item => isTrue(item.invalid) || item.interface === CLIENT_BRIDGE
-                      || item.comment === 'Exitflow modem probe' || String(item.comment || '').startsWith('Exitflow modem '));
-                  if (canTake) {
-                      for (const other of holders) {
-                          displaced.push({ address: other.address, interface: other.interface, comment: other.comment || '' });
-                          await deleteById('/ip/address', other['.id']);
-                      }
-                      source = preferred;
-                  } else {
-                      const occupied = new Set(fresh.map(item => ipOnly(item.address)).filter(ip => cidr.contains(ip)));
-                      if (host) occupied.add(host);
-                      source = pickProbeAddress(cidr, gateway, occupied);
-                  }
+                  const occupied = new Set(fresh.map(item => ipOnly(item.address)));
+                  if (host) occupied.add(host);
+                  source = pickProbeAddress(cidr, gateway, occupied);
                   setChrDhcpStatus('آدرس موقت ' + source + '/' + cidr.prefix + ' روی ' + holdIface + ' ساخته می‌شود…');
                   probeSource = source;
                   probeId = await addProbeAddress(holdIface, source, cidr.prefix);
@@ -223,35 +178,25 @@ export function createProbe(ctx) {
                   });
               }
               if (answered) {
-                  hit = iface;
+                  if (!present && !probeId) throw new Error('آدرس آزمایشی روی روتر پیدا نشد.');
+                  hit = holdIface;
+                  address = present?.address || source + '/' + cidr.prefix;
               }
               tried.push(iface + ' با ' + source + (answered ? ' جواب داد' : ' جواب نداد'));
           } catch (error) {
               answered = false;
               tried.push(iface + ': ' + error.message);
           } finally {
-              if (!hit) {
+              if (!hit && (probeId || probeSource)) {
                   const cleanup = ctx.cleanupContext();
-                  if (probeId || probeSource) {
-                      try {
-                          if (!probeId) {
-                              const rows = await cleanup.apiList('/ip/address?.proplist=.id,address,interface,comment');
-                              probeId = rows.find(item => item.interface === holdIface && item.comment === 'Exitflow modem probe'
-                                  && item.address === probeSource + '/' + cidr.prefix)?.['.id'];
-                          }
-                          if (probeId) await cleanup.deleteById('/ip/address', probeId);
-                      } catch { /* try the next port */ }
-                  }
-                  for (const item of displaced) {
-                      try {
-                          await cleanup.apiFetch('/ip/address', 'PUT', {
-                              address: item.address, interface: item.interface, comment: item.comment
-                          });
-                      } catch { /* the next port can still be tested */ }
-                  }
-                  if (removed) {
-                      try { await cleanup.restoreLiftedPort(iface, removed); } catch { /* leave the port unbridged */ }
-                  }
+                  try {
+                      if (!probeId) {
+                          const rows = await cleanup.apiList('/ip/address?.proplist=.id,address,interface,comment');
+                          probeId = rows.find(item => item.interface === holdIface && item.comment === 'Exitflow modem probe'
+                              && item.address === probeSource + '/' + cidr.prefix)?.['.id'];
+                      }
+                      if (probeId) await cleanup.deleteById('/ip/address', probeId);
+                  } catch { /* try the next port */ }
               }
           }
           ctx.captureNetworkSession().assertCurrent();
@@ -261,21 +206,9 @@ export function createProbe(ctx) {
           throw new Error(gateway + ' از این پورت‌ها جواب نگرفت: ' + tried.join('، ') + '.');
       }
       setChrDhcpStatus('مودم روی ' + hit + ' است. آدرس روی همین پورت می‌ماند…');
-      const fresh = await readChrDhcp();
-      const address = await ensureStaticModemAddress(fresh, gateway, hit, cidr.prefix, hit);
       const modem = modemRecord(gateway, hit, address);
-      modem.port = hit;
-      await ensureModemPath(modem);
-      const lan = lanCidrOf(fresh);
-      if (lan) {
-          const server = lanServer(fresh);
-          if (server?.['.id'] && server.interface !== hit) {
-              await apiFetch('/ip/dhcp-server/' + assertId(server['.id']), 'PATCH', { interface: hit, disabled: 'no' });
-          }
-          const modems = discoverModems(fresh);
-          if (!egressModemFor(fresh, modems, lan.subnet)) await ensureModemInternet(lan.subnet, modem);
-      }
-      return 'مودم ' + gateway + ' روی ' + hit + ' ماند. کلاینت‌های همین پورت از DHCP مشترک آدرس می‌گیرند.';
+      await ensureModemPath(modem, { preserveDefault: true });
+      return 'مودم ' + gateway + ' روی ' + hit + ' اضافه شد.';
   }
 
   async function ensureStaticModemAddress(state, gateway, iface, prefix, port = '') {
@@ -315,5 +248,5 @@ export function createProbe(ctx) {
       return onTarget.address;
   }
 
-  return { hostInterfaces, clientInterfaces, pingAnswered, staticModemAddress, pickProbeAddress, sameCidrAddress, protectsDashboard, placeChrAddress, addProbeAddress, pingFromInterface, bridgeMembership, liftForProbe, restoreLiftedPort, ensureDetectedModemRoute, detectNewModem, ensureStaticModemAddress };
+  return { hostInterfaces, clientInterfaces, pingAnswered, staticModemAddress, pickProbeAddress, sameCidrAddress, protectsDashboard, placeChrAddress, addProbeAddress, pingFromInterface, detectNewModem, ensureStaticModemAddress };
 }

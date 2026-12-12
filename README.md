@@ -147,3 +147,5 @@ python desktop.py
 ## Releases and Source
 
 Installers and binaries are published on [GitHub Releases](https://github.com/LordDeveloper/exitflow/releases). The repository and source code are available on [GitHub](https://github.com/LordDeveloper/exitflow).
+
+See the [repository architecture](docs/ARCHITECTURE.md) for the application layout.

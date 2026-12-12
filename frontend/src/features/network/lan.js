@@ -287,7 +287,7 @@ export function createLan(ctx) {
       return 'DHCP مشترک روی ' + iface + ' و رنج ' + cidr.subnet + ' روشن است. هر دستگاه با همان MAC روی هر مودم همان آیپی را می‌گیرد و Gateway آن‌ها ' + cidr.host + ' است.' + where;
   }
 
-  async function ensureModemPath(modem) {
+  async function ensureModemPath(modem, { preserveDefault = false } = {}) {
       const table = modemTableName(modem.gateway);
       const tables = await apiList('/routing/table?.proplist=.id,name');
       if (!tables.some(row => row.name === table)) {
@@ -296,6 +296,9 @@ export function createLan(ctx) {
       const routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,pref-src,active,disabled');
       const gateway = modem.gateway + '%' + modem.iface;
       const dedicated = routes.find(row => row['routing-table'] === table && row['dst-address'] === '0.0.0.0/0');
+      if (preserveDefault && dedicated && String(dedicated.gateway || '') !== gateway) {
+          throw new Error('گیت‌وی انتخاب‌شده از قبل در یک مسیر اختصاصی ثبت شده است.');
+      }
       const routeBody = {
           'dst-address': '0.0.0.0/0', gateway, 'routing-table': table,
           comment: 'Exitflow DHCP Internet: ' + modem.gateway, disabled: 'no'
@@ -309,7 +312,7 @@ export function createLan(ctx) {
               delete routeBody['pref-src'];
               await apiFetch('/ip/route', 'PUT', routeBody);
           }
-      } else if (isTrue(dedicated.disabled) || String(dedicated.gateway || '').split('%')[0] !== modem.gateway
+      } else if (isTrue(dedicated.disabled) || String(dedicated.gateway || '') !== gateway
           || (modem.chrAddress && ipOnly(dedicated['pref-src'] || '') !== modem.chrAddress)) {
           const patch = { gateway, disabled: 'no' };
           if (modem.chrAddress) patch['pref-src'] = modem.chrAddress;
@@ -320,7 +323,7 @@ export function createLan(ctx) {
               await apiFetch('/ip/route/' + assertId(dedicated['.id']), 'PATCH', { gateway, disabled: 'no' });
           }
       }
-      const mainActive = routes.some(row => row['dst-address'] === '0.0.0.0/0' && (row['routing-table'] || 'main') === 'main' && isTrue(row.active) && !isTrue(row.disabled));
+      const mainActive = routes.some(row => row['dst-address'] === '0.0.0.0/0' && (row['routing-table'] || 'main') === 'main' && (preserveDefault || isTrue(row.active) && !isTrue(row.disabled)));
       if (!mainActive) {
           await apiFetch('/ip/route', 'PUT', {
               'dst-address': '0.0.0.0/0', gateway, comment: 'Internet via modem'

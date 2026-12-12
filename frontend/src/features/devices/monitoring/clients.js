@@ -7,6 +7,38 @@ export function clientLinkType(type) {
 export function createClientCollector(hooks, requests, samples) {
   const { state, ipOnly, isIpv4, isTrue, isPrivateLan, cleanHost, isExitIfaceName,
     endpointParts, chrCidr, egressModemFor, modemForClient, modemDisplayName } = hooks;
+  const reachability = new Map();
+  let probeGeneration;
+  let loadId = 0;
+  const macKey = value => String(value || '').toLowerCase().replace(/[:-]/g, '');
+
+  async function checkIdleClients(rows, request, now) {
+    const due = rows.filter(row => row.probeEligible && !row.connected && row.mac)
+      .map(row => {
+        const key = row.ip + '/' + macKey(row.mac);
+        return { row, key, cached: reachability.get(key) };
+      });
+    const keys = new Set(due.map(item => item.key));
+    for (const key of reachability.keys()) if (!keys.has(key)) reachability.delete(key);
+    for (const { row, cached } of due) {
+      if (cached?.reachable && now - cached.at < 20000) row.connected = true;
+    }
+    const checks = due.filter(({ cached }) => !cached || now - cached.at >= 20000)
+      .sort((a, b) => (a.cached?.at ?? -Infinity) - (b.cached?.at ?? -Infinity)).slice(0, 4);
+    await Promise.all(checks.map(async ({ row, key }) => {
+      let reachable = false;
+      try {
+        const result = await request.apiFetch('/ping', 'POST', { address: row.ip, count: '1' }, 2500);
+        reachable = hooks.summarizePing(result).received > 0;
+      } catch {
+        request.assertCurrent();
+      }
+      request.assertCurrent();
+      if ((reachability.get(key)?.at ?? -Infinity) <= now) reachability.set(key, { at: now, reachable });
+      row.connected = reachable;
+    }));
+  }
+
 
   async function readClientDhcpLeases(session = requests.capture()) {
     const request = requests.bind(session);
@@ -30,6 +62,7 @@ export function createClientCollector(hooks, requests, samples) {
   }
 
   async function loadClientsSection(now = Date.now(), routeData, session = requests.capture()) {
+    const loading = ++loadId;
     const request = requests.bind(session);
     const optional = async (action, fallback) => {
       try { return await action(); }
@@ -48,7 +81,11 @@ export function createClientCollector(hooks, requests, samples) {
       optional(() => request.apiList('/interface/bridge/host?.proplist=mac-address,on-interface,local'), []),
     ]);
     request.assertCurrent();
-    if (routesReady === false) return false;
+    if (routesReady === false || loading !== loadId) return false;
+    if (probeGeneration !== session.generation) {
+      probeGeneration = session.generation;
+      reachability.clear();
+    }
     if (modems !== undefined) state.ifaceModems = modems;
     hooks.sampleModemConnections(connections, now);
     state.dhcpLeases = leases;
@@ -64,6 +101,8 @@ export function createClientCollector(hooks, requests, samples) {
     state.latestClientSpeeds = samples.speedsFromDelta(totals, now);
     const recentUploads = samples.recentClientUploads(connections, now);
     const routerIps = new Set(routerAddrs.filter((row) => !isTrue(row.disabled)).map((row) => ipOnly(row.address)).filter(isIpv4));
+    const modemGateways = new Set((state.ifaceModems || []).map(modem => modem.gateway));
+    const lanClient = ip => isIpv4(ip) && isPrivateLan(ip) && !routerIps.has(ip) && !modemGateways.has(ip);
     const sessionPorts = hooks.dashboardPorts();
     const sessionIps = new Set();
     for (const row of connections) {
@@ -74,16 +113,19 @@ export function createClientCollector(hooks, requests, samples) {
     const leaseByIp = new Map();
     for (const lease of leases) {
       const ip = ipOnly(lease.address);
-      if (!isIpv4(ip) || routerIps.has(ip)) continue;
+      if (!lanClient(ip)) continue;
       const previous = leaseByIp.get(ip);
-      if (previous && previous.dynamic && !isTrue(lease.dynamic)) continue;
+      if (previous && (previous.status === 'bound' && lease.status !== 'bound'
+          || previous.status === lease.status && previous.dynamic && !isTrue(lease.dynamic))) continue;
       leaseByIp.set(ip, lease);
     }
     const arpByIp = new Map();
     for (const row of arpRows) {
       const ip = ipOnly(row.address);
       const iface = String(row.interface || '');
-      if (!isPrivateLan(ip) || routerIps.has(ip) || /^(mv-wg-|lo)/i.test(iface) || isExitIfaceName(iface) || row.status === 'incomplete' || row.status === 'failed') continue;
+      if (!lanClient(ip) || /^(mv-wg-|lo)/i.test(iface) || isExitIfaceName(iface) || !row['mac-address']
+          || row.status === 'incomplete' || row.status === 'failed') continue;
+      if (arpByIp.get(ip)?.status === 'reachable' && row.status !== 'reachable') continue;
       arpByIp.set(ip, row);
     }
     const typeByName = new Map(interfaces.map(row => [row.name, row.type]));
@@ -91,29 +133,42 @@ export function createClientCollector(hooks, requests, samples) {
       .map(row => [String(row['mac-address']).toLowerCase(), row['on-interface']]));
     const clients = new Map();
     function client(ip, row, source) {
-      const lease = leaseByIp.get(ip);
       const arp = arpByIp.get(ip);
+      const recordedLease = leaseByIp.get(ip);
+      const arpMac = arp?.['mac-address'];
+      const leaseMac = recordedLease?.['mac-address'];
+      const lease = arp?.status === 'reachable' && arpMac && leaseMac && macKey(arpMac) !== macKey(leaseMac)
+        ? null : recordedLease;
       return {
         ip, host: cleanHost(lease?.['host-name'] || lease?.comment || row?.comment || arp?.comment || ''),
         leaseComment: String(lease?.comment || row?.comment || ''), arpComment: String(arp?.comment || ''),
         mac: lease?.['mac-address'] || arp?.['mac-address'] || '', leaseId: lease?.['.id'] || '',
         dynamic: lease ? isTrue(lease.dynamic) : false, source: lease ? 'dhcp' : arp ? 'arp' : source,
         dhcpServer: lease?.['active-server'] || lease?.server || '', leaseBound: lease?.status === 'bound',
-        arpReachable: arp?.status === 'reachable' && arp['mac-address'], iface: String(arp?.interface || ''),
+        arpReachable: arp?.status === 'reachable' && macKey(arpMac) === macKey(lease?.['mac-address'] || arpMac),
+        probeEligible: Boolean(arp) || lease?.status === 'bound', iface: String(arp?.interface || ''),
       };
     }
     for (const [ip, total] of totals) {
-      if (total?.count && isPrivateLan(ip) && !routerIps.has(ip)) clients.set(ip, client(ip, null, 'conn'));
+      if (total?.count && lanClient(ip)) clients.set(ip, client(ip, null, 'conn'));
     }
     for (const row of state.addressLists) {
       const ip = ipOnly(row.address);
-      if (isIpv4(ip) && !clients.has(ip) && !routerIps.has(ip) && isPrivateLan(ip)) clients.set(ip, client(ip, row, 'list'));
+      if (!clients.has(ip) && lanClient(ip)) clients.set(ip, client(ip, row, 'list'));
+    }
+    for (const [ip, lease] of leaseByIp) {
+      if (lease.status === 'bound' && !clients.has(ip)) clients.set(ip, client(ip, null, 'dhcp'));
+    }
+    for (const ip of arpByIp.keys()) {
+      if (!clients.has(ip)) clients.set(ip, client(ip, null, 'arp'));
     }
     const clientRows = [...clients.values()];
+    for (const row of clientRows) row.connected = Boolean(row.arpReachable || recentUploads.has(row.ip));
+    await checkIdleClients(clientRows, request, now);
+    request.assertCurrent();
+    if (loading !== loadId) return false;
     for (const row of clientRows) {
-      const reachable = row.arpReachable && String(row.arpReachable).toLowerCase() === row.mac.toLowerCase();
       const hasConnections = Boolean(totals.get(row.ip)?.count);
-      row.connected = Boolean(reachable || recentUploads.has(row.ip));
       row.offline = !row.connected;
       row.here = row.connected && sessionIps.has(row.ip);
       const port = portByMac.get(row.mac.toLowerCase()) || row.iface;

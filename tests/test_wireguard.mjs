@@ -1,6 +1,11 @@
+import { register as peerProbes } from '../frontend/src/features/diagnostics/peer-probes.js';
+import { createServerRegistry } from '../frontend/src/features/server-agents/registry.js';
+import { createRelaySnapshot } from '../frontend/src/features/relays/snapshot.js';
+import { register as routingModel } from '../frontend/src/features/devices/routing-model.js';
 import { register as modemSelection } from '../frontend/src/features/interfaces/modem-selection.js';
 import { register as modemActions } from '../frontend/src/features/interfaces/modem-actions.js';
-import { clientLinkType } from '../frontend/src/features/devices/monitoring/clients.js';
+import { createTrafficSamples } from '../frontend/src/features/devices/monitoring/traffic.js';
+import { clientLinkType, createClientCollector } from '../frontend/src/features/devices/monitoring/clients.js';
 import { modemAttachments, modemTrafficStatus } from '../frontend/src/features/network/modem-status.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -35,6 +40,105 @@ const nat = '/ip/firewall/nat';
 const key = 'A'.repeat(43) + '=';
 const otherKey = 'B'.repeat(43) + '=';
 const managedComment = 'ExitFlow peer ef12345678 SNAT 203.0.113.8';
+
+test('client inventory includes idle reachable devices and rejects stale lease and connection records', async () => {
+  const runningDevice = '10.0.0.2', idleDevice = '10.0.0.3', expiredDevice = '10.0.0.4', tracked = '10.0.0.5';
+  const mac = suffix => '02:00:00:00:00:0' + suffix;
+  const lease = (id, status, address) => ({ '.id': id, status, address, 'mac-address': mac(id), dynamic: 'true' });
+  let activePing = idleDevice;
+  const connection = { '.id': '*1', 'src-address': tracked + ':1234', 'dst-address': '1.1.1.1:443', 'orig-bytes': '100' };
+  const tables = {
+    '/ip/dhcp-server/lease': [lease(3, 'bound', idleDevice), lease(4, 'bound', expiredDevice)],
+    '/ip/arp': [{ address: runningDevice, 'mac-address': mac(2), interface: 'bridge', status: 'reachable' },
+      { address: '10.0.0.1', 'mac-address': mac(1), status: 'reachable' }],
+    '/ip/firewall/connection': [],
+  };
+  const state = { ifaceModems: [{ gateway: '10.0.0.1' }], addressLists: [] };
+  const session = { generation: 1 };
+  const probes = [];
+  const hooks = { state, ipOnly, isTrue, isIpv4: address => /^\d+\.\d+\.\d+\.\d+$/.test(address),
+    isPrivateLan: address => address.startsWith('10.'), cleanHost: text => text, isExitIfaceName: () => false,
+    endpointParts: () => ({}), modemForClient: () => null, readIfaceModems: async () => undefined,
+    readModemNames: async () => undefined, sampleModemConnections() {}, lanConfig: () => ({}),
+    dashboardPorts: () => new Set(), summarizePing: data => data, renderClientCards() {}, updateSummaryStatus() {},
+  };
+  const requests = { bind: () => ({
+    assertCurrent() {},
+    apiList: async path => tables[path.split('?')[0]] || [],
+    apiFetch: async (path, method, fields) => {
+      probes.push(fields.address);
+      assert.equal(path, '/ping'); assert.equal(method, 'POST'); assert.equal(fields.count, '1');
+      return { received: Number(fields.address === activePing) };
+    },
+  }) };
+  const collector = createClientCollector(hooks, requests, createTrafficSamples(hooks));
+  const online = () => state.latestClientRows.filter(row => row.connected).map(row => row.ip).sort();
+  await collector.loadClientsSection(1000, null, session);
+  assert.deepEqual(online(), [runningDevice, idleDevice]);
+  assert.deepEqual(probes.sort(), [idleDevice, expiredDevice]);
+  tables['/ip/firewall/connection'] = [connection];
+  await collector.loadClientsSection(2000, null, session);
+  assert.deepEqual(online(), [runningDevice, idleDevice], 'A newly observed old conntrack entry cannot mark a device online');
+  assert.equal(probes.length, 2, 'Recent idle checks are cached between samples');
+  connection['orig-bytes'] = '110';
+  await collector.loadClientsSection(3000, null, session);
+  assert.deepEqual(online(), [runningDevice, idleDevice, tracked]);
+  activePing = '';
+  await collector.loadClientsSection(22000, null, session);
+  assert.deepEqual(online(), [runningDevice]);
+});
+
+test('Peer connection checks send one ICMP packet to the tunnel or endpoint', async () => {
+  const packets = [];
+  const runtime = {
+    monitoring: true, peerTests: new Map(), peerTrafficTests: new Map(),
+    relayServices: { state: { installed: new Map() } },
+    relayPingAddress: () => '203.0.113.8', normalizePingTarget: target => target,
+    peerPingTargetBusy: () => false, paintPeerTest() {}, rememberInterfacePing() {}, rememberPeerPing() {},
+    apiFetch: async (_path, _method, body) => { packets.push(body); return []; },
+    summarizePing: () => ({ received: 1, sent: 1, avg: '1ms' }),
+  };
+  peerProbes(runtime);
+  await runtime.testPeerPath('ef00000020', null, '1.1.1.1', { quiet: true });
+  await runtime.testPeerPath('mv-wg-relay', null, undefined, { quiet: true });
+  assert.deepEqual(packets.map(({ address, count }) => [address, count]), [['1.1.1.1', '1'], ['203.0.113.8', '1']]);
+});
+
+test('client and Mullvad pickers use the registered Peer name and preserve its interface key', async () => {
+  const priorWindow = globalThis.window;
+  globalThis.window = new EventTarget();
+  try {
+    const servers = [{ id: '1' }, { id: '2' }];
+    const id = 'ef00000020';
+    const parent = 'ef00000001';
+    let renamed = 'Office';
+    const registry = createServerRegistry({ localDashboard: async (_area, input) => input
+      ? { exits: [{ kind: 'peer', protocol: 'wireguard', id, parent_id: parent, label: input.id === '1' ? renamed : 'Other server' }] }
+      : { servers } });
+    await registry.read();
+    await Promise.all(servers.map(server => registry.inventory(server.id)));
+    const metadata = { serverExit: { id, parent_id: parent, serverId: '1' } };
+    const f = fixture();
+    f.runtime.isExitIfaceName = name => name === id;
+    f.runtime.uplinkDisplayName = name => registry.peerName(metadata) || name;
+    modemSelection(f.runtime);
+    routingModel(f.runtime);
+    assert.equal(f.runtime.peerLabel({ name: id }), 'Office');
+    assert.equal(f.runtime.clientRouteLabel(id), 'Office');
+    const relay = createRelaySnapshot({ state: { uplinks: [id], policy: { byIface: new Map() } } }, {
+      context: () => ({ models: [], upstream: id }), busy: () => false, uplinkLabel: f.runtime.uplinkDisplayName
+    });
+    assert.deepEqual(relay.snapshot().uplinks, [id]);
+    assert.deepEqual(relay.snapshot().uplinkLabels, { [id]: 'Office' });
+    renamed = 'New office';
+    await registry.inventory('1');
+    assert.equal(f.runtime.peerLabel({ name: id }), 'New office');
+    assert.equal(relay.snapshot().uplinkLabels[id], 'New office');
+  } finally {
+    if (priorWindow === undefined) delete globalThis.window;
+    else globalThis.window = priorWindow;
+  }
+});
 
 test('smart modem assigns a random route, stays online, and switches again on a traffic status change', async t => {
   const name = 'ef00000001';

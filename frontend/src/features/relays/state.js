@@ -65,10 +65,10 @@ export function createRelayState(hooks) {
     return changed;
   }
   function resolved(name, upstream) { return state.policy.byIface.get(name) || upstream; }
-  function note(name, upstream) {
+  function note(name, upstream, label = value => value) {
     const chosen = state.policy.byIface.get(name) || '';
-    if (chosen && !state.uplinks.includes(chosen)) return 'خروجی ذخیره‌شده (' + chosen + ') در دسترس نیست.';
-    return chosen ? 'هندشیک این نود از ' + resolved(name, upstream) + ' خارج می‌شود' : 'مسیر پیش‌فرض: ' + (upstream || 'جدول main');
+    if (chosen && !state.uplinks.includes(chosen)) return 'خروجی ذخیره‌شده (' + label(chosen) + ') در دسترس نیست.';
+    return chosen ? 'هندشیک این نود از ' + label(resolved(name, upstream)) + ' خارج می‌شود' : 'مسیر پیش‌فرض: ' + (upstream ? label(upstream) : 'جدول main');
   }
   function plan(rows) {
     const names = new Set(rows.filter(row => String(row.name || '').startsWith('mv-wg-')).map(row => row.name));

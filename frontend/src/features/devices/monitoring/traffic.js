@@ -48,7 +48,7 @@ export function createTrafficSamples({ ipOnly, isIpv4, isPrivateLan, isTrue, gap
         if (!row['.id'] || !isPrivateLan(ip) || !Number.isFinite(bytes) || bytes < 0) continue;
         const id = JSON.stringify([row['.id'], row['src-address'], row['dst-address']]);
         const older = previous?.counters.get(id);
-        if (comparable && bytes > (older ?? 0)) lastUpload.set(ip, now);
+        if (comparable && older !== undefined && bytes > older) lastUpload.set(ip, now);
         counters.set(id, bytes);
       }
       connectionSample = { at: now, counters };

@@ -176,7 +176,7 @@ export function createSstpRuntime(context) {
                 }
                 if (action === 'traffic') {
                     const before = await context.readTraffic(config.row.name);
-                    const result = await context.sstpProbe(session, config, 'tunnel', '1.1.1.1', '', '1200', ppp);
+                    const result = await context.sstpProbe(session, config, 'tunnel', '1.1.1.1', '', '1200', ppp, '20');
                     const after = await context.readTraffic(config.row.name);
                     return result + ' · RX ' + formatBytes(Math.max(0, after.rx - before.rx))
                         + ' · TX ' + formatBytes(Math.max(0, after.tx - before.tx));

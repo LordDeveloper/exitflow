@@ -35,7 +35,7 @@ runtime.monitoringService = createMonitoringService({
       endpointParts, chrCidr: runtime.chrCidr, egressModemFor: runtime.egressModemFor, modemForClient: runtime.modemForClient, modemDisplayName: runtime.modemDisplayName,
       readIfaceModems: session => runtime.readIfaceModems(session), readModemNames: session => runtime.readModemNames(session),
       sampleModemConnections: runtime.sampleModemConnections, lanConfig: () => ({ lanComment: LAN_DHCP_COMMENT, lanName: LAN_DHCP_NAME }),
-      dashboardPorts: runtime.dashboardPorts, renderClientCards: runtime.renderClientCards, loadPanel: runtime.loadPanel,
+      dashboardPorts: runtime.dashboardPorts, summarizePing: runtime.summarizePing, renderClientCards: runtime.renderClientCards, loadPanel: runtime.loadPanel,
       resetModemSamples: () => {
           runtime.modemPortRates.clear(); runtime.modemConnectionRates.clear(); runtime.modemConnectionSample = null; runtime.paintModemSpeeds();
       },

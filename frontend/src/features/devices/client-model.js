@@ -138,10 +138,10 @@ runtime.clientRouteLabel = function clientRouteLabel(key) {
         const modem = runtime.modemByKey(runtime.ifaceModems, modemId);
         return modem ? runtime.modemDisplayName(modem) : modemId.replace('%', ' · ');
     }
+    if (runtime.isExitIfaceName(key)) return runtime.uplinkDisplayName?.(key) || key;
     const wg = runtime.wgInterfaces.find((item) => item.name === key)
         || runtime.wgCatalog.find((item) => item.name === key);
     const comment = String(wg?.comment || '').trim();
-    if (runtime.isExitIfaceName(key)) return key;
     return runtime.describePeer(key, comment) || key;
 };
 }

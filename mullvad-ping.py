@@ -180,7 +180,7 @@ def main() -> int:
     parser.add_argument("--source", help="Optional relays JSON path. Default: embedded relays.json")
     parser.add_argument("--country", help="Filter by country name or code, e.g. Germany / de")
     parser.add_argument("--city", help="Filter by city name, e.g. Frankfurt")
-    parser.add_argument("--count", type=int, default=3, help="ICMP packets per relay (default: 3)")
+    parser.add_argument("--count", type=int, default=1, help="ICMP packets per relay (default: 1)")
     parser.add_argument("--timeout", type=float, default=1.5, help="Per-packet timeout seconds (default: 1.5)")
     parser.add_argument("--workers", type=int, default=64, help="Parallel ping workers (default: 64)")
     parser.add_argument("--top", type=int, default=30, help="How many best relays to print (default: 30)")

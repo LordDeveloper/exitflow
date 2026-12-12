@@ -78,7 +78,7 @@ export function createSstpProbes(context) {
         throw new Error(`SSTP · ${reason} · ${config.endpoint}:${config.port}`);
     }
 
-    async function sstpProbe(session, config, kind, destination, wg, size, ppp) {
+    async function sstpProbe(session, config, kind, destination, wg, size, ppp, count = '1') {
         const tables = sstpTables(config.id);
         let table;
         let iface;
@@ -111,7 +111,6 @@ export function createSstpProbes(context) {
                 ? locals.find(row => sstpPrefix(row.address).contains(config.gateway)) : locals[0];
         }
         if (!source) throw new Error('نشانی مبدأ برای مسیر پینگ در دسترس نیست.');
-        const count = '20';
         const raw = await sstpApi(session, '/ping', 'POST', {
             address: destination, interface: iface, 'src-address': ipOnly(source.address),
             'routing-table': table, count, interval: '250ms',
@@ -184,7 +183,7 @@ export function createSstpProbes(context) {
             const config = (await readSstp(session)).get(id);
             if (!config) throw new Error('اینترفیس پیدا نشد.');
             const probe = kind => sstpProbe(session, config, kind, String(data.get('destination')).trim(),
-                String(data.get('wireguard')), String(data.get('size')));
+                String(data.get('wireguard')), String(data.get('size')), undefined, mode === 'benchmark' ? '20' : '1');
             if (mode === 'diagnose') {
                 return await sstpDiagnostics(session, config);
             } else if (mode === 'benchmark') {

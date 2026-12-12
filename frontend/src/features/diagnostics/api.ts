@@ -69,8 +69,8 @@ export async function list(session: DiagnosticSession, signal: AbortSignal, path
     return request(session, signal, path.split('?')[0]!);
   }
 }
-export async function clientPing(session: DiagnosticSession, signal: AbortSignal, ip: string, mode: string, destination: string, count: number) {
-  const payload: Record<string, string> = { address: mode === 'to-client' ? ip : destination, count: String(count), interval: mode === 'to-client' ? '1s' : '300ms' };
+export async function clientPing(session: DiagnosticSession, signal: AbortSignal, ip: string, mode: string, destination: string) {
+  const payload: Record<string, string> = { address: mode === 'to-client' ? ip : destination, count: '1', interval: mode === 'to-client' ? '1s' : '300ms' };
   let description = `پینگ مستقیم از روتر به ${ip}`;
   if (mode === 'to-client') {
     try {

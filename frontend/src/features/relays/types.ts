@@ -34,6 +34,7 @@ export interface RelaySnapshot {
   ready: boolean;
   nodes: RelayNode[];
   uplinks: string[];
+  uplinkLabels?: Record<string, string>;
   upstream: string;
 }
 export interface ProvisionedRelay {

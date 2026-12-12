@@ -109,7 +109,7 @@ runtime.testUplinkPublicIp = async function testUplinkPublicIp(name, quiet = fal
 };
 
 runtime.testUplinkInternetPing = function testUplinkInternetPing(name, quiet = false, target = runtime.interfacePingTarget) {
-    return runtime.testPeerPath(name, null, target, null, { quiet });
+    return runtime.testPeerPath(name, null, target, { quiet });
 };
 
 runtime.applyInterfaceDns = async function applyInterfaceDns(session = runtime.interfaceToolSession(null)) {

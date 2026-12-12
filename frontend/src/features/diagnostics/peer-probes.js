@@ -1,7 +1,7 @@
 import { ipOnly } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
-runtime.testPeerPath = async function testPeerPath(name, srcAddress, customTarget, customCount, options = {}) {
+runtime.testPeerPath = async function testPeerPath(name, srcAddress, customTarget, options = {}) {
     const quiet = Boolean(options && options.quiet);
     const tell = (message, failed) => { if (!quiet) runtime.setStatus(message, failed); };
     if (!runtime.monitoring) {
@@ -25,13 +25,12 @@ runtime.testPeerPath = async function testPeerPath(name, srcAddress, customTarge
         tell('تست دیگری به همین مقصد در حال اجراست. بعد از پایان آن دوباره امتحان کن.', true);
         return;
     }
-    const countNum = endpoint ? 1 : Math.min(20, Math.max(1, Number(customCount) || 3));
     const previous = runtime.peerTests.get(name);
     const previousAvg = previous?.avg;
-    const pending = { state: 'running', target, endpoint, avg: previousAvg, checkedAt: previous?.checkedAt, text: endpoint ? '' : `در حال فرستادن ${countNum} بسته به ${target}…` };
+    const pending = { state: 'running', target, endpoint, avg: previousAvg, checkedAt: previous?.checkedAt, text: endpoint ? '' : `در حال فرستادن یک بسته به ${target}…` };
     runtime.peerTests.set(name, pending);
     runtime.paintPeerTest(name);
-    const routed = { address: target, count: String(countNum), interface: name };
+    const routed = { address: target, count: '1', interface: name };
     if (srcAddress) routed['src-address'] = srcAddress;
     try {
         const result = await runtime.apiFetch('/ping', 'POST', routed, 25000);

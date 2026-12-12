@@ -19,6 +19,8 @@ export function createRelaySnapshot(store, hooks) {
     return {
       monitoring: context.monitoring, busy: hooks.busy(), session: context.generation,
       ready: Boolean(store.state.installed), uplinks: [...store.state.uplinks], upstream: context.upstream,
+      uplinkLabels: Object.fromEntries([...new Set([...store.state.uplinks, ...store.state.policy.byIface.values(), context.upstream])]
+        .filter(Boolean).map(name => [name, hooks.uplinkLabel?.(name) || name])),
       nodes: [...(store.state.installed?.values() || [])].map(iface => {
         const name = iface.name;
         const model = models.get(name);
@@ -39,7 +41,7 @@ export function createRelaySnapshot(store, hooks) {
           latency: model?.disabled ? 'خاموش' : ping?.avg || (ping?.state === 'fail' ? 'بی‌پاسخ' : test?.state === 'running' ? (test.endpoint ? '—' : 'در حال تست…') : test?.state === 'error' ? 'خطای تست' : '—'),
           rxSpeed: model ? hooks.speed(model.stats.rxSpeed) : '—', txSpeed: model ? hooks.speed(model.stats.txSpeed) : '—',
           rx: model ? hooks.bytes(model.stats.rx) : '', tx: model ? hooks.bytes(model.stats.tx) : '',
-          exit: store.state.policy.byIface.get(name) || '', exitNote: store.note(name, context.upstream),
+          exit: store.state.policy.byIface.get(name) || '', exitNote: store.note(name, context.upstream, hooks.uplinkLabel),
         };
       }),
     };

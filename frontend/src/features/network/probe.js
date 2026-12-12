@@ -97,7 +97,7 @@ export function createProbe(ctx) {
   }
 
   async function pingFromInterface(gateway, iface, src) {
-      const body = { address: gateway, interface: iface, count: '4' };
+      const body = { address: gateway, interface: iface, count: '1' };
       if (src) body['src-address'] = src;
       for (let attempt = 0; attempt < 2; attempt += 1) {
           try {

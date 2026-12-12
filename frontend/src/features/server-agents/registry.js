@@ -1,7 +1,32 @@
+import { matchesAgentPeer } from './peer-link.js';
+
 export function createServerRegistry({ localDashboard, showTab, requestTimeout = 80000 }) {
     let servers = [];
     let selected = '';
     let readRequest = 0;
+    const peerInventories = new Map();
+    function rememberPeerLabels(server, inventory) {
+        if (!Array.isArray(inventory?.exits)) return;
+        const id = String(server.id);
+        const entries = inventory.exits.filter(row => row?.kind === 'peer' && row.protocol === 'wireguard')
+            .map(row => [row.id, { parentId: row.parent_id, label: String(row.label || '').trim() }]);
+        const next = new Map(entries);
+        const previous = peerInventories.get(id);
+        if (previous?.size === next.size && entries.every(([key, row]) =>
+            previous.get(key)?.parentId === row.parentId && previous.get(key)?.label === row.label)) return;
+        peerInventories.set(id, next);
+        window.dispatchEvent(new Event('exitflow:peer-labels'));
+    }
+    function peerName(metadata) {
+        const peerId = metadata?.serverPeerId || metadata?.serverExit?.id;
+        if (!peerId) return '';
+        const matches = [];
+        for (const server of servers) {
+            const peer = peerInventories.get(String(server.id))?.get(peerId);
+            if (peer?.label && matchesAgentPeer(metadata, server, peer.parentId, peerId)) matches.push(peer.label);
+        }
+        return matches.length === 1 ? matches[0] : '';
+    }
     async function dashboard(data) {
         let timer;
         try {
@@ -27,7 +52,9 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
     async function inventory(id) {
         const connection = servers.find(server => String(server.id) === String(id));
         if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
-        return call({ action: 'list' }, connection);
+        const result = await call({ action: 'list' }, connection);
+        rememberPeerLabels(connection, result);
+        return result;
     }
     async function call(request, connection = servers.find(server => String(server.id) === selected)) {
         if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
@@ -140,6 +167,7 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
             const connection = servers.find(server => String(server.id) === String(id));
             if (!connection) return null;
             const result = await dashboard({ action: 'cached-inventory', id: connection.id });
+            rememberPeerLabels(connection, result.inventory);
             return result.inventory;
         },
         request,
@@ -159,7 +187,7 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
         backToLogin() { window.dispatchEvent(new Event('exitflow:session-login')); }
     };
     return {
-        bridge, read, call, inventory, removalPlan, remove, slots, peerServerExit,
+        bridge, read, call, inventory, removalPlan, remove, slots, peerServerExit, peerName,
         getServers: () => servers,
         bind() {
             window.addEventListener('exitflow:agent-standalone', () => {

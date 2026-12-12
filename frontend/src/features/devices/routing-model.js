@@ -42,7 +42,7 @@ runtime.describePeer = function describePeer(name, comment) {
 runtime.peerLabel = function peerLabel(wg) {
     if (wg.sstp) return 'SSTP · ' + (wg.comment || wg.iface);
     if (wg.modem) return wg.comment;
-    if (runtime.isExitIfaceName(wg?.name)) return wg.name;
+    if (runtime.isExitIfaceName(wg?.name)) return runtime.uplinkDisplayName?.(wg.name) || wg.name;
     const comment = String(wg.comment || '').trim();
     if (!comment) return wg.name;
     return `${comment} — ${wg.name}`;

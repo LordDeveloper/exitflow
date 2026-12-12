@@ -12,14 +12,13 @@ import type { DiagnosticPeer, DiagnosticRequest, DiagnosticSession } from './typ
 function PingDialog({ request, session, onClose }: { request: Extract<DiagnosticRequest, { kind: 'client' }>; session: DiagnosticSession; onClose: () => void }) {
   const [mode, setMode] = useState('to-client');
   const [destination, setDestination] = useState('1.1.1.1');
-  const [count, setCount] = useState('4');
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof clientPing>> | null>(null);
   const operation = useRef<AbortController | null>(null);
   const pingMutation = useMutation({
-    mutationFn: (options: { signal: AbortSignal; mode: string; address: string; packets: number }) => clientPing(session, options.signal, request.ip, options.mode, options.address, options.packets),
+    mutationFn: (options: { signal: AbortSignal; mode: string; address: string }) => clientPing(session, options.signal, request.ip, options.mode, options.address),
     retry: false,
   });
 
@@ -33,10 +32,9 @@ function PingDialog({ request, session, onClose }: { request: Extract<Diagnostic
     try {
       if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(request.ip)) throw new Error('Invalid client IPv4 address.');
       target(request.ip);
-      const packets = integer(count, 1, 20);
       const address = mode === 'from-client' ? target(destination) : request.ip;
-      setStatus(`در حال ارسال ${packets} بسته به ${address}...`);
-      const response = await pingMutation.mutateAsync({ signal: controller.signal, mode, address, packets });
+      setStatus(`در حال ارسال یک بسته به ${address}...`);
+      const response = await pingMutation.mutateAsync({ signal: controller.signal, mode, address });
       assertCurrent(session, controller.signal);
       setResult(response);
       setStatus(`${response.description} · دریافت شده: ${response.summary.received} از ${response.summary.sent} بسته · میانگین: ${response.summary.avg}${response.summary.received ? '' : ' · Timeout'}`);
@@ -59,7 +57,6 @@ function PingDialog({ request, session, onClose }: { request: Extract<Diagnostic
       <fieldset disabled={pending} style={{ border: 0, padding: 0, margin: 0 }}><div className="grid" style={{ alignItems: 'end' }}>
         <label className="field" htmlFor="clientPingMode">نوع تست<select id="clientPingMode" value={mode} onChange={(event) => setMode(event.target.value)}><option value="to-client">پینگ مستقیم از روتر به خود کلاینت (بررسی آنلاین بودن)</option><option value="from-client">پینگ از طرف کلاینت به اینترنت (بررسی مسیر و VPN کلاینت)</option></select></label>
         <label className="field" htmlFor="clientPingTarget">مقصد پینگ<input id="clientPingTarget" dir="ltr" value={mode === 'to-client' ? request.ip : destination} disabled={mode === 'to-client'} onChange={(event) => setDestination(event.target.value)} /></label>
-        <label className="field" htmlFor="clientPingCount">تعداد بسته<input id="clientPingCount" type="number" min={1} max={20} step={1} value={count} onChange={(event) => setCount(event.target.value)} /></label>
         <button type="submit" aria-busy={pending}>شروع پینگ</button>
       </div></fieldset>
     </form>

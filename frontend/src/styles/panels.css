@@ -264,8 +264,8 @@
         #relayCityFilter { min-width: 0; }
         .relay-city-header { display: flex; align-items: center; gap: 8px; border-radius: 10px; padding: 7px 9px; background: #241c1e; }
         .relay-flag { width: 26px; height: 17px; object-fit: contain; flex: 0 0 auto; }
-        .relay-peer-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
-        .relay-state { border-radius: 20px; background: #263249; color: #c6d1e4; padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+        .relay-peer-title { display: grid; justify-items: start; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+        .relay-state { border-radius: 20px; background: #263249; color: #c6d1e4; padding: 3px 8px; font-size: 12px; max-width: 100%; overflow-wrap: anywhere; }
         .relay-peer[data-presence="on"] .relay-state { background: #1e4432; color: #87ecb8; }
         .relay-peer[data-presence="off"] .relay-state { background: #552633; color: #ffc6c9; }
         .relay-peer[data-presence="missing"] .relay-state { background: #243041; color: #8ea0b5; }
@@ -683,8 +683,12 @@
         .client-card[data-uplink-interface].is-offline [data-uplink-state],
         [data-relay-interface][data-health="problem"] [data-relay-state] { color: #ffd1d5; background: #522b35; }
         .modem-rate-note { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
-        .client-card-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-        .client-card-header > div { flex: 1 1 105px; display: grid; min-width: 0; overflow-wrap: anywhere; }
+        .client-card-header { display: grid; justify-items: start; gap: 6px; min-width: 0; }
+        .client-card-header > div { min-width: 0; overflow-wrap: anywhere; }
+        .client-card-header > div:not(.card-header-badges) { display: grid; justify-items: start; gap: 3px; }
+        .device-card-header { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+        .client-card-header .agent-connection { width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+        .client-card-header .agent-connection::before { flex: none; }
         .client-card .client-name { width: auto; min-width: 0; padding: 0; background: transparent; border: 0; color: var(--text); text-align: start; font: inherit; font-weight: 700; overflow-wrap: anywhere; }
         .client-card .client-name:hover { text-decoration: underline dotted; }
         .client-card-header .badge { white-space: normal; overflow-wrap: anywhere; }

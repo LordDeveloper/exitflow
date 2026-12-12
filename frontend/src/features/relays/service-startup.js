@@ -14,6 +14,7 @@ runtime.relayServices = createRelayRuntime({
       context: () => ({ monitoring: runtime.monitoring, generation: runtime.clientConnectionGeneration, models: runtime.wgCatalog,
           upstream: runtime.mullvadUpstream, pings: runtime.peerTests, traffic: runtime.peerTrafficTests }),
       isListed: runtime.isListedWireGuardPeer,
+      uplinkLabel: name => runtime.uplinkDisplayName?.(name) || name,
       toast: runtime.showRelayToast, confirm: (message, destructive = false) => runtime.confirmPanel(message, { destructive }),
       diagnose: name => runtime.openDiagnoseModal(name), refresh: () => runtime.refreshAll(),
       emit: (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail })),

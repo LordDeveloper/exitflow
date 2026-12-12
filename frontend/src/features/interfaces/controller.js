@@ -106,7 +106,7 @@ export function createInterfaceController(ctx) {
       const address = hooks.ipOnly(hooks.parseWireGuardAddress(raw.trim(), false).address);
       const current = await hooks.readToolInterface(session); check(session);
       if (hooks.isTrue(current.disabled)) throw new Error('اینترفیس غیرفعال است.');
-      const result = await hooks.pingToolInterface(session, address, size === undefined ? {} : { size: String(size), count: '3', 'do-not-fragment': 'yes' });
+      const result = await hooks.pingToolInterface(session, address, size === undefined ? {} : { size: String(size), 'do-not-fragment': 'yes' });
       getDraft(token);
       const sample = hooks.summarizePing(result);
       return { received: sample.received, avg: sample.avg || '', milliseconds: hooks.pingMilliseconds(sample.avg) };

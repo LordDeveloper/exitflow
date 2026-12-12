@@ -125,7 +125,7 @@ export function createRouting(ctx) {
       const viewSession = ctx.live.monitoring ? captureNetworkSession() : null;
       const heading = 'پینگ اینترنت · ' + modemDisplayName(modem);
       const target = '8.8.8.8';
-      const count = 4;
+      const count = 1;
       const unavailable = message => {
           if (!quiet) showRelayToast(heading, message, true);
           return { received: 0, message };
@@ -173,13 +173,10 @@ export function createRouting(ctx) {
           stage = 'پینگ اینترنت مودم';
           const ping = { address: target, 'src-address': modem.chrAddress };
           const measure = async (routing) => {
-              // Resolve the modem's next hop before counting any measured probes.
-              for (const probes of [1, count]) {
-                  const result = await router('/ping', 'POST', { ...ping, ...routing, count: String(probes) }, 15000);
-                  const rejected = asList(result).find(row => tableRejected.test(String(row.status || '')));
-                  if (rejected) throw new Error(rejected.status);
-                  if (probes === count) return result;
-              }
+              const result = await router('/ping', 'POST', { ...ping, ...routing, count: String(count) }, 15000);
+              const rejected = asList(result).find(row => tableRejected.test(String(row.status || '')));
+              if (rejected) throw new Error(rejected.status);
+              return result;
           };
           let response;
           try {

@@ -286,6 +286,7 @@ export function createTunnelConnection(context) {
         }
         const tag = live.newWireguardInterfaceTag + ' ' + JSON.stringify({
             serverExit: { ...provisionedServerExit(draft), parent_id: draft.targetId },
+            peerLabel: draft.node.label || '',
             ...(draft.node.allowed_mode === 'node' ? { peerAllowedMode: 'node' } : {})
         });
         const dns = config.dns?.length ? config.dns : ['1.1.1.1', '1.0.0.1'];

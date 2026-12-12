@@ -242,6 +242,11 @@
         .muted { color: var(--muted); font-size: 11px; }
         .badge {
             display: inline-block;
+            width: fit-content;
+            max-width: 100%;
+            align-self: start;
+            justify-self: start;
+            overflow-wrap: anywhere;
             padding: 4px 8px;
             border-radius: 999px;
             font-size: 11px;

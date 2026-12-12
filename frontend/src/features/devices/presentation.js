@@ -78,7 +78,7 @@ runtime.renderClientCards = function renderClientCards() {
         } else if (badgeLists.length === 1 && runtime.clientModemKey(badgeLists[0])) {
             badge = { kind: 'direct', label: 'مودم · ' + runtime.clientRouteLabel(badgeLists[0]) };
         } else {
-            const labels = badgeLists.map((name) => runtime.isExitIfaceName(name) ? ('تونل خروجی · ' + name) : name);
+            const labels = badgeLists.map((name) => runtime.isExitIfaceName(name) ? ('تونل خروجی · ' + runtime.clientRouteLabel(name)) : name);
             badge = { kind: labels.length === 1 ? 'vpn' : 'warning', label: labels.join(' + ') };
         }
         const name = runtime.clientDisplayName(row);
@@ -96,7 +96,7 @@ runtime.renderClientCards = function renderClientCards() {
             kind: row.kind,
             modem: row.modem || '',
             assigned,
-            assignedLabel: assignedPeer ? runtime.peerLabel(assignedPeer) : assigned || 'اینترنت عادی',
+            assignedLabel: assignedPeer ? runtime.peerLabel(assignedPeer) : assigned ? runtime.clientRouteLabel(assigned) : 'اینترنت عادی',
             assignedMeta: assignedPeer ? runtime.peerMeta(assignedPeer) : assigned ? 'اطلاعات Peer در فهرست فعلی موجود نیست' : 'بدون مولواد',
             assignedDisabled: Boolean(assignedPeer?.disabled),
             routeKey,

@@ -1187,7 +1187,7 @@ test('modem NAT moves before generic masquerade by internal ID and stays there o
 });
 
 
-test('switching several Peer modems reads connections once and clears only their UDP flows', async () => {
+for (const separatePorts of [false, true]) test(`modem switch clears only matching UDP flows (${separatePorts ? 'separate' : 'embedded'} ports)`, async () => {
   const reads = [];
   const writes = [];
   const peer = { interface: 'a', 'current-endpoint-address': '198.51.100.1', 'current-endpoint-port': '51820' };
@@ -1199,7 +1199,22 @@ test('switching several Peer modems reads connections once and clears only their
         reads.push(path);
         if (path.startsWith('/peers?')) return writes.length ? [] : [peer];
         if (path.startsWith('/ip/address?')) return [{ address: '192.168.1.2/24' }];
-        return [flow, { ...flow, '.id': '*B', 'dst-address': '198.51.100.1:443' }];
+        const rows = [flow,
+          { ...flow, '.id': '*B', 'dst-address': '198.51.100.1:443' },
+          { ...flow, '.id': '*C', protocol: 'tcp' },
+          { ...flow, '.id': '*D', 'src-address': '10.48.0.2:55555' },
+          { ...flow, '.id': '*E', 'src-address': '192.168.1.2:55557' },
+          { ...flow, '.id': '*F', 'dst-address': '198.51.100.2:51820' },
+        ];
+        if (!separatePorts) return rows;
+        assert.match(path, /src-port/);
+        assert.match(path, /dst-port/);
+        return rows.map(row => {
+          const [source, sourcePort] = row['src-address'].split(':');
+          const [destination, destinationPort] = row['dst-address'].split(':');
+          return { ...row, 'src-address': source, 'src-port': sourcePort,
+            'dst-address': destination, 'dst-port': destinationPort };
+        });
       },
       apiFetch: async (path, method, body) => { writes.push([path, method, body]); },
       deleteById: async (path, id) => { writes.push([path, 'DELETE', id]); },

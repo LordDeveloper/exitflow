@@ -65,7 +65,7 @@ runtime.restartAfterModemChanges = async function restartAfterModemChanges(chang
     try {
         if (stoppedInterfaces.length) {
             const [peers, addresses] = endpointSnapshot;
-            const connections = await apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address');
+            const connections = await apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,src-port,dst-address,dst-port');
             const local = new Set(addresses.map(row => ipOnly(row.address)));
             const paths = new Set();
             for (const { iface, portBefore } of stoppedInterfaces) {
@@ -85,8 +85,12 @@ runtime.restartAfterModemChanges = async function restartAfterModemChanges(chang
             await Promise.all(connections.filter(row => {
                 const src = endpointParts(row['src-address']);
                 const dst = endpointParts(row['dst-address']);
+                // RouterOS exposes ports separately on newer versions; older
+                // versions include them in address:port. Keep both formats.
+                const sourcePort = row['src-port'] ?? src.port;
+                const destinationPort = row['dst-port'] ?? dst.port;
                 return row['.id'] && runtime.isUdpProtocol(row.protocol) && local.has(src.ip)
-                    && paths.has(src.port + '/' + dst.ip + '/' + dst.port);
+                    && paths.has(sourcePort + '/' + dst.ip + '/' + destinationPort);
             }).map(row => deleteById('/ip/firewall/connection', row['.id'])));
         }
     } catch (error) { failed.push('پاک‌سازی اتصال قبلی WireGuard · ' + error.message); }

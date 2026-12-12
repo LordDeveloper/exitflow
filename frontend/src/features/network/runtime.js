@@ -23,6 +23,11 @@ export function createRuntime(ctx) {
           session.assertCurrent();
           store.networkGeneration = ctx.live.clientConnectionGeneration;
           store.chrDhcpState = state;
+          if (gatewayAdded) {
+              store.modemConnectionSample = null;
+              store.modemConnectionRates = new Map();
+              store.modemPortRates = new Map();
+          }
           let scriptError = '';
           if (enableGatewayAccess || (action && state.routingRules.some(row => row.comment === MODEM_GATEWAY_TAG + 'lookup'))) {
               try {
@@ -252,17 +257,10 @@ export function createRuntime(ctx) {
           if (action === 'gateway-access') return Boolean(await runChrDhcpAction(null, true, true));
           if (action === 'save') return Boolean(await runChrDhcpAction((state, tx) => { session.assertCurrent(); return tx.saveLanDhcp(state, input); }));
           if (action === 'add') {
-              let detected = false;
               const address = String(input || '').trim();
               const gateway = chrCidr(address.includes('/') ? address : address + '/24').host;
-              await loadModemPanel(async (state, tx) => {
-                  session.assertCurrent();
-                  const message = await tx.detectNewModem(state, address);
-                  session.assertCurrent();
-                  detected = true;
-                  return message;
-              }, gateway);
-              return detected && session.isCurrent();
+              const added = await loadModemPanel((state, tx) => tx.detectNewModem(state, address), gateway);
+              return added && session.isCurrent();
           }
           const key = typeof input === 'string' ? input : input?.key;
           const modem = modemByKey(store.chrDhcpState ? discoverModems(store.chrDhcpState) : [], key);

@@ -315,8 +315,8 @@ export function createLan(ctx) {
               delete routeBody['pref-src'];
               await apiFetch('/ip/route', 'PUT', routeBody);
           }
-      } else if (isTrue(dedicated.disabled) || String(dedicated.gateway || '') !== gateway
-          || (modem.chrAddress && ipOnly(dedicated['pref-src'] || '') !== modem.chrAddress)) {
+      } else if (!preserveDefault && (isTrue(dedicated.disabled) || String(dedicated.gateway || '') !== gateway
+          || (modem.chrAddress && ipOnly(dedicated['pref-src'] || '') !== modem.chrAddress))) {
           const patch = { gateway, disabled: 'no' };
           if (modem.chrAddress) patch['pref-src'] = modem.chrAddress;
           try {

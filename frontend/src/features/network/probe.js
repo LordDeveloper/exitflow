@@ -110,9 +110,15 @@ export function createProbe(ctx) {
       const text = raw.includes('/') ? raw : raw + '/24';
       const cidr = chrCidr(text);
       const gateway = cidr.host;
-      if (discoverModems(state).some(modem => modem.gateway === gateway)) {
+      const existingModems = discoverModems(state);
+      if (existingModems.some(modem => modem.gateway === gateway)) {
           throw new Error('مودمی با این گیت‌وی از قبل ثبت شده است.');
       }
+      const conflicts = existingModems.find(modem => {
+          const existing = modem.cidr || chrCidr(modem.subnet);
+          return existing.contains(gateway) || cidr.contains(existing.host);
+      });
+      if (conflicts) throw new Error('شبکهٔ مودم جدید با شبکهٔ مودم ' + conflicts.gateway + ' هم‌پوشانی دارد.');
       const [interfaces, bridgePorts] = await Promise.all([
           apiList('/interface?.proplist=name,type,disabled,running'),
           apiList('/interface/bridge/port?.proplist=interface,bridge,disabled')
@@ -134,6 +140,7 @@ export function createProbe(ctx) {
       const tested = new Set();
       let hit = '';
       let address = '';
+      let addedAddressId = null;
       const tried = [];
       for (const row of ordered) {
           const iface = row.name;
@@ -198,6 +205,7 @@ export function createProbe(ctx) {
                   if (!present && !probeId) throw new Error('آدرس آزمایشی روی روتر پیدا نشد.');
                   hit = holdIface;
                   address = present?.address || source + '/' + cidr.prefix;
+                  addedAddressId = probeId;
               }
               tried.push(iface + ' با ' + source + (answered ? ' جواب داد' : ' جواب نداد'));
           } catch (error) {
@@ -224,7 +232,17 @@ export function createProbe(ctx) {
       }
       setChrDhcpStatus('مودم روی ' + hit + ' است. آدرس روی همین پورت می‌ماند…');
       const modem = modemRecord(gateway, hit, address);
-      await ensureModemPath(modem, { preserveDefault: true });
+      try {
+          await ensureModemPath(modem, { preserveDefault: true });
+      } catch (error) {
+          if (addedAddressId) {
+              try { await ctx.cleanupContext().deleteById('/ip/address', addedAddressId); }
+              catch (cleanupError) {
+                  throw new Error(error.message + ' · پاک‌سازی آدرس تازه ناموفق بود: ' + cleanupError.message);
+              }
+          }
+          throw error;
+      }
       return 'مودم ' + gateway + ' روی ' + hit + ' اضافه شد.';
   }
 

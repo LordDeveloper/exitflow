@@ -126,7 +126,15 @@ runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = D
         // WireGuard handshake and keep all modems idle on a shared CHR port.
         if (status === 'sampling' || status === 'idle' || now < state.next) continue;
         if (chosen) state.tried.add(runtime.modemKey(chosen));
-        const alternative = runtime.randomSmartIfaceModem(state.tried);
+        // A newly discovered modem starts without traffic evidence. Do not
+        // move live peers to an unverified path just because a modem was added.
+        const excluded = new Set(state.tried);
+        for (const candidate of runtime.ifaceModems) {
+            if (runtime.networkService.call('modemTraffic', [candidate, runtime.ifaceModems]).trafficStatus !== 'online') {
+                excluded.add(runtime.modemKey(candidate));
+            }
+        }
+        const alternative = runtime.randomSmartIfaceModem(excluded);
         if (!alternative) {
             state.tried.clear();
             state.next = now + 30000;

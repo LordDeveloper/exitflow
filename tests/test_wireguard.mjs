@@ -195,9 +195,17 @@ test('smart modem assigns a random route, stays online, and switches again on a 
   await runtime.monitorSmartIfaceModems(now, session);
   assert.equal(writes.length, 1, 'An idle shared-port modem is not an outage');
   states.set(second, 'upload-only');
+  states.set(third, 'sampling');
+  await runtime.monitorSmartIfaceModems(now, session);
+  assert.deepEqual(writes, [smart(second), smart(first)], 'Failover selects a modem with confirmed traffic');
+  policy.byIface.set(name, smart(second));
+  runtime.smartModemChecks.set(name, { next: 0, tried: new Set() });
+  writes.pop();
+  states.set(third, 'online');
   await runtime.monitorSmartIfaceModems(now, session);
   assert.deepEqual(writes, [smart(second), smart(third)]);
   await runtime.monitorSmartIfaceModems(now + 9000, session);
+  states.set(second, 'online');
   states.set(third, 'unreachable');
   await runtime.monitorSmartIfaceModems(now + 10000, session);
   assert.deepEqual(writes, [smart(second), smart(third), smart(second)],
@@ -1415,4 +1423,14 @@ test('modem power toggles only managed routes matching its gateway on shared Eth
     ['/ip/route/*1', 'PATCH', 'no'], ['/ip/route/*2', 'PATCH', 'no']
   ]);
   assert.equal(shared.disabled, undefined);
+});
+
+test('adding a modem with an overlapping WAN subnet is rejected before touching RouterOS', async () => {
+  const { chrCidr } = createDiscovery({ isIpv4 });
+  const probe = createProbe({
+    chrCidr,
+    discoverModems: () => [{ gateway: '192.168.1.1', cidr: chrCidr('192.168.1.254/16') }],
+    apiList: async () => assert.fail('Overlapping subnet must be rejected before querying RouterOS'),
+  });
+  await assert.rejects(() => probe.detectNewModem({}, '192.168.2.1/24'), /هم‌پوشانی/);
 });

@@ -4,14 +4,14 @@ export function createDiscovery(ctx) {
   const store = ctx.store;
   const { isTrue, isIpv4, ipOnly, apiList, apiFetch, normPrefix, assertId, ifacePolicyAddress, captureNetworkSession } = ctx;
 
-  async function readChrDhcp() {
+  async function readChrDhcp({ includeLeases = true } = {}) {
       if (!ctx.live.monitoring) throw new Error('ابتدا به CHR متصل شوید.');
       const [addresses, servers, interfaces, pools, leases, arp, networks, routes, nat, routingRules] = await Promise.all([
           apiList('/ip/address?.proplist=.id,address,interface,dynamic,disabled,invalid,comment'),
           apiList('/ip/dhcp-server?.proplist=.id,name,interface,disabled,invalid,address-pool,comment'),
           apiList('/interface?.proplist=name,type,disabled,running,slave'),
           apiList('/ip/pool?.proplist=.id,name,ranges,next-pool,comment'),
-          apiList('/ip/dhcp-server/lease?.proplist=.id,address,active-address,mac-address,active-mac-address,server,active-server,dynamic,status,host-name'),
+          includeLeases ? apiList('/ip/dhcp-server/lease?.proplist=.id,address,active-address,mac-address,active-mac-address,server,active-server,dynamic,status,host-name') : [],
           apiList('/ip/arp?.proplist=address,interface'),
           apiList('/ip/dhcp-server/network?.proplist=.id,address,gateway,dns-server,comment'),
           apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment,distance'),
@@ -58,20 +58,24 @@ export function createDiscovery(ctx) {
 
   async function probeModemGateways(state) {
       if (discoverModems(state).length) return state;
-      const targets = [];
+      const targets = new Map();
       for (const route of state.routes) {
           if (!isMainDefault(route)) continue;
           const parsed = parseRouteGateway(route);
-          if (!parsed?.iface || state.running.get(parsed.iface) === false) continue;
-          if (gatewayInArp(state, parsed.gateway, parsed.iface)) continue;
-          targets.push(parsed);
+          if (!parsed?.iface || !state.eligible.has(parsed.iface) || state.running.get(parsed.iface) === false
+              || gatewayInArp(state, parsed.gateway, parsed.iface)) continue;
+          if (!state.addresses.some(row => {
+              if (row.interface !== parsed.iface || ipOnly(row.address) === parsed.gateway) return false;
+              try { return chrCidr(row.address).contains(parsed.gateway); }
+              catch { return false; }
+          })) continue;
+          targets.set(parsed.gateway + '%' + parsed.iface, parsed);
+          if (targets.size === 2) break;
       }
-      if (!targets.length) return state;
-      for (const target of targets.slice(0, 2)) {
-          try {
-              await apiFetch('/ping', 'POST', { address: target.gateway, interface: target.iface, count: '1' }, 4000);
-          } catch { /* a timeout still leaves an ARP entry when the modem answered */ }
-      }
+      if (!targets.size) return state;
+      await Promise.allSettled([...targets.values()].map(({ gateway, iface }) =>
+          apiFetch('/ping', 'POST', { address: gateway, interface: iface, count: '1' }, 2500)
+      ));
       const [arp, routes] = await Promise.all([
           apiList('/ip/arp?.proplist=address,interface'),
           apiList('/ip/route?.proplist=.id,dst-address,routing-table,active,disabled,gateway,immediate-gw,comment')

@@ -11,9 +11,10 @@ export function createRuntime(ctx) {
       const session = captureNetworkSession();
       store.chrDhcpBusy = true;
       setNetworkStatus(modemAction ? 'در حال خواندن وضعیت مودم‌ها…' : 'در حال خواندن DHCP از CHR…', modemAction);
+      const names = action ? null : readModemNames().catch(() => undefined);
       let state;
       try {
-          state = await readChrDhcp();
+          state = await readChrDhcp({ includeLeases: !modemAction || Boolean(action) });
           session.assertCurrent();
           let message = action ? await action(state, ctx) : '';
           session.assertCurrent();
@@ -54,9 +55,7 @@ export function createRuntime(ctx) {
           store.networkAddStatus = error.message;
           return false;
       } finally {
-          if (session.isCurrent()) {
-              try { await readModemNames(); } catch { /* cards keep the previous names */ }
-          }
+          if (session.isCurrent()) await (names ?? readModemNames().catch(() => undefined));
           store.chrDhcpBusy = false;
           if (session.isCurrent()) renderChrDhcp(store.chrDhcpState);
           else publishNetwork();
@@ -227,7 +226,7 @@ export function createRuntime(ctx) {
       const session = captureNetworkSession();
       if (!ctx.live.monitoring || !await runChrDhcpAction(action, true)) return false;
       if (!session.isCurrent()) return false;
-      const loaded = await loadInterfacePanel();
+      const loaded = await loadInterfacePanel({ modems: discoverModems(store.chrDhcpState) });
       if (loaded && session.isCurrent()) renderChrDhcp(store.chrDhcpState);
       return loaded && session.isCurrent();
   }

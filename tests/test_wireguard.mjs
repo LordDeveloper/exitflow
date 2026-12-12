@@ -1,4 +1,4 @@
-import { isIpv4 } from '../frontend/src/shared/router/utilities.js';
+import { isIpv4, normPrefix } from '../frontend/src/shared/router/utilities.js';
 import { createLan } from '../frontend/src/features/network/lan.js';
 import { createProbe } from '../frontend/src/features/network/probe.js';
 import { createDiscovery } from '../frontend/src/features/network/discovery.js';
@@ -1065,4 +1065,34 @@ test('a new modem route cannot replace a configured default or reuse a conflicti
   routes.push({ ...writes[0][2], gateway: '192.168.2.1%ether1' });
   await assert.rejects(() => lan.ensureModemPath(modem, { preserveDefault: true }), /گیت‌وی/);
   assert.equal(writes.length, 1);
+});
+
+
+test('modem discovery skips unusable gateways and probes distinct candidates concurrently', async () => {
+  const started = [];
+  const finish = [];
+  const { probeModemGateways } = createDiscovery({
+    ipOnly, isIpv4, isTrue, normPrefix,
+    apiFetch: async (path, method, body, timeout) => {
+      assert.equal(path, '/ping');
+      assert.equal(method, 'POST');
+      assert.equal(timeout, 2500);
+      started.push(body.address);
+      await new Promise(resolve => finish.push(resolve));
+    },
+    apiList: async () => [],
+  });
+  const route = gateway => ({ 'dst-address': '0.0.0.0/0', gateway, active: 'false' });
+  const pending = probeModemGateways({
+    routes: ['192.168.9.1%ether9', '192.168.3.1%ether1', '192.168.1.1%ether1',
+      '192.168.1.1%ether1', '192.168.2.1%ether2'].map(route),
+    eligible: new Set(['ether1', 'ether2']),
+    running: new Map(),
+    addresses: [{ interface: 'ether1', address: '192.168.1.2/24' },
+      { interface: 'ether2', address: '192.168.2.2/24' }],
+    arp: [],
+  });
+  for (const resolve of finish) resolve();
+  assert.deepEqual(started, ['192.168.1.1', '192.168.2.1']);
+  await pending;
 });

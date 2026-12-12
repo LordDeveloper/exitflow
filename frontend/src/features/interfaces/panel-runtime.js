@@ -2,7 +2,7 @@ import { isTrue } from '../../shared/router/utilities.js';
 import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
 export function register(runtime) {
-runtime.loadInterfacePanel = async function loadInterfacePanel({ provisionDns = false } = {}, session = runtime.interfaceToolSession(null)) {
+runtime.loadInterfacePanel = async function loadInterfacePanel({ provisionDns = false, modems: knownModems } = {}, session = runtime.interfaceToolSession(null)) {
     if (!runtime.monitoring) {
         runtime.interfaceRows = [];
         runtime.uplinkStatus.textContent = 'ابتدا به روتر متصل شوید.';
@@ -15,9 +15,9 @@ runtime.loadInterfacePanel = async function loadInterfacePanel({ provisionDns = 
         if (!runtime.monitoring || runtime.getBaseUrl() !== router) return false;
         try {
             const [modems, policy] = await Promise.all([
-                runtime.readIfaceModems(session),
+                knownModems ?? runtime.readIfaceModems(session),
                 runtime.readIfaceModemPolicy(session),
-                runtime.readModemNames(session).catch(() => undefined)
+                knownModems ? undefined : runtime.readModemNames(session).catch(() => undefined)
             ]);
             runtime.assertInterfaceSession(session);
             runtime.ifaceModems = modems;

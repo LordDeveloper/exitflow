@@ -2,14 +2,15 @@ import { isTrue, markOf, assertId } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
 runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
-    updateDefault = true, repairModem = null, modems = runtime.ifaceModems, policy = runtime.ifaceModemPolicy
+    updateDefault = true, repairModem = null, targetName = null, modems = runtime.ifaceModems, policy = runtime.ifaceModemPolicy
 } = {}, session = runtime.interfaceToolSession(null)) {
     const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
     const fallback = runtime.modemByKey(modems, policy.fallback);
     if (!repairModem && updateDefault && fallback) await runtime.ensureRouterDefaultViaModem(fallback, {}, session);
     const uplinks = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name));
+    const targeted = repairModem || targetName;
     const names = new Set(uplinks.map(iface => iface.name));
-    for (const row of repairModem ? [] : (policy.mine || [])) {
+    for (const row of targeted ? [] : (policy.mine || [])) {
         const comment = String(row.comment || '');
         if (!comment.startsWith(runtime.IFACE_MODEM_PREFIX) || !row['.id']) continue;
         const ifaceName = comment.slice(runtime.IFACE_MODEM_PREFIX.length).trim().split(' ')[0];
@@ -22,6 +23,7 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
     const wanted = new Map();
     let portsChanged = false;
     for (const iface of uplinks) {
+        if (targetName && iface.name !== targetName) continue;
         const { modem } = runtime.resolvedIfaceModem(iface.name, modems, policy);
         if (!modem || !iface['.id'] || (repairModem && runtime.modemKey(modem) !== runtime.modemKey(repairModem))) continue;
         let port = Number(iface['listen-port']);
@@ -70,7 +72,7 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
     }
     for (const rule of repairModem ? [] : ours) {
         const name = String(rule.comment || '').slice(runtime.IFACE_MODEM_RULE.length);
-        if (!wanted.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
+        if ((!targetName || name === targetName) && !wanted.has(name) && rule['.id']) await deleteById('/ip/firewall/mangle', rule['.id']);
     }
     const outputRules = async () => (await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,comment,disabled'))
         .filter(rule => rule.chain === 'output' && !isTrue(rule.disabled));
@@ -79,7 +81,7 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
     const placed = await outputRules();
     const anchor = firstForeign(placed);
     if (anchor !== -1) {
-        const affected = rule => managed(rule) && (!repairModem || wanted.has(rule.comment.slice(runtime.IFACE_MODEM_RULE.length)));
+        const affected = rule => managed(rule) && (!targeted || wanted.has(rule.comment.slice(runtime.IFACE_MODEM_RULE.length)));
         const later = placed.slice(anchor + 1).filter(affected);
         for (const rule of later) {
             await apiFetch('/ip/firewall/mangle/move', 'POST', {
@@ -95,5 +97,22 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
         }
     }
     return portsChanged;
+};
+
+runtime.applyProvisionedPeerModem = async function applyProvisionedPeerModem(name, session) {
+    const policy = await runtime.readIfaceModemPolicy(session);
+    if (!policy.fallback && !policy.byIface.get(name)) return;
+    let modems = runtime.ifaceModems;
+    if (!runtime.resolvedIfaceModem(name, modems, policy).modem) modems = await runtime.readIfaceModems(session);
+    if (!runtime.resolvedIfaceModem(name, modems, policy).modem) {
+        throw new Error('مودم خروجی Peer روی روتر پیدا نشد.');
+    }
+    const [interfaces] = await runtime.readUplinks(session);
+    const iface = interfaces.find(row => row.name === name);
+    if (!iface) throw new Error('اینترفیس Peer روی روتر پیدا نشد.');
+    const port = iface['listen-port'];
+    const portBefore = interfaces.some(row => row !== iface && Number(row['listen-port']) === Number(port)) ? '' : port;
+    const changed = await runtime.reconcileIfaceModems(interfaces, { updateDefault: false, targetName: name, modems, policy }, session);
+    if (changed) await runtime.restartAfterModemChange(iface, session, portBefore);
 };
 }

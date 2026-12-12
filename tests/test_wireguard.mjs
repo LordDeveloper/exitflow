@@ -1,3 +1,5 @@
+import { register as modemReconciliation } from '../frontend/src/features/interfaces/modem-reconciliation.js';
+import { register as modemEgress } from '../frontend/src/features/interfaces/modem-egress.js';
 import { isIpv4, normPrefix } from '../frontend/src/shared/router/utilities.js';
 import { createLan } from '../frontend/src/features/network/lan.js';
 import { createProbe } from '../frontend/src/features/network/probe.js';
@@ -160,7 +162,7 @@ test('smart modem assigns a random route, stays online, and switches again on a 
     smartModemChecks: new Map(), monitoring: true, isLive: true,
     interfaceToolSession: () => session, assertInterfaceSession: value => assert.equal(value, session),
     getBaseUrl: () => 'router-a', runInterfaceAction: async action => action(),
-    loadInterfacePanel: async () => {}, showRelayToast() {}, modemDisplayName: modem => modem.iface,
+    publishInterfaces() {}, showRelayToast() {}, modemDisplayName: modem => modem.iface,
     networkService: { call: (method, [modem]) => {
       assert.equal(method, 'modemTraffic');
       return { trafficStatus: states.get(modem) };
@@ -1095,4 +1097,79 @@ test('modem discovery skips unusable gateways and probes distinct candidates con
   for (const resolve of finish) resolve();
   assert.deepEqual(started, ['192.168.1.1', '192.168.2.1']);
   await pending;
+});
+
+
+test('Peer modem reconciliation repairs only the requested interface and keeps other policies', async () => {
+  const other = { '.id': '*1', chain: 'output', action: 'mark-routing', comment: 'modem other' };
+  const writes = [];
+  const modem = { gateway: '192.168.1.1', iface: 'ether1' };
+  const policy = { fallback: '192.168.1.1%ether1', mine: [], byIface: new Map() };
+  const runtime = {
+    IFACE_MODEM_RULE: 'modem ', modemByKey: () => modem, modemTableName: () => 'wan1',
+    interfaceRequests: () => ({
+      apiList: async () => [other], apiFetch: async (...args) => { writes.push(args); },
+      deleteById: async () => assert.fail('Unexpected deletion'),
+    }),
+    ensureModemEgress: async value => assert.equal(value, modem),
+    restartAfterModemChange: async iface => assert.equal(iface.name, 'target'),
+    readIfaceModemPolicy: async () => policy, ifaceModems: [modem],
+    readUplinks: async () => [[{ '.id': '*2', name: 'target', 'listen-port': '55555' },
+      { '.id': '*3', name: 'other', 'listen-port': '55556' }]],
+  };
+  modemSelection(runtime);
+  modemReconciliation(runtime);
+  await runtime.applyProvisionedPeerModem('target', {});
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][2]['src-port'], '55555');
+  assert.equal(writes[0][2]['new-routing-mark'], 'wan1');
+});
+
+test('modem NAT moves before generic masquerade by internal ID and stays there on retry', async () => {
+  const writes = [];
+  const modem = { gateway: '192.168.1.1', iface: 'ether1', chrAddress: '192.168.1.2' };
+  const cache = {
+    routes: [{ 'routing-table': 'wan', 'dst-address': '0.0.0.0/0', gateway: '192.168.1.1%ether1', 'pref-src': modem.chrAddress }],
+    rules: [{ '.id': '*1', action: 'lookup', table: 'wan', 'routing-mark': 'wan', comment: 'Exitflow iface modem mark: wan' }],
+    nats: [{ '.id': '*2', chain: 'srcnat', action: 'masquerade' },
+      { '.id': '*3', chain: 'srcnat', action: 'src-nat', 'out-interface': 'ether1', 'routing-mark': 'wan',
+        'to-addresses': modem.chrAddress, comment: 'Exitflow modem egress: 192.168.1.1' }],
+  };
+  const runtime = {
+    ensureFibTable: async () => {}, modemTableName: () => 'wan', parseRouteGateway: () => modem,
+    interfaceRequests: () => ({ apiFetch: async (...args) => { writes.push(args); } }),
+  };
+  modemEgress(runtime);
+  await runtime.ensureModemEgress(modem, cache, {});
+  await runtime.ensureModemEgress(modem, cache, {});
+  assert.deepEqual(writes, [['/ip/firewall/nat/move', 'POST', { numbers: '*3', destination: '*2' }]]);
+});
+
+
+test('switching several Peer modems reads connections once and clears only their UDP flows', async () => {
+  const reads = [];
+  const writes = [];
+  const peer = { interface: 'a', 'endpoint-address': '198.51.100.1', 'endpoint-port': '51820' };
+  const flow = { '.id': '*A', protocol: 'udp', 'src-address': '192.168.1.2:55555', 'dst-address': '198.51.100.1:51820' };
+  const runtime = {
+    wireguardPeersPath: '/peers', isUdpProtocol: value => value === 'udp', assertInterfaceSession() {},
+    interfaceRequests: () => ({
+      apiList: async path => {
+        reads.push(path);
+        if (path.startsWith('/peers?')) return [peer];
+        if (path.startsWith('/ip/address?')) return [{ address: '192.168.1.2/24' }];
+        return [flow, { ...flow, '.id': '*B', 'dst-address': '198.51.100.1:443' }];
+      },
+      apiFetch: async (path, method, body) => { writes.push([path, method, body]); },
+      deleteById: async (path, id) => { writes.push([path, 'DELETE', id]); },
+    }),
+  };
+  restart(runtime);
+  assert.deepEqual(await runtime.restartAfterModemChanges([
+    { iface: { '.id': '*1', name: 'a', 'listen-port': '55555' } },
+    { iface: { '.id': '*2', name: 'b', 'listen-port': '55556' } },
+  ], {}), []);
+  assert.equal(reads.filter(path => path.startsWith('/ip/firewall/connection?')).length, 1);
+  assert.deepEqual(writes.filter(([, method]) => method === 'DELETE'), [['/ip/firewall/connection', 'DELETE', '*A']]);
+  assert.deepEqual(writes.slice(-2).map(([, , body]) => body.disabled), ['false', 'false']);
 });

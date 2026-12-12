@@ -54,6 +54,7 @@ runtime.sstpService = createSstpService({
           parseExitConfig: (...args) => runtime.parseExitConfig(...args),
           isNewWireguardInterface: (...args) => runtime.isNewWireguardInterface(...args),
           applyExitConfig: (...args) => runtime.applyExitConfig(...args),
+          applyProvisionedPeerModem: (...args) => runtime.applyProvisionedPeerModem(...args),
           ensurePeerDataPath: (...args) => runtime.ensurePeerDataPath(...args),
           parseWireGuardAddress: (...args) => runtime.parseWireGuardAddress(...args),
           validateInterfaceName: (...args) => runtime.validateInterfaceName(...args),

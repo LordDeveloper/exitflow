@@ -47,23 +47,22 @@ runtime.chooseSmartIfaceModem = async function chooseSmartIfaceModem(router, exc
 
 runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, previous, router, changeRoute = true, session = runtime.interfaceToolSession(null)) {
     runtime.assertInterfaceSession(session);
-    const [interfaces] = await runtime.readUplinks(session);
+    const [[interfaces], policy] = await Promise.all([runtime.readUplinks(session), runtime.readIfaceModemPolicy(session)]);
     if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
     const iface = interfaces.find(item => item.name === name);
     if (!iface) throw new Error('اینترفیس در روتر پیدا نشد.');
     const port = iface['listen-port'];
     const portBefore = interfaces.some(item => item !== iface && item['listen-port'] === port) ? '' : port || '';
-    const policy = await runtime.readIfaceModemPolicy(session);
     runtime.assertInterfaceSession(session);
     if ((policy.byIface.get(name) || '') !== previous) throw new Error('انتخاب مودم قبلاً تغییر کرده است.');
     if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
-    const oldModem = runtime.resolvedIfaceModem(name).modem;
+    const oldModem = runtime.resolvedIfaceModem(name, runtime.ifaceModems, policy).modem;
     await runtime.writeIfaceModemEntry('iface', name, key, session);
     try {
         const nextPolicy = await runtime.readIfaceModemPolicy(session);
         runtime.assertInterfaceSession(session);
         runtime.ifaceModemPolicy = nextPolicy;
-        if (changeRoute) await runtime.reconcileIfaceModems(interfaces, { updateDefault: false }, session);
+        if (changeRoute) await runtime.reconcileIfaceModems(interfaces, { updateDefault: false, targetName: name }, session);
     } catch (error) {
         runtime.assertInterfaceSession(session);
         if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw error;
@@ -72,7 +71,7 @@ runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, pr
             const restoredPolicy = await runtime.readIfaceModemPolicy(session);
             runtime.assertInterfaceSession(session);
             runtime.ifaceModemPolicy = restoredPolicy;
-            if (changeRoute) await runtime.reconcileIfaceModems(interfaces, { updateDefault: false }, session);
+            if (changeRoute) await runtime.reconcileIfaceModems(interfaces, { updateDefault: false, targetName: name }, session);
         } catch (rollback) {
             throw new Error(error.message + ' · بازگردانی مسیر قبلی ناموفق بود: ' + rollback.message);
         }
@@ -125,7 +124,7 @@ runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = D
             await runtime.runInterfaceAction(async () => {
                 if (!runtime.isLive || runtime.ifaceModemPolicy.byIface.get(name) !== previous) return false;
                 await runtime.saveIfaceModemChoice(name, runtime.SMART_MODEM_PREFIX + runtime.modemKey(alternative), previous, router, true, session);
-                await runtime.loadInterfacePanel({}, session);
+                runtime.publishInterfaces();
                 runtime.showRelayToast('مودم خروجی · ' + name, 'مسیر به ' + runtime.modemDisplayName(alternative) + ' تغییر کرد.');
             });
         } finally {

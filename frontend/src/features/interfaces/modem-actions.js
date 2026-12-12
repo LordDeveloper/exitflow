@@ -19,17 +19,12 @@ runtime.setDefaultModemFromCard = async function setDefaultModemFromCard(modem, 
     await runtime.writeIfaceModemEntry('default', '', key, session);
     runtime.ifaceModemPolicy = await runtime.readIfaceModemPolicy(session);
     await runtime.reconcileIfaceModems(interfaces, {}, session);
-    const failed = [];
-    for (const iface of interfaces) {
-        runtime.assertInterfaceSession(session);
+    const changes = interfaces.filter(iface => {
         const old = oldPaths.get(iface.name);
         const { modem } = runtime.resolvedIfaceModem(iface.name);
-        if (old && old.key !== (modem ? runtime.modemKey(modem) : '')) {
-            try { await runtime.restartAfterModemChange(iface, session, old.port || ''); }
-            catch (error) { failed.push(iface.name + ' · ' + error.message); }
-        }
-    }
-    return failed;
+        return old && old.key !== (modem ? runtime.modemKey(modem) : '');
+    }).map(iface => ({ iface, portBefore: oldPaths.get(iface.name).port || '' }));
+    return runtime.restartAfterModemChanges(changes, session);
 };
 
 runtime.changeInterfaceModem = async function changeInterfaceModem(name, choice, session = runtime.interfaceToolSession(null)) {
@@ -54,7 +49,7 @@ runtime.changeInterfaceModem = async function changeInterfaceModem(name, choice,
             if (choice === runtime.SMART_MODEM_OPTION) {
                 runtime.smartModemChecks.set(name, { next: Date.now() + 8000, tried: new Set() });
             }
-            await runtime.loadInterfacePanel({}, session);
+            runtime.publishInterfaces();
             runtime.showRelayToast(heading, runtime.ifaceModemNote(name));
         } catch (error) {
             runtime.showRelayToast(heading, error.message, true);

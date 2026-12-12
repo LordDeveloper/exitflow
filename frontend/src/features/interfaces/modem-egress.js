@@ -3,7 +3,17 @@ import { isTrue, ipOnly, normPrefix, assertId } from '../../shared/router/utilit
 export function register(runtime) {
 runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, session = runtime.interfaceToolSession(null)) {
     const { apiFetch, apiList } = runtime.interfaceRequests(session);
-    const movePinned = (path, id) => runtime.moveItem(path, id, session);
+    const moveBefore = async (path, rows, row, matches) => {
+        if (!row?.['.id']) throw new Error('قانون مودم خروجی روی روتر پیدا نشد.');
+        const position = rows.findIndex(item => item['.id'] === row['.id']);
+        const anchor = rows.findIndex(item => !isTrue(item.disabled) && matches(item));
+        if (anchor < 0 || position <= anchor) return;
+        await apiFetch(path + '/move', 'POST', {
+            numbers: assertId(row['.id']), destination: assertId(rows[anchor]['.id'])
+        });
+        rows.splice(position, 1);
+        rows.splice(anchor, 0, row);
+    };
     const addPinned = async (path, body) => {
         try { return await apiFetch(path, 'PUT', body); }
         catch (error) { if (!/already/i.test(error.message)) throw error; return null; }
@@ -66,9 +76,7 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
         || rule['routing-mark'] !== table || (rule.table || rule['routing-table']) !== table) {
         await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', ruleBody);
     }
-    if (rule?.['.id']) {
-        try { await movePinned('/routing/rule', rule['.id']); } catch { /* a later rule still matches this mark */ }
-    }
+    await moveBefore('/routing/rule', cache.rules, rule, row => !row['routing-mark'] || row['routing-mark'] === table);
     if (!modem.chrAddress) return table;
     if (!cache.nats) {
         cache.nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,routing-mark,to-addresses,disabled,src-address,dst-address,comment');
@@ -87,10 +95,10 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
         || nat['out-interface'] !== modem.iface || nat['to-addresses'] !== modem.chrAddress || isTrue(nat.disabled))) {
         await apiFetch('/ip/firewall/nat/' + assertId(nat['.id']), 'PATCH', natBody);
     }
-    const placed = cache.nats.find(row => row.chain === 'srcnat' && row.comment === natComment && row['.id']);
-    if (placed?.['.id']) {
-        try { await movePinned('/ip/firewall/nat', placed['.id']); } catch { /* client NAT stays ahead when it already matched */ }
-    }
+    const placed = cache.nats.find(row => row.comment === natComment);
+    await moveBefore('/ip/firewall/nat', cache.nats, placed, row => row.chain === 'srcnat'
+        && (!row['out-interface'] || row['out-interface'] === modem.iface)
+        && (!row['routing-mark'] || row['routing-mark'] === table));
     return table;
 };
 }

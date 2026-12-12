@@ -293,9 +293,12 @@ export function createLan(ctx) {
       if (!tables.some(row => row.name === table)) {
           await apiFetch('/routing/table', 'PUT', { name: table, fib: 'yes' });
       }
-      const routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,pref-src,active,disabled');
+      const routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,pref-src,active,disabled,comment');
       const gateway = modem.gateway + '%' + modem.iface;
       const dedicated = routes.find(row => row['routing-table'] === table && row['dst-address'] === '0.0.0.0/0');
+      if (dedicated?.comment === 'Exitflow paused modem: ' + modem.gateway && isTrue(dedicated.disabled)) {
+          throw new Error('ابتدا مودم را فعال کنید.');
+      }
       if (preserveDefault && dedicated && String(dedicated.gateway || '') !== gateway) {
           throw new Error('گیت‌وی انتخاب‌شده از قبل در یک مسیر اختصاصی ثبت شده است.');
       }

@@ -114,7 +114,7 @@ export function ModemsPanel() {
       }}>{modem.name}</button></div><div className="card-header-badges">
         <span className="badge" data-traffic-status={modem.trafficStatus}
           title={modem.trafficStatus === 'upload-only' ? 'در نمونهٔ فعلی فقط آپلود ثبت شده است.' : undefined}>
-          {modemStatusLabels[modem.trafficStatus]}</span>
+          {modem.enabled ? modemStatusLabels[modem.trafficStatus] : 'غیرفعال'}</span>
         {modem.selected && <span className="badge">مودم پیش‌فرض</span>}
       </div></header>
       <div className="relay-meta" dir="ltr">{modem.subnet}</div><div className="relay-metrics">{[[modem.port, 'پورت مودم'], [modem.gateway, 'گیت‌وی'], [modem.address, 'آدرس CHR'], [modem.dhcpEgress ? 'فعال' : '—', 'خروجی DHCP']].map(([value, label]) => <div key={label}><strong dir="ltr">{value}</strong><span>{label}</span></div>)}</div>
@@ -123,7 +123,9 @@ export function ModemsPanel() {
         <div><strong>{modem.clients.length}</strong><span>کلاینت‌های متصل</span></div>
         <div><strong>{modem.interfaces.length}</strong><span>اینترفیس‌های متصل</span></div>
       </div>
-      <footer className="relay-actions">{([
+      <footer className="relay-actions"><button type="button" className="relay-icon" title={modem.enabled ? 'غیرفعال کردن مودم' : 'فعال کردن مودم'}
+        aria-label={modem.enabled ? 'غیرفعال کردن مودم' : 'فعال کردن مودم'} aria-pressed={modem.enabled} disabled={disabled}
+        onClick={() => action('toggle', modem.key)}><Icon name="power" /></button>{([
         ['ping', 'continuous', 'پینگ با تعداد'],
         ['trace', 'trace', 'MTR'],
         ['diagnose', 'alert', 'عیب‌یابی مودم'],

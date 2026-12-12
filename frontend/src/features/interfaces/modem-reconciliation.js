@@ -6,7 +6,7 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
 } = {}, session = runtime.interfaceToolSession(null)) {
     const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
     const fallback = runtime.modemByKey(modems, policy.fallback);
-    if (!repairModem && updateDefault && fallback) await runtime.ensureRouterDefaultViaModem(fallback, {}, session);
+    if (!repairModem && updateDefault && fallback && !fallback.disabled) await runtime.ensureRouterDefaultViaModem(fallback, {}, session);
     const uplinks = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name));
     const targeted = repairModem || targetName;
     const names = new Set(uplinks.map(iface => iface.name));

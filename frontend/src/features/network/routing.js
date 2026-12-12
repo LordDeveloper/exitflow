@@ -125,7 +125,7 @@ export function createRouting(ctx) {
   }
 
   async function withModemProbe(modem, target, run) {
-      if (!ctx.live.monitoring || !modem.iface || !isIpv4(modem.gateway) || !isIpv4(modem.chrAddress) || !isIpv4(target)) {
+      if (!ctx.live.monitoring || modem.disabled || !modem.iface || !isIpv4(modem.gateway) || !isIpv4(modem.chrAddress) || !isIpv4(target)) {
           throw new Error('آدرس مقصد، آدرس CHR یا گیت‌وی مودم معتبر نیست.');
       }
       const session = ctx.connection;
@@ -139,7 +139,7 @@ export function createRouting(ctx) {
       store.activeModemPingSources.add(source);
       let tableId;
       let routeId;
-      const rule = { path: '/routing/rule', key: 'comment', value: table, id: null };
+      const rule = { path: '/ip/firewall/mangle', key: 'comment', value: table, id: null };
       let routeAttempted = false;
       let ruleAttempted = false;
       let failure;
@@ -179,8 +179,26 @@ export function createRouting(ctx) {
           if (!active) throw new Error('گیت‌وی ' + modem.gateway + ' روی ' + modem.iface + ' در FIB فعال نشد.');
           stage = 'اجرای تست از مودم';
           let fallback = false;
+          const output = asList(await router('/ip/firewall/mangle?chain=output&.proplist=chain,action,disabled'));
+          const needsPriority = output.some(row => row.chain === 'output' && !isTrue(row.disabled)
+              && ['mark-routing', 'jump', 'accept', 'return'].includes(row.action));
+          const pinOutput = async (protocol) => {
+              if (ruleAttempted) return;
+              ruleAttempted = true;
+              const dst = target + '/32';
+              rule.id = asId(await router(rule.path, 'PUT', {
+                  'src-address': modem.chrAddress + '/32', 'dst-address': dst, disabled: 'no',
+                  chain: 'output', action: 'mark-routing', 'new-routing-mark': table,
+                  protocol, passthrough: 'no', comment: table
+              }));
+              await placeFirstRouterRule(router, rule, row => row.chain === 'output'
+                  && (!/^ef-ping-[0-9a-f]+$/.test(row.comment || '') || row['dst-address'] !== dst
+                      || ipOnly(row['src-address']) === modem.chrAddress));
+          };
           const send = async (path, fields, timeout) => {
               const body = { ...fields, address: target, 'src-address': modem.chrAddress };
+              const protocol = fields.protocol || 'icmp';
+              if (needsPriority) await pinOutput(protocol);
               if (!fallback) {
                   try {
                       const response = asList(await router(path, 'POST', { ...body, 'routing-table': table }, timeout));
@@ -189,15 +207,7 @@ export function createRouting(ctx) {
                   } catch (error) {
                       if (!tableRejected.test(error.message) && !/routing-table/i.test(error.message)) throw error;
                   }
-                  ruleAttempted = true;
-                  const dst = target + '/32';
-                  rule.id = asId(await router(rule.path, 'PUT', {
-                      'src-address': modem.chrAddress + '/32', 'dst-address': dst, disabled: 'no',
-                      action: 'lookup-only-in-table', table, comment: table
-                  }));
-                  await placeFirstRouterRule(router, rule, row =>
-                      !/^ef-ping-[0-9a-f]+$/.test(row.comment || '') || row['dst-address'] !== dst
-                      || ipOnly(row['src-address']) === modem.chrAddress);
+                  await pinOutput(protocol);
                   fallback = true;
               }
               return asList(await router(path, 'POST', body, timeout));
@@ -324,6 +334,53 @@ export function createRouting(ctx) {
       });
   }
 
+  async function toggleModem(state, requested) {
+      const current = modemByKey(discoverModems(state), modemKey(requested));
+      if (!current) throw new Error('مودم روی روتر پیدا نشد.');
+      const gateway = current.gateway + '%' + current.iface;
+      const table = modemTableName(current.gateway);
+      const paused = 'Exitflow paused modem: ' + current.gateway;
+      const pausedMain = 'Exitflow paused main: ' + gateway;
+      const primary = state.routes.filter(row => normPrefix(row['dst-address']) === '0.0.0.0/0'
+          && (row['routing-table'] || 'main') === 'main'
+          && parseGatewayMatches(row, current));
+      const managedMain = primary.find(row => row.comment === (current.disabled ? pausedMain : 'Internet via modem'));
+      const dedicated = state.routes.filter(row => row['routing-table'] === table
+          && normPrefix(row['dst-address']) === '0.0.0.0/0' && row.gateway === gateway);
+      const owned = row => [paused, 'Exitflow iface modem: ' + current.gateway, 'Exitflow DHCP Internet: ' + current.gateway].includes(row.comment);
+      const route = dedicated.find(row => row.comment === paused) || dedicated.find(row => owned(row) && !isTrue(row.disabled));
+      if (!route || (current.disabled && route.comment !== paused)) throw new Error('مسیر اختصاصی مدیریت‌شدهٔ مودم پیدا نشد.');
+      if (!current.disabled && (dedicated.some(row => row !== route && !isTrue(row.disabled)) ||
+          primary.some(row => row !== managedMain && !isTrue(row.disabled)))) {
+          throw new Error('این مودم مسیر فعال دیگری دارد. ابتدا مسیر تکراری یا خارج از مدیریت ExitFlow را بررسی کنید.');
+      }
+      if (!current.disabled && managedMain && !isTrue(managedMain.disabled)
+          && !await confirmPanel('مسیر پیش‌فرض این مودم غیرفعال می‌شود و ممکن است اینترنت قطع شود. ادامه می‌دهید؟',
+              { title: 'غیرفعال کردن مودم پیش‌فرض', acceptLabel: 'غیرفعال کردن', destructive: true })) return '';
+      const patchRoute = (row, fields) => apiFetch('/ip/route/' + assertId(row['.id']), 'PATCH', fields);
+      const previous = { comment: route.comment, disabled: isTrue(route.disabled) ? 'yes' : 'no' };
+      await patchRoute(route, current.disabled
+          ? { comment: 'Exitflow iface modem: ' + current.gateway, disabled: 'no' }
+          : { comment: paused, disabled: 'yes' });
+      try {
+          if (managedMain && (current.disabled || !isTrue(managedMain.disabled))) {
+              await patchRoute(managedMain, current.disabled
+                  ? { comment: 'Internet via modem', disabled: 'no' }
+                  : { comment: pausedMain, disabled: 'yes' });
+          }
+      } catch (error) {
+          ctx.captureNetworkSession().assertCurrent();
+          await patchRoute(route, previous);
+          throw error;
+      }
+      return modemDisplayName(current) + (current.disabled ? ' فعال شد.' : ' غیرفعال شد.');
+  }
+
+  function parseGatewayMatches(row, modem) {
+      const parsed = ctx.parseRouteGateway(row);
+      return parsed?.gateway === modem.gateway && (!parsed.iface || parsed.iface === modem.iface);
+  }
+
   async function repairModemSetup(state, modem) {
       const modems = discoverModems(state);
       const current = modemByKey(modems, modemKey(modem));
@@ -373,5 +430,5 @@ export function createRouting(ctx) {
       return 'تنظیمات خروجی «' + label + '» بازسازی شد. پینگ اینترنت: ' + result.received + ' پاسخ.';
   }
 
-  return { syncModemGatewayAccess, useDefaultModem, placeFirstRouterRule, pingModemInternet, runModemDiagnostic, repairModemSetup };
+  return { syncModemGatewayAccess, useDefaultModem, placeFirstRouterRule, pingModemInternet, runModemDiagnostic, toggleModem, repairModemSetup };
 }

@@ -246,7 +246,8 @@ export function createDiscovery(ctx) {
       }
       for (const route of state.routes) {
           const comment = String(route.comment || '');
-          if (!comment.startsWith('Exitflow DHCP Internet:') && !comment.startsWith('Exitflow iface modem:')) continue;
+          if (!comment.startsWith('Exitflow DHCP Internet:') && !comment.startsWith('Exitflow iface modem:')
+              && !comment.startsWith('Exitflow paused modem: ')) continue;
           const parsed = parseRouteGateway(route);
           if (!parsed?.gateway || !parsed.iface || !state.eligible.has(parsed.iface)) continue;
           const address = state.addresses.find(row => {
@@ -270,7 +271,12 @@ export function createDiscovery(ctx) {
               seen: gatewayInArp(state, parsed.gateway, parsed.iface)
           });
       }
-      return [...found.values()];
+      return [...found.values()].map(modem => ({
+          ...modem,
+          disabled: state.routes.some(route => route.comment === 'Exitflow paused modem: ' + modem.gateway
+              && route['routing-table'] === modemTableName(modem.gateway)
+              && route.gateway === modem.gateway + '%' + modem.iface && isTrue(route.disabled))
+      }));
   }
 
   function modemServerName(gateway) {

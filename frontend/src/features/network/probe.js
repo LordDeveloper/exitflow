@@ -160,9 +160,28 @@ export function createProbe(ctx) {
               if (present) {
                   source = chrCidr(present.address).host;
               } else {
-                  const occupied = new Set(fresh.map(item => ipOnly(item.address)));
+                  const arp = await apiList('/ip/arp?.proplist=address,interface,mac-address');
+                  const occupied = new Set([
+                      ...fresh.map(item => ipOnly(item.address)),
+                      ...arp.filter(item => item.interface === holdIface && item['mac-address']).map(item => ipOnly(item.address))
+                  ]);
                   if (host) occupied.add(host);
-                  source = pickProbeAddress(cidr, gateway, occupied);
+                  // The same LAN may already use .254 on a device outside CHR.
+                  for (let attempt = 0; attempt < 4; attempt++) {
+                      const candidate = pickProbeAddress(cidr, gateway, occupied);
+                      const reply = await apiFetch('/ping', 'POST', { address: candidate, interface: holdIface,
+                          'arp-ping': 'yes', count: '1' }, 2500).catch(error => {
+                          ctx.captureNetworkSession().assertCurrent();
+                          if (/unknown|not supported|invalid argument|timeout|زمان اتصال/i.test(error.message)) return [];
+                          throw error;
+                      });
+                      if (!pingAnswered(reply)) {
+                          source = candidate;
+                          break;
+                      }
+                      occupied.add(candidate);
+                  }
+                  if (!source) throw new Error('آدرس آزاد برای CHR پیدا نشد.');
                   setChrDhcpStatus('آدرس موقت ' + source + '/' + cidr.prefix + ' روی ' + holdIface + ' ساخته می‌شود…');
                   probeSource = source;
                   probeId = await addProbeAddress(holdIface, source, cidr.prefix);

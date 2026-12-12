@@ -1,8 +1,8 @@
 import { isIpv4, isTrue } from '../../shared/router/utilities.js';
 
 export function defaultIfaceModem(modems, saved) {
-    if (saved) return saved;
-    const active = modems.filter(modem => modem.mainDefault)
+    if (saved && !saved.disabled) return saved;
+    const active = modems.filter(modem => !modem.disabled && modem.mainDefault)
         .sort((a, b) => (a.mainDefaultDistance ?? 1) - (b.mainDefaultDistance ?? 1));
     if (active.length > 1 && (active[0].mainDefaultDistance ?? 1) === (active[1].mainDefaultDistance ?? 1)) return null;
     return active[0] || null;
@@ -39,7 +39,7 @@ runtime.selectedModemKey = function selectedModemKey(key) {
 runtime.chooseSmartIfaceModem = async function chooseSmartIfaceModem(router, excluded, session = runtime.interfaceToolSession(null)) {
     let best;
     for (const modem of [...runtime.ifaceModems]) {
-        if (excluded.has(runtime.modemKey(modem))) continue;
+        if (modem.disabled || excluded.has(runtime.modemKey(modem))) continue;
         runtime.assertInterfaceSession(session);
         if (!runtime.monitoring || runtime.getBaseUrl() !== router) return null;
         const result = await runtime.pingModemInternet(modem, true, session);
@@ -102,7 +102,7 @@ runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, pr
 };
 
 runtime.randomSmartIfaceModem = function randomSmartIfaceModem(excluded = new Set()) {
-    const choices = runtime.ifaceModems.filter(modem => !excluded.has(runtime.modemKey(modem)));
+    const choices = runtime.ifaceModems.filter(modem => !modem.disabled && !excluded.has(runtime.modemKey(modem)));
     return choices[Math.floor(Math.random() * choices.length)];
 };
 
@@ -152,7 +152,7 @@ runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = D
 
 runtime.resolvedIfaceModem = function resolvedIfaceModem(name, modems = runtime.ifaceModems, policy = runtime.ifaceModemPolicy) {
     const chosen = policy.byIface.get(name) || '';
-    const explicit = runtime.modemByKey(modems, runtime.selectedModemKey(chosen));
+    const explicit = runtime.modemByKey(modems.filter(modem => !modem.disabled), runtime.selectedModemKey(chosen));
     const fallback = defaultIfaceModem(modems, runtime.modemByKey(modems, policy.fallback));
     if (chosen && chosen !== runtime.SMART_MODEM_PREFIX + runtime.SMART_MODEM_DEFAULT && !explicit) return { modem: fallback, missing: true };
     return { modem: explicit || fallback, missing: false };

@@ -40,7 +40,7 @@ runtime.changeInterfaceModem = async function changeInterfaceModem(name, choice,
                 const modem = runtime.randomSmartIfaceModem();
                 if (!modem) throw new Error('مودمی برای انتخاب هوشمند پیدا نشد.');
                 key = runtime.SMART_MODEM_PREFIX + runtime.modemKey(modem);
-            } else if (choice && !runtime.modemByKey(runtime.ifaceModems, choice)) {
+            } else if (choice && !runtime.modemByKey(runtime.ifaceModems.filter(modem => !modem.disabled), choice)) {
                 throw new Error('این مودم الان در دسترس نیست.');
             }
             if (!runtime.monitoring || runtime.getBaseUrl() !== router) return false;

@@ -1370,6 +1370,7 @@ test('modem probes wait for the selected gateway FIB route, then clean up only p
         checks++;
         return [{ comment: table, active: checks > 1, 'immediate-gw': '192.168.2.1%ether1' }];
       }
+      if (path.startsWith('/ip/firewall/mangle?')) return [];
       writes.push([path, method, fields]);
       return [{ address: '8.8.8.8', loss: '0%' }];
     },
@@ -1383,4 +1384,35 @@ test('modem probes wait for the selected gateway FIB route, then clean up only p
   }]]);
   assert.ok(reports.some(line => line.includes('8.8.8.8')));
   assert.deepEqual(cleanup, [['/ip/route/*2', 'DELETE'], ['/routing/table/*1', 'DELETE']]);
+});
+
+test('modem power toggles only managed routes matching its gateway on shared Ethernet', async () => {
+  const modem = { gateway: '192.168.1.1', iface: 'ether1', disabled: false };
+  const shared = { '.id': '*3', 'dst-address': '0.0.0.0/0', gateway: '192.168.2.1%ether1', 'routing-table': 'wan2' };
+  const routes = [
+    { ...shared, '.id': '*1', gateway: '192.168.1.1%ether1', 'routing-table': 'wan1', comment: 'Exitflow iface modem: 192.168.1.1' },
+    { ...shared, '.id': '*2', gateway: '192.168.1.1%ether1', 'routing-table': 'main', comment: 'Internet via modem' },
+    shared,
+  ];
+  const writes = [];
+  const routing = createRouting({
+    discoverModems: () => [modem], modemByKey: () => modem, modemKey: value => value.gateway + '%' + value.iface,
+    modemTableName: () => 'wan1', modemDisplayName: () => 'UTEL', parseRouteGateway: row => {
+      const [gateway, iface] = row.gateway.split('%');
+      return { gateway, iface };
+    },
+    normPrefix, isTrue, assertId, confirmPanel: async () => true,
+    apiFetch: async (path, method, fields) => {
+      writes.push([path, method, fields.disabled]);
+      Object.assign(routes.find(row => path.endsWith(row['.id'])), fields);
+    },
+  });
+  await routing.toggleModem({ routes }, modem);
+  modem.disabled = true;
+  await routing.toggleModem({ routes }, modem);
+  assert.deepEqual(writes, [
+    ['/ip/route/*1', 'PATCH', 'yes'], ['/ip/route/*2', 'PATCH', 'yes'],
+    ['/ip/route/*1', 'PATCH', 'no'], ['/ip/route/*2', 'PATCH', 'no']
+  ]);
+  assert.equal(shared.disabled, undefined);
 });

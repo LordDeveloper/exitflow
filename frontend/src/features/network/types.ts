@@ -15,6 +15,7 @@ export interface ModemCardData {
   subnet: string;
   seen: boolean;
   down: boolean;
+  enabled: boolean;
   selected: boolean;
   dhcpEgress: boolean;
   download: string;
@@ -37,7 +38,7 @@ export interface NetworkSnapshot {
   modems: ModemCardData[];
 }
 
-export type NetworkAction = 'refresh' | 'modem-refresh' | 'reset' | 'gateway-access' | 'save' | 'add' | 'rename' | 'ping' | 'route' | 'repair' | 'remove';
+export type NetworkAction = 'refresh' | 'modem-refresh' | 'reset' | 'gateway-access' | 'save' | 'add' | 'rename' | 'toggle' | 'ping' | 'route' | 'repair' | 'remove';
 export interface RenameInput { key: string; name: string }
 
 export type ModemDiagnosticMode = 'ping' | 'trace' | 'diagnose';

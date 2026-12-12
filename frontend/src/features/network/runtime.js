@@ -162,7 +162,7 @@ export function createRuntime(ctx) {
       ));
       const portRate = !shared ? store.modemPortRates.get(port) : null;
       const rates = portRate || store.modemConnectionRates.get(modem.chrAddress);
-      const down = state?.running.get(modem.port || modem.iface) === false;
+      const down = Boolean(modem.disabled || state?.running.get(modem.port || modem.iface) === false);
       return { port, rates, down, trafficStatus: modemTrafficStatus(rates, down) };
   }
 
@@ -204,7 +204,7 @@ export function createRuntime(ctx) {
                   trafficStatus,
                   key: modemKey(modem), name: modemDisplayName(modem), port: port || modem.iface,
                   gateway: modem.gateway, address: modem.chrAddress, subnet: modem.subnet,
-                  seen: Boolean(modem.seen), down,
+                  seen: Boolean(modem.seen), down, enabled: !modem.disabled,
                   selected: ctx.live.ifaceModemPolicy.fallback === modemKey(modem),
                   dhcpEgress: Boolean(egress && modemKey(egress) === modemKey(modem)),
                   download: Number.isFinite(rates?.rxSpeed) ? formatSpeed(rates.rxSpeed) : '—',
@@ -277,8 +277,10 @@ export function createRuntime(ctx) {
               return true;
           }
           if (action === 'ping') { await pingModemInternet(modem); session.assertCurrent(); return true; }
+          if (action === 'toggle') return Boolean(await loadModemPanel((state, tx) => tx.toggleModem(state, modem), modem.gateway));
           if (action === 'remove') return Boolean(await loadModemPanel((state, tx) => { session.assertCurrent(); return tx.deleteModemSetup(state, modem); }));
           if (action === 'route' || action === 'repair') {
+              if (modem.disabled) throw new Error('ابتدا مودم را فعال کنید.');
               let result = false;
               const status = { set textContent(text) { if (session.isCurrent()) setNetworkStatus(text, true); } };
               await runInterfaceAction(async () => {

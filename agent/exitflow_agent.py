@@ -125,6 +125,9 @@ def inventory():
             and eligible_public_ipv4(item.get("local"))]
 
 
+PRIVATE_EGRESS_NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
 def eligible_public_ipv4(value):
     try:
         address = ipaddress.IPv4Address(str(value))
@@ -132,11 +135,8 @@ def eligible_public_ipv4(value):
         return False
     # Keep documentation ranges usable in test and lab deployments while
     # excluding addresses that can never be public egress sources.
-    private = ipaddress.IPv4Network("10.0.0.0/8")
-    private2 = ipaddress.IPv4Network("172.16.0.0/12")
-    private3 = ipaddress.IPv4Network("192.168.0.0/16")
     return not (address.is_loopback or address.is_multicast or address.is_unspecified
-                or address.is_link_local or address in private or address in private2 or address in private3)
+                or address.is_link_local or any(address in network for network in PRIVATE_EGRESS_NETWORKS))
 
 
 def ipv4(value):
@@ -1181,19 +1181,19 @@ def remove_exit(node):
     delete_node(node["id"])
 
 
-def public(node, statuses=None):
+def public(node, statuses=None, sstp_available=None):
     out = {key: value for key, value in node.items()
            if key not in {"private_key", "client_private_key", "preshared_key"}}
     if not str(out.get("label", "")).strip():
         out["label"] = "WireGuard node " + str(node.get("id", ""))[-4:]
     if is_sstp_group(node):
-        out.update(active=bool(accel_binary()), enabled=bool(accel_binary()))
-    elif statuses is not None:
+        available = bool(accel_binary()) if sstp_available is None else sstp_available
+        out.update(active=available, enabled=available)
+    else:
+        if statuses is None:
+            statuses = service_manager.exit_statuses(command, [node["id"]])
         status = statuses.get(node["id"], {})
         out.update(active=status.get("active", False), enabled=status.get("enabled", False))
-    else:
-        out.update({"active": service(node, "is-active", check=False).returncode == 0,
-                    "enabled": service(node, "is-enabled", check=False).returncode == 0})
     if node.get("client_public_key"):
         out["client_private_key_required"] = True
     if node.get("preshared_key"):
@@ -1205,8 +1205,8 @@ def list_interfaces():
     addresses = inventory()
     current = nodes()
     statuses = service_manager.exit_statuses(command, [node["id"] for node in current if not is_sstp_group(node)])
-    exits = [public(node, statuses) for node in current]
     sstp = bool(accel_binary())
+    exits = [public(node, statuses, sstp) for node in current]
     occupied_peers = {(node.get("parent_id"), node["address"]) for node in exits if node.get("kind") == "peer"}
     occupied = {(node["protocol"], node["address"]): node["id"] for node in exits
                 if node.get("kind", "legacy") == "legacy"}
@@ -1718,12 +1718,16 @@ def reconcile_wireguard_egress(addresses=None):
                  and not node.get("peer_suspended") and not node.get("activation_pending")
                  and node["address"] in hosts]
         statuses = service_manager.exit_statuses(command, [peer["id"] for peer in peers])
+        paths = {}
         for peer in peers:
             status = statuses.get(peer["id"], {})
             if not status.get("enabled") or status.get("transitioning"):
                 continue
             try:
-                current = wireguard_peer_egress(peer["address"], hosts[peer["address"]])
+                address = peer["address"]
+                if address not in paths:
+                    paths[address] = wireguard_peer_egress(address, hosts[address])
+                current = paths[address]
                 marker = node_dir(peer) / "policy-owned"
                 saved = marker.read_text().strip() if marker.is_file() else ""
                 installed = json.loads(saved) if saved.startswith("{") else {

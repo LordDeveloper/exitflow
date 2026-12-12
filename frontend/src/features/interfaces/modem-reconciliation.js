@@ -18,7 +18,7 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
         await deleteById('/ip/firewall/address-list', row['.id']);
         policy.byIface.delete(ifaceName);
     }
-    const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,protocol,src-port,new-routing-mark,routing-mark,passthrough,comment,disabled');
+    const mangles = await apiList('/ip/firewall/mangle?.proplist=.id,chain,action,protocol,src-port,new-routing-mark,routing-mark,passthrough,comment,disabled,src-address,dst-address,src-address-list,dst-address-list,dst-port,out-interface,out-interface-list,connection-mark,connection-state');
     const ours = mangles.filter(rule => String(rule.comment || '').startsWith(runtime.IFACE_MODEM_RULE));
     const wanted = new Map();
     let portsChanged = false;
@@ -61,18 +61,25 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
         const current = matches.find(rule => rule.chain === 'output' && rule.action === 'mark-routing'
             && runtime.isUdpProtocol(rule.protocol) && String(rule['src-port']) === String(item.port)
             && markOf(rule) === item.table && !isTrue(rule.passthrough) && !isTrue(rule.disabled));
-        const keeper = current || matches.find(rule => rule['.id']);
-        for (const extra of matches) {
-            if (extra !== keeper && extra['.id']) await deleteById('/ip/firewall/mangle', extra['.id']);
+        const constrained = rule => ['src-address', 'dst-address', 'src-address-list', 'dst-address-list',
+            'dst-port', 'out-interface', 'out-interface-list', 'connection-mark', 'connection-state'].some(key => rule[key]);
+        const canonical = current && !constrained(current) ? current
+            : matches.find(rule => rule['.id'] && !constrained(rule));
+        if (canonical !== current || !canonical) {
+            if (canonical) await apiFetch('/ip/firewall/mangle/' + assertId(canonical['.id']), 'PATCH', body);
+            else await apiFetch('/ip/firewall/mangle', 'PUT', body);
+            portsChanged = true;
         }
-        if (current) continue;
-        if (keeper?.['.id']) await apiFetch('/ip/firewall/mangle/' + assertId(keeper['.id']), 'PATCH', body);
-        else await apiFetch('/ip/firewall/mangle', 'PUT', body);
-        portsChanged = true;
+        for (const extra of matches) {
+            if (extra !== canonical && extra['.id']) {
+                await deleteById('/ip/firewall/mangle', extra['.id']);
+                portsChanged = true;
+            }
+        }
     }
     for (const rule of repairModem ? [] : ours) {
         const name = String(rule.comment || '').slice(runtime.IFACE_MODEM_RULE.length);
-        if ((!targetName || name === targetName) && !wanted.has(name) && rule['.id']) {
+        if ((!targetName || name === targetName || !names.has(name)) && !wanted.has(name) && rule['.id']) {
             await deleteById('/ip/firewall/mangle', rule['.id']);
             portsChanged = true;
         }
@@ -81,6 +88,8 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
         .filter(rule => rule.chain === 'output' && !isTrue(rule.disabled));
     const managed = rule => String(rule.comment || '').startsWith(runtime.IFACE_MODEM_RULE);
     const firstForeign = rules => rules.findIndex(rule => !managed(rule) && rule.action === "mark-routing");
+    if (!mangles.some(rule => rule.chain === 'output' && !isTrue(rule.disabled)
+        && !managed(rule) && rule.action === 'mark-routing')) return portsChanged;
     const placed = await outputRules();
     const anchor = firstForeign(placed);
     if (anchor !== -1) {
@@ -92,6 +101,7 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
             });
         }
         if (later.length) {
+            portsChanged = true;
             const updated = await outputRules();
             const start = firstForeign(updated);
             if (start !== -1 && updated.slice(start).some(affected)) {

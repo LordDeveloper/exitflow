@@ -34,6 +34,9 @@ export interface SessionRuntimeHooks {
   isBusy: () => boolean;
   setBusy: (busy: boolean) => void;
   isMonitoring: () => boolean;
+  confirmFactoryReset: (router: string) => Promise<boolean>;
+  resetDashboardStorage: () => Promise<void>;
+  resumeMonitoring: () => void;
   beforeConnect: () => void;
   stopMonitoring: () => void;
   activateConnection: () => void;
@@ -46,6 +49,7 @@ export interface SessionBridge {
   getSnapshot: () => SessionSnapshot;
   getLogin: () => LoginCredentials;
   connect: (credentials?: LoginCredentials) => Promise<void>;
+  factoryReset: () => Promise<void>;
   logout: () => void;
 }
 

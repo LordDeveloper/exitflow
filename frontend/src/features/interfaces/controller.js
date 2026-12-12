@@ -184,6 +184,7 @@ export function createInterfaceController(ctx) {
       const session = capture(generation);
       await operation(session, async () => {
         let current;
+        let wasEnabled = false;
         if (name) {
           current = await hooks.readToolInterface({ ...session, iface: target(name) });
           const comment = String(current.comment || '');
@@ -193,6 +194,7 @@ export function createInterfaceController(ctx) {
             throw new Error('اینترفیس CHR به این Peer تعلق ندارد.');
           }
           check(session);
+          wasEnabled = !hooks.isTrue(current.disabled);
           await hooks.setPeerDisabledState(name, true, [current], session);
         }
         try {
@@ -201,7 +203,7 @@ export function createInterfaceController(ctx) {
             await hooks.requestAgentPeer(server.id, { action, id: peerId });
           } catch (error) {
             check(session);
-            if (current && !hooks.isTrue(current.disabled)) {
+            if (wasEnabled) {
               await hooks.setPeerDisabledState(name, false, undefined, session);
             }
             throw error;

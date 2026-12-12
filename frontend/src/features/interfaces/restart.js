@@ -28,56 +28,47 @@ runtime.setPeerDisabledState = async function setPeerDisabledState(ifaceName, di
 };
 
 runtime.bounceWireGuardInterface = async function bounceWireGuardInterface(ifaceName, session = runtime.interfaceToolSession(null)) {
-    const { apiList, deleteById } = runtime.interfaceRequests(session);
-    await runtime.setPeerDisabledState(ifaceName, true, undefined, session);
-    await new Promise((r) => setTimeout(r, 900));
-    await runtime.setPeerDisabledState(ifaceName, false, undefined, session);
+    const { apiList } = runtime.interfaceRequests(session);
+    const ifaces = await apiList(runtime.wireguardPath + '?.proplist=.id,name,disabled,listen-port');
+    const iface = ifaces.find(row => row.name === ifaceName);
+    if (!iface) throw new Error('اینترفیس WireGuard روی روتر پیدا نشد.');
+    const failed = await runtime.restartAfterModemChanges([{ iface, portBefore: iface['listen-port'] }], session, { enableDisabled: true, ifaces });
+    if (failed.length) throw new Error(failed[0]);
     if (ifaceName.startsWith('mv-wg-')) {
         await runtime.ensurePeerDataPath(ifaceName, session).catch(() => { runtime.assertInterfaceSession(session); });
     }
-    // Drop stale handshake connections so the peer negotiates again immediately.
-    try {
-        const peers = await apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address');
-        const epIps = peers
-            .filter((p) => p.interface === ifaceName)
-            .map((p) => ipOnly(p['current-endpoint-address'] || p['endpoint-address'] || ''))
-            .filter(isIpv4);
-        if (epIps.length) {
-            const conns = await apiList('/ip/firewall/connection?.proplist=.id,dst-address');
-            const stale = conns.filter((c) => c['.id'] && epIps.includes(ipOnly(c['dst-address'])));
-            for (const c of stale) {
-                await deleteById('/ip/firewall/connection', c['.id']).catch(() => { runtime.assertInterfaceSession(session); });
-            }
-        }
-    } catch { runtime.assertInterfaceSession(session); /* optional handshake flush */ }
     runtime.resetSpeedWindow();
 };
 
-runtime.restartAfterModemChanges = async function restartAfterModemChanges(changes, session) {
+runtime.restartAfterModemChanges = async function restartAfterModemChanges(changes, session, { enableDisabled = false, ifaces = null } = {}) {
     const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
-    const enabled = changes.filter(({ iface }) => !isTrue(iface.disabled));
+    const enabled = changes.filter(({ iface }) => enableDisabled || !isTrue(iface.disabled));
     if (!enabled.length) return [];
     const failed = [];
+    // Snapshot learned endpoints before disabling the interface clears them.
+    const endpointSnapshot = await Promise.all([
+        apiList(runtime.wireguardPeersPath + '?.proplist=interface,endpoint-address,current-endpoint-address,endpoint-port,current-endpoint-port'),
+        apiList('/ip/address?.proplist=address')
+    ]);
     const patch = (iface, disabled) => apiFetch('/interface/wireguard/' + assertId(iface['.id']), 'PATCH', { disabled });
     const stopped = await Promise.all(enabled.map(async change => {
         try {
-            await patch(change.iface, 'true');
+            if (!isTrue(change.iface.disabled)) await patch(change.iface, 'true');
             return change;
         } catch (error) {
             failed.push(change.iface.name + ' · ' + error.message);
             return null;
         }
     }));
+    const stoppedInterfaces = stopped.filter(Boolean);
+    const settled = stoppedInterfaces.length ? new Promise(resolve => setTimeout(resolve, 900)) : Promise.resolve();
     try {
-        if (stopped.some(Boolean)) {
-            const [peers, addresses, connections] = await Promise.all([
-                apiList(runtime.wireguardPeersPath + '?.proplist=interface,endpoint-address,current-endpoint-address,endpoint-port,current-endpoint-port'),
-                apiList('/ip/address?.proplist=address'),
-                apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address')
-            ]);
+        if (stoppedInterfaces.length) {
+            const [peers, addresses] = endpointSnapshot;
+            const connections = await apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address');
             const local = new Set(addresses.map(row => ipOnly(row.address)));
             const paths = new Set();
-            for (const { iface, portBefore } of stopped.filter(Boolean)) {
+            for (const { iface, portBefore } of stoppedInterfaces) {
                 const ports = new Set([String(portBefore || ''), String(iface['listen-port'] || '')]);
                 ports.delete('');
                 ports.delete('0');
@@ -96,12 +87,16 @@ runtime.restartAfterModemChanges = async function restartAfterModemChanges(chang
                 const dst = endpointParts(row['dst-address']);
                 return row['.id'] && runtime.isUdpProtocol(row.protocol) && local.has(src.ip)
                     && paths.has(src.port + '/' + dst.ip + '/' + dst.port);
-            }).map(row => deleteById('/ip/firewall/connection', row['.id']).catch(() => undefined)));
+            }).map(row => deleteById('/ip/firewall/connection', row['.id'])));
         }
-    } catch { /* Continue restoring interfaces if optional connection cleanup fails. */ }
+    } catch (error) { failed.push('پاک‌سازی اتصال قبلی WireGuard · ' + error.message); }
     finally {
-        await Promise.all(stopped.filter(Boolean).map(async ({ iface }) => {
-            try { await patch(iface, 'false'); }
+        await settled;
+        await Promise.all(stoppedInterfaces.map(async ({ iface }) => {
+            try {
+                if (ifaces) await runtime.setPeerDisabledState(iface.name, false, ifaces, session);
+                else await patch(iface, 'false');
+            }
             catch (error) { failed.push(iface.name + ' · ' + error.message); }
         }));
     }

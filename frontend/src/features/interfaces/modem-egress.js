@@ -19,13 +19,25 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
         catch (error) { if (!/already/i.test(error.message)) throw error; return null; }
     };
     const table = runtime.modemTableName(modem.gateway);
-    await runtime.ensureFibTable(table, session);
     const gateway = modem.gateway + '%' + modem.iface;
-    if (!cache.routes) {
-        cache.routes = await apiList('/ip/route?.proplist=.id,dst-address,routing-table,gateway,immediate-gw,pref-src,disabled,dynamic,comment');
+    const routesPath = '/ip/route?.proplist=.id,dst-address,routing-table,gateway,immediate-gw,pref-src,disabled,dynamic,comment';
+    const rulesPath = '/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,src-address,comment,disabled';
+    const natsPath = '/ip/firewall/nat?.proplist=.id,chain,action,out-interface,routing-mark,to-addresses,disabled,src-address,dst-address,comment,protocol,src-port,dst-port,out-interface-list,src-address-list,dst-address-list';
+    [cache.routes, cache.rules, cache.nats] = await Promise.all([
+        cache.routes ?? apiList(routesPath),
+        cache.rules ?? apiList(rulesPath),
+        cache.nats ?? (modem.chrAddress ? apiList(natsPath) : []),
+        runtime.ensureFibTable(table, session)
+    ]);
+    const defaults = cache.routes.filter(row => row['routing-table'] === table
+        && normPrefix(row['dst-address']) === '0.0.0.0/0');
+    const owned = row => ['Exitflow iface modem: ', 'Exitflow DHCP Internet: ']
+        .some(prefix => row.comment === prefix + modem.gateway);
+    const route = defaults.find(row => owned(row) && !isTrue(row.disabled))
+        || defaults.find(row => row.gateway === gateway && !isTrue(row.disabled)) || defaults.find(owned);
+    if (defaults.some(row => row !== route && !owned(row) && !isTrue(row.disabled)) || (route && isTrue(route.dynamic))) {
+        throw new Error('مسیر پیش‌فرض جدول مودم با یک مسیر خارج از مدیریت ExitFlow تداخل دارد.');
     }
-    let route = cache.routes.find(row => row['routing-table'] === table
-        && normPrefix(row['dst-address']) === '0.0.0.0/0' && !isTrue(row.dynamic));
     const routeBody = {
         'dst-address': '0.0.0.0/0', gateway, 'routing-table': table,
         comment: 'Exitflow iface modem: ' + modem.gateway, disabled: 'no'
@@ -44,7 +56,7 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
         const parsed = runtime.parseRouteGateway(route);
         const pinned = parsed && parsed.gateway === modem.gateway && parsed.iface === modem.iface;
         const source = ipOnly(route['pref-src'] || '');
-        if (!pinned || isTrue(route.disabled) || (modem.chrAddress && source !== modem.chrAddress)) {
+        if (owned(route) && (!pinned || isTrue(route.disabled) || (modem.chrAddress && source !== modem.chrAddress))) {
             const patch = { gateway, disabled: 'no', comment: routeBody.comment };
             if (modem.chrAddress) patch['pref-src'] = modem.chrAddress;
             try {
@@ -57,11 +69,13 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
             route.disabled = 'no';
         }
     }
-    if (!cache.rules) {
-        cache.rules = await apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,src-address,comment,disabled');
+    for (const duplicate of defaults.filter(row => row !== route && owned(row) && !isTrue(row.dynamic))) {
+        await apiFetch('/ip/route/' + assertId(duplicate['.id']), 'DELETE');
+        cache.routes.splice(cache.routes.indexOf(duplicate), 1);
     }
     const markComment = 'Exitflow iface modem mark: ' + table;
-    let rule = cache.rules.find(row => row.comment === markComment)
+    const ownedRules = cache.rules.filter(row => row.comment === markComment);
+    let rule = ownedRules.at(-1)
         || cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
             && (row.table || row['routing-table'] || '') === table);
     const ruleBody = {
@@ -69,7 +83,7 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
     };
     if (!rule) {
         await addPinned('/routing/rule', ruleBody);
-        cache.rules = await apiList('/routing/rule?.proplist=.id,action,table,routing-table,routing-mark,src-address,comment,disabled');
+        cache.rules = await apiList(rulesPath);
         rule = cache.rules.find(row => !row['src-address'] && (row['routing-mark'] || '') === table
             && (row.table || row['routing-table'] || '') === table);
     } else if (rule.action !== 'lookup' || isTrue(rule.disabled) || rule.comment !== markComment
@@ -77,12 +91,16 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
         await apiFetch('/routing/rule/' + assertId(rule['.id']), 'PATCH', ruleBody);
     }
     await moveBefore('/routing/rule', cache.rules, rule, row => !row['routing-mark'] || row['routing-mark'] === table);
-    if (!modem.chrAddress) return table;
-    if (!cache.nats) {
-        cache.nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,routing-mark,to-addresses,disabled,src-address,dst-address,comment');
+    for (const duplicate of ownedRules.filter(row => row['.id'] !== rule['.id'])) {
+        await apiFetch('/routing/rule/' + assertId(duplicate['.id']), 'DELETE');
+        cache.rules = cache.rules.filter(row => row['.id'] !== duplicate['.id']);
     }
+    if (!modem.chrAddress) return table;
     const natComment = 'Exitflow modem egress: ' + modem.gateway;
-    const nat = cache.nats.find(row => row.comment === natComment);
+    const nats = cache.nats.filter(row => row.comment === natComment);
+    const staleMatch = row => ['src-address', 'dst-address', 'protocol', 'src-port', 'dst-port',
+        'out-interface-list', 'src-address-list', 'dst-address-list'].some(key => row[key]);
+    const nat = nats.find(row => !staleMatch(row));
     // Shared LAN: masquerade would pick one primary address and the other modems would drop the packet.
     const natBody = {
         chain: 'srcnat', action: 'src-nat', 'routing-mark': table, 'out-interface': modem.iface,
@@ -90,15 +108,19 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
     };
     if (!nat) {
         await apiFetch('/ip/firewall/nat', 'PUT', natBody);
-        cache.nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,routing-mark,to-addresses,disabled,src-address,dst-address,comment');
+        cache.nats = await apiList(natsPath);
     } else if (nat['.id'] && (nat.chain !== 'srcnat' || nat.action !== 'src-nat' || nat['routing-mark'] !== table
         || nat['out-interface'] !== modem.iface || nat['to-addresses'] !== modem.chrAddress || isTrue(nat.disabled))) {
         await apiFetch('/ip/firewall/nat/' + assertId(nat['.id']), 'PATCH', natBody);
     }
-    const placed = cache.nats.find(row => row.comment === natComment);
+    const placed = cache.nats.find(row => row.comment === natComment && !staleMatch(row));
     await moveBefore('/ip/firewall/nat', cache.nats, placed, row => row.chain === 'srcnat'
         && (!row['out-interface'] || row['out-interface'] === modem.iface)
         && (!row['routing-mark'] || row['routing-mark'] === table));
+    for (const duplicate of nats.filter(row => row['.id'] !== placed['.id'])) {
+        await apiFetch('/ip/firewall/nat/' + assertId(duplicate['.id']), 'DELETE');
+        cache.nats = cache.nats.filter(row => row['.id'] !== duplicate['.id']);
+    }
     return table;
 };
 }

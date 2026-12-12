@@ -119,6 +119,52 @@ export function createSessionRuntime(hooks) {
     }
   }
 
+  async function factoryReset() {
+    if (!snapshot.authenticated || hooks.isBusy()) return;
+    const generation = hooks.getGeneration();
+    const accepted = await hooks.confirmFactoryReset(login.router);
+    if (!accepted || generation !== hooks.getGeneration() || !snapshot.authenticated || hooks.isBusy()) return;
+    const connection = { base: transport.getBaseUrl(), headers: transport.getAuthHeaders(false) };
+    hooks.setBusy(true);
+    hooks.stopMonitoring();
+    try {
+      await hooks.resetDashboardStorage();
+    } catch (error) {
+      if (generation === hooks.getGeneration()) {
+        hooks.setBusy(false);
+        hooks.resumeMonitoring();
+        setStatus('بازنشانی داشبورد انجام نشد. ' + error.message, true);
+      }
+      return;
+    }
+    if (generation !== hooks.getGeneration()) return;
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('mullvadDash.')) localStorage.removeItem(key);
+      }
+    } catch (error) {
+      hooks.setBusy(false);
+      hooks.resumeMonitoring();
+      setStatus('دیتابیس پاک شد، اما پاک‌کردن تنظیمات مرورگر ناموفق بود. ' + error.message, true);
+      return;
+    }
+    login = { router: DEFAULT_ROUTER_IP, username: 'admin', password: '' };
+    hooks.forceLogout('داشبورد بازنشانی شد. در حال ارسال فرمان بازنشانی به روتر…', false);
+    window.dispatchEvent(new Event('exitflow:factory-reset'));
+    const resetGeneration = hooks.getGeneration();
+    hooks.setBusy(true);
+    try {
+      await transport.apiFetch('/system/reset-configuration', 'POST', { 'no-defaults': 'no', 'skip-backup': 'no' }, 12000, connection);
+      if (resetGeneration === hooks.getGeneration()) setStatus('فرمان بازنشانی کارخانه به روتر ارسال شد.');
+    } catch (error) {
+      if (resetGeneration === hooks.getGeneration()) {
+        setStatus('داشبورد بازنشانی شد. روتر پاسخ قابل تأیید نداد. ' + error.message, true);
+      }
+    } finally {
+      if (resetGeneration === hooks.getGeneration()) hooks.setBusy(false);
+    }
+  }
+
   const returnToLogin = () => {
     document.body.classList.remove('is-agent-only');
     publish({ loginRevision: snapshot.loginRevision + 1 });
@@ -128,7 +174,7 @@ export function createSessionRuntime(hooks) {
     ...transport,
     getSnapshot: () => snapshot,
     getLogin: () => ({ ...login }),
-    connect,
+    connect, factoryReset,
     logout: () => hooks.forceLogout('از حساب خارج شدید.', false),
     publish, setAuthUi, setStatus, clearSession, loadSavedLogin,
     setHeal: (message, warning = false) => publish({ heal: message || '', healWarning: warning }),

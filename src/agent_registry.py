@@ -36,7 +36,8 @@ def save_inventory(server_id, link, info):
 def write_inventory(db, server_id, link, snapshot):
     db.execute("""INSERT INTO server_agent_inventory (server_id, snapshot)
                   SELECT id, ? FROM server_agents WHERE id=? AND link=?
-                  ON CONFLICT(server_id) DO UPDATE SET snapshot=excluded.snapshot""",
+                  ON CONFLICT(server_id) DO UPDATE SET snapshot=excluded.snapshot
+                  WHERE server_agent_inventory.snapshot != excluded.snapshot""",
                (json.dumps(snapshot, ensure_ascii=False), server_id, link))
 
 
@@ -147,11 +148,24 @@ def dispatch(method, payload):
         args = {"link": row[0], "request": request}
         if operation not in ("list", "create", "update", "start", "stop", "restart", "remove"):
             return agent_transport.dispatch(args)
-        with INVENTORY_LOCKS[server_id % len(INVENTORY_LOCKS)]:
+        lock = INVENTORY_LOCKS[server_id % len(INVENTORY_LOCKS)]
+        if operation == "list":
+            with closing(storage.connect_database()) as db:
+                before = db.execute("SELECT snapshot FROM server_agent_inventory WHERE server_id=?", (server_id,)).fetchone()
             result = agent_transport.dispatch(args)
-            if operation == "list":
-                save_inventory(server_id, row[0], result)
-            else:
-                update_inventory(server_id, row[0], operation, result)
+            # Live reads must not queue behind a remote write. Only replace
+            # the offline cache if no writer has updated it in the meantime.
+            if lock.acquire(blocking=False):
+                try:
+                    with closing(storage.connect_database()) as db:
+                        after = db.execute("SELECT snapshot FROM server_agent_inventory WHERE server_id=?", (server_id,)).fetchone()
+                    if after == before:
+                        save_inventory(server_id, row[0], result)
+                finally:
+                    lock.release()
+            return result
+        with lock:
+            result = agent_transport.dispatch(args)
+            update_inventory(server_id, row[0], operation, result)
             return result
     raise ValueError("Unsupported agent operation.")

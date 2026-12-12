@@ -128,8 +128,13 @@ def migrate_legacy_wireguard(connection):
     )
 
 
-def read_database(connection):
-    return {name: json.loads(value) for name, value in connection.execute("SELECT name, value FROM settings")}
+def read_database(connection, names=None):
+    if names is None:
+        rows = connection.execute("SELECT name, value FROM settings")
+    else:
+        placeholders = ", ".join("?" for _ in names)
+        rows = connection.execute(f"SELECT name, value FROM settings WHERE name IN ({placeholders})", names)
+    return {name: json.loads(value) for name, value in rows}
 
 
 def write_database(connection, values):
@@ -491,6 +496,14 @@ def resolve_wireguard_endpoint(hostname):
 
 
 def dispatch(path, method, payload):
+    if path == "/dashboard/factory-reset" and method == "POST":
+        if payload.get("confirmation") != "RESET":
+            raise ValueError("بازنشانی کارخانه تأیید نشده است.")
+        with closing(connect_database()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for table in ("settings", "credentials", "server_agent_inventory", "server_agents"):
+                connection.execute(f"DELETE FROM {table}")
+        return {"reset": True}
     if path == "/dashboard/resolve-endpoint" and method == "POST":
         return resolve_wireguard_endpoint(payload.get("hostname"))
     if path == "/dashboard/relays" and method == "POST":
@@ -501,15 +514,14 @@ def dispatch(path, method, payload):
     with closing(connect_database()) as connection, connection:
         if method == "POST":
             connection.execute("BEGIN IMMEDIATE")
-        db = read_database(connection)
         if method == "POST" and path == "/dashboard/backup/export":
-            return export_panel_backup(connection, db, payload.get("browser", {}))
+            return export_panel_backup(connection, read_database(connection), payload.get("browser", {}))
         if method == "POST" and path == "/dashboard/backup/restore":
             if payload.get("confirmation") != "CONFIRM":
                 raise ValueError("برای بازیابی، عبارت CONFIRM را وارد کنید.")
             return restore_panel_backup(connection, payload.get("archive"))
         if path == "/dashboard/client-names":
-            names = db.get("client_names", {})
+            names = read_database(connection, ("client_names",)).get("client_names", {})
             if method == "GET":
                 return names
             if method == "POST":
@@ -531,7 +543,7 @@ def dispatch(path, method, payload):
                 write_database(connection, {"client_names": names})
                 return {"identity": identity, "name": name}
         if path == "/dashboard/relays" and method == "GET":
-            return current_catalog(db)
+            return current_catalog(read_database(connection, ("relay_catalog_override", "relays")))
         if path == "/dashboard/credentials":
             if method == "GET":
                 return {"credentials": list_credentials(connection), "peerLimit": PEERS_PER_CREDENTIAL}
@@ -604,7 +616,8 @@ def dispatch(path, method, payload):
             if credential_id is not None:
                 credential_id = int(credential_id)
             chosen = pick_credential(connection, usage=usage, credential_id=credential_id)
-            relay = next((row for row in current_catalog(db) if row["name"] == payload.get("name")), None)
+            catalog = current_catalog(read_database(connection, ("relay_catalog_override", "relays")))
+            relay = next((row for row in catalog if row["name"] == payload.get("name")), None)
             if relay is None:
                 raise ValueError("Relay is missing from the local catalog.")
             return {

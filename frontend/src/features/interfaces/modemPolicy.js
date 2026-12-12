@@ -20,19 +20,28 @@ export function createInterfaceModemPolicy({ requests, parseModemKey, selectedMo
     }
     return { mine, fallback, byIface };
   }
-  async function write(kind, name, key, session) {
+  async function write(kind, name, key, session, policy = null) {
     const { apiFetch, deleteById } = requests(session);
     const comment = kind === 'default' ? DEFAULT_PREFIX + key : IFACE_PREFIX + name + ' ' + key;
-    const policy = await read(session);
-    const row = kind === 'default'
-      ? policy.mine.find(item => String(item.comment || '').startsWith(DEFAULT_PREFIX))
-      : policy.mine.find(item => String(item.comment || '').startsWith(IFACE_PREFIX + name + ' '));
-    if (!key) { if (row?.['.id']) await deleteById('/ip/firewall/address-list', row['.id']); return; }
+    policy ??= await read(session);
+    const rows = policy.mine.filter(item => {
+      const text = String(item.comment || '');
+      return kind === 'default' ? text.startsWith(DEFAULT_PREFIX)
+        : text.startsWith(IFACE_PREFIX) && text.slice(IFACE_PREFIX.length, text.lastIndexOf(' ')) === name;
+    });
+    const row = rows.at(-1);
+    if (!key) {
+      await Promise.all(rows.map(item => deleteById('/ip/firewall/address-list', item['.id'])));
+      return;
+    }
     const parsed = parseModemKey(kind === 'iface' ? selectedModemKey(key) : key);
     if (!parsed && !(kind === 'iface' && key === 'smart:default')) throw new Error('مودم انتخاب‌شده معتبر نیست.');
     const body = { list: LIST, address: ifacePolicyAddress(kind === 'default' ? '' : name), comment, disabled: 'yes' };
     if (!row) await apiFetch('/ip/firewall/address-list', 'PUT', body);
-    else await apiFetch('/ip/firewall/address-list/' + assertId(row['.id']), 'PATCH', body);
+    else {
+      if (row.comment !== comment) await apiFetch('/ip/firewall/address-list/' + assertId(row['.id']), 'PATCH', body);
+      await Promise.all(rows.slice(0, -1).map(item => deleteById('/ip/firewall/address-list', item['.id'])));
+    }
   }
   return { read, write };
 }

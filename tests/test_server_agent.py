@@ -766,8 +766,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(updated["label"], "Renamed")
         self.assertEqual({key: value for key, value in agent.read_node(node["id"]).items() if key != "label"},
                          {key: value for key, value in node.items() if key != "label"})
-        self.assertTrue(all(call.args[:2] == ("systemctl", "is-active") or
-                            call.args[:2] == ("systemctl", "is-enabled") for call in command.call_args_list))
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(command.call_args.args[:2], ("systemctl", "show"))
 
     def test_wireguard_optional_values_reach_server_and_export(self):
         self.provisioning_host()
@@ -957,9 +957,8 @@ class AgentTests(unittest.TestCase):
             second = self.create_peer(request_id=request_id)
         self.assertEqual(second["id"], first["id"])
         self.assertEqual(len(agent.nodes()), 1)
-        self.assertEqual(command.call_count, 2)
-        self.assertTrue(all(call.args[0] == "systemctl" and call.args[1] in ("is-active", "is-enabled")
-                            for call in command.call_args_list))
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(command.call_args.args[:2], ("systemctl", "show"))
         with self.assertRaises(agent.ExitConflict):
             self.create_peer(request_id=request_id, label="Another exit")
         with self.assertRaises(agent.AgentError):

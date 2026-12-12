@@ -25,6 +25,15 @@ runtime.sessionRuntime = createSessionRuntime({
           runtime.failStreak = 0;
       },
       loadPanels: current => runtime.loadConnectedPanels(current),
+      confirmFactoryReset: router => runtime.confirmPanel(
+          'ابتدا تنظیمات، کلیدها و فهرست سرورهای داشبورد پاک می‌شوند. سپس روتر «' + router + '» به تنظیمات کارخانه برمی‌گردد و اتصال قطع می‌شود. بازنشانی انجام شود؟',
+          { title: 'بازنشانی به تنظیمات کارخانه', acceptLabel: 'بازنشانی کارخانه', destructive: true }
+      ),
+      resetDashboardStorage: async () => {
+          await runtime.localDashboard('factory-reset', { confirmation: 'RESET' });
+          runtime.clientNames.clear();
+      },
+      resumeMonitoring: () => { if (runtime.monitoring && runtime.isLive) runtime.startLiveTimer(); },
       forceLogout: (message, error) => runtime.forceLogout(message, error)
   });
 }

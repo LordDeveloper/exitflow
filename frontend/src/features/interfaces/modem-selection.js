@@ -55,7 +55,10 @@ runtime.chooseSmartIfaceModem = async function chooseSmartIfaceModem(router, exc
 
 runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, previous, router, changeRoute = true, session = runtime.interfaceToolSession(null)) {
     runtime.assertInterfaceSession(session);
-    const [[interfaces], policy] = await Promise.all([runtime.readUplinks(session), runtime.readIfaceModemPolicy(session)]);
+    const [interfaces, policy] = await Promise.all([
+        runtime.interfaceRequests(session).apiList(runtime.wireguardPath + '?.proplist=.id,name,disabled,listen-port'),
+        runtime.readIfaceModemPolicy(session)
+    ]);
     if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
     const iface = interfaces.find(item => item.name === name);
     if (!iface) throw new Error('اینترفیس در روتر پیدا نشد.');
@@ -66,11 +69,13 @@ runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, pr
     if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
     const oldModem = runtime.resolvedIfaceModem(name, runtime.ifaceModems, policy).modem;
     let routingChanged = false;
-    await runtime.writeIfaceModemEntry('iface', name, key, session);
+    await runtime.writeIfaceModemEntry('iface', name, key, session, policy);
     try {
-        const nextPolicy = await runtime.readIfaceModemPolicy(session);
         runtime.assertInterfaceSession(session);
-        runtime.ifaceModemPolicy = nextPolicy;
+        const byIface = new Map(policy.byIface);
+        if (key) byIface.set(name, key);
+        else byIface.delete(name);
+        runtime.ifaceModemPolicy = { ...policy, byIface };
         if (changeRoute) routingChanged = await runtime.reconcileIfaceModems(interfaces, { updateDefault: false, targetName: name }, session);
     } catch (error) {
         runtime.assertInterfaceSession(session);
@@ -87,7 +92,7 @@ runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, pr
         throw error;
     }
     const newModem = runtime.resolvedIfaceModem(name).modem;
-    if (changeRoute && (routingChanged || (oldModem ? runtime.modemKey(oldModem) : '') !== (newModem ? runtime.modemKey(newModem) : ''))) {
+    if (changeRoute && (key === previous || routingChanged || (oldModem ? runtime.modemKey(oldModem) : '') !== (newModem ? runtime.modemKey(newModem) : ''))) {
         try {
             await runtime.restartAfterModemChange(iface, session, portBefore);
         } catch (error) {

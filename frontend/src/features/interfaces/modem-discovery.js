@@ -28,8 +28,8 @@ runtime.readIfaceModemPolicy = async function readIfaceModemPolicy(session = run
     return runtime.interfaceModemPolicyService.read(session);
 };
 
-runtime.writeIfaceModemEntry = async function writeIfaceModemEntry(kind, name, key, session = runtime.interfaceToolSession(null)) {
-    return runtime.interfaceModemPolicyService.write(kind, name, key, session);
+runtime.writeIfaceModemEntry = async function writeIfaceModemEntry(kind, name, key, session = runtime.interfaceToolSession(null), policy = null) {
+    return runtime.interfaceModemPolicyService.write(kind, name, key, session, policy);
 };
 
 runtime.isUdpProtocol = function isUdpProtocol(value) {

@@ -39,7 +39,7 @@ runtime.monitoringService = createMonitoringService({
       resetModemSamples: () => {
           runtime.modemPortRates.clear(); runtime.modemConnectionRates.clear(); runtime.modemConnectionSample = null; runtime.paintModemSpeeds();
       },
-      pollState: () => ({ monitoring: runtime.monitoring, live: runtime.isLive, busy: runtime.busy, hidden: document.hidden }),
+      pollState: () => ({ monitoring: runtime.monitoring, live: runtime.isLive, busy: runtime.busy || runtime.interfaceBusy || runtime.relayBusy || runtime.chrDhcpBusy, hidden: document.hidden }),
       monitorSmartIfaceModems: (now, session) => runtime.monitorSmartIfaceModems(now, session),
       getFailStreak: () => runtime.failStreak, setFailStreak: value => { runtime.failStreak = value; }, setPollStatus: runtime.setPollStatus
   }, runtime.deviceRequests);

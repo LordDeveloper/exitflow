@@ -51,7 +51,11 @@ export function SessionHeader() {
               if (event.target instanceof Element && event.target.closest('button')) setOpen(false);
             }}>
               {updateButton}
-              <button type="button" id="logoutBtn" className="compact" onClick={() => {
+              <button type="button" className="compact" disabled={session.busy} onClick={() => {
+                setOpen(false);
+                void window.exitflowSession.factoryReset();
+              }}>بازنشانی به تنظیمات کارخانه</button>
+              <button type="button" id="logoutBtn" className="compact" disabled={session.busy} onClick={() => {
                 setOpen(false);
                 window.exitflowSession.logout();
               }}>خروج</button>

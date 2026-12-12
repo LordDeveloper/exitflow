@@ -53,7 +53,7 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
         const connection = servers.find(server => String(server.id) === String(id));
         if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
         const result = await call({ action: 'list' }, connection);
-        rememberPeerLabels(connection, result);
+        if (servers.some(server => String(server.id) === String(connection.id))) rememberPeerLabels(connection, result);
         return result;
     }
     async function call(request, connection = servers.find(server => String(server.id) === selected)) {
@@ -190,6 +190,12 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
         bridge, read, call, inventory, removalPlan, remove, slots, peerServerExit, peerName,
         getServers: () => servers,
         bind() {
+            window.addEventListener('exitflow:factory-reset', () => {
+                readRequest += 1;
+                servers = [];
+                peerInventories.clear();
+                publish();
+            });
             window.addEventListener('exitflow:agent-standalone', () => {
                 document.body.classList.add('is-agent-only');
                 showTab('serverAgents');

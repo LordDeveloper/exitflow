@@ -1,3 +1,4 @@
+import { createSessionRuntime } from '../frontend/src/features/session/runtime.js';
 import { register as modemReconciliation } from '../frontend/src/features/interfaces/modem-reconciliation.js';
 import { register as modemEgress } from '../frontend/src/features/interfaces/modem-egress.js';
 import { isIpv4, normPrefix } from '../frontend/src/shared/router/utilities.js';
@@ -1149,14 +1150,14 @@ test('modem NAT moves before generic masquerade by internal ID and stays there o
 test('switching several Peer modems reads connections once and clears only their UDP flows', async () => {
   const reads = [];
   const writes = [];
-  const peer = { interface: 'a', 'endpoint-address': '198.51.100.1', 'endpoint-port': '51820' };
+  const peer = { interface: 'a', 'current-endpoint-address': '198.51.100.1', 'current-endpoint-port': '51820' };
   const flow = { '.id': '*A', protocol: 'udp', 'src-address': '192.168.1.2:55555', 'dst-address': '198.51.100.1:51820' };
   const runtime = {
     wireguardPeersPath: '/peers', isUdpProtocol: value => value === 'udp', assertInterfaceSession() {},
     interfaceRequests: () => ({
       apiList: async path => {
         reads.push(path);
-        if (path.startsWith('/peers?')) return [peer];
+        if (path.startsWith('/peers?')) return writes.length ? [] : [peer];
         if (path.startsWith('/ip/address?')) return [{ address: '192.168.1.2/24' }];
         return [flow, { ...flow, '.id': '*B', 'dst-address': '198.51.100.1:443' }];
       },
@@ -1187,4 +1188,75 @@ test('Peer default modem follows the unique active main WAN and respects explici
   assert.equal(runtime.resolvedIfaceModem('auto').modem, null);
   policy.fallback = '192.168.2.1%ether2';
   assert.equal(runtime.resolvedIfaceModem('auto').modem, alternate);
+});
+
+
+test('scoped modem rebuild replaces a stale owned matcher and removes only orphaned managed rules', async () => {
+  const scoped = { '.id': '*1', chain: 'output', action: 'mark-routing', comment: 'modem target', 'dst-port': '9999' };
+  const orphan = { ...scoped, '.id': '*2', comment: 'modem deleted' };
+  const foreign = { ...scoped, '.id': '*3', comment: 'user-owned', action: 'accept' };
+  const writes = [], removals = [];
+  const modem = { gateway: '192.168.1.1', iface: 'ether1', mainDefault: true };
+  const runtime = {
+    IFACE_MODEM_RULE: 'modem ', modemTableName: () => 'wan1', isUdpProtocol: value => value === 'udp', ensureModemEgress: async () => {},
+    ifaceModems: [modem], ifaceModemPolicy: { fallback: '', byIface: new Map() },
+    interfaceRequests: () => ({
+      apiList: async () => [scoped, orphan, foreign],
+      apiFetch: async (...args) => { writes.push(args); },
+      deleteById: async (_path, id) => { removals.push(id); },
+    }),
+  };
+  modemSelection(runtime);
+  modemReconciliation(runtime);
+  assert.equal(await runtime.reconcileIfaceModems([{ '.id': '*4', name: 'target', 'listen-port': '55555' }],
+    { targetName: 'target', updateDefault: false }, {}), true);
+  assert.equal(writes[0][1], 'PUT');
+  assert.equal(writes[0][2]['dst-port'], undefined);
+  assert.deepEqual(removals, ['*1', '*2']);
+});
+
+
+test('factory reset requires confirmation and resets the dashboard before posting to RouterOS', async t => {
+  const events = [];
+  let confirm = false;
+  let generation = 1;
+  let session;
+  const localStorage = {
+    'mullvadDash.routerIp': '192.168.10.1', 'mullvadDash.username': 'admin',
+    'mullvadDash.password': 'test', 'mullvadDash.showWired': '0', other: 'preserve',
+  };
+  Object.defineProperties(localStorage, {
+    getItem: { value: key => localStorage[key] },
+    removeItem: { value: key => delete localStorage[key] },
+  });
+  const globals = { window: new EventTarget(), localStorage,
+    document: { body: { classList: { toggle() {}, remove() {} } } },
+    fetch: async (url, options) => {
+      events.push('router');
+      assert.equal(url, 'http://192.168.10.1/rest/system/reset-configuration');
+      assert.equal(options.method, 'POST');
+      assert.equal(localStorage['mullvadDash.showWired'], undefined);
+      return new Response('{}');
+    },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  session = createSessionRuntime({
+    getGeneration: () => generation, isBusy: () => false, setBusy() {}, stopMonitoring() {},
+    forceLogout: message => { generation++; session.clearSession(message); },
+    confirmFactoryReset: async () => confirm,
+    resetDashboardStorage: async () => { events.push('dashboard'); },
+  });
+  session.loadSavedLogin();
+  session.setAuthUi(true);
+  await session.factoryReset();
+  assert.deepEqual(events, []);
+  confirm = true;
+  await session.factoryReset();
+  assert.deepEqual(events, ['dashboard', 'router']);
+  assert.equal(session.getSnapshot().authenticated, false);
+  assert.equal(localStorage.other, 'preserve');
 });

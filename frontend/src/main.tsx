@@ -14,4 +14,14 @@ const queryClient = new QueryClient({
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Dashboard root is missing');
-createRoot(root).render(<QueryClientProvider client={queryClient}><App /></QueryClientProvider>);
+const dashboard = createRoot(root);
+let revision = 0;
+function renderDashboard() {
+  dashboard.render(<QueryClientProvider client={queryClient}><App key={revision} /></QueryClientProvider>);
+}
+window.addEventListener('exitflow:factory-reset', () => {
+  queryClient.clear();
+  revision += 1;
+  renderDashboard();
+});
+renderDashboard();

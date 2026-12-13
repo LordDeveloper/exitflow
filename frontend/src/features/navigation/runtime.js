@@ -44,9 +44,8 @@ runtime.pingModemInternet = function pingModemInternet(...args) { return runtime
 
 runtime.runChrDhcpAction = function runChrDhcpAction(...args) { return runtime.networkService.call('runChrDhcpAction', args); };
 
-runtime.sampleModemConnections = function sampleModemConnections(...args) { return runtime.networkService.call('sampleModemConnections', args); };
 
-runtime.paintModemSpeeds = function paintModemSpeeds(...args) { return runtime.networkService.call('paintModemSpeeds', args); };
+runtime.refreshModemCards = function refreshModemCards(...args) { return runtime.networkService.call('refreshModemCards', args); };
 
 runtime.setNetworkStatus = function setNetworkStatus(...args) { return runtime.networkService.call('setNetworkStatus', args); };
 

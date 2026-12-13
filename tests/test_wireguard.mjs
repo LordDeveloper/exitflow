@@ -1,4 +1,4 @@
-import { createRuntime as createNetworkRuntime } from '../frontend/src/features/network/runtime.js';
+import { createLeases } from '../frontend/src/features/network/leases.js';
 import { createRouting } from '../frontend/src/features/network/routing.js';
 import { createSessionRuntime } from '../frontend/src/features/session/runtime.js';
 import { register as modemReconciliation } from '../frontend/src/features/interfaces/modem-reconciliation.js';
@@ -15,7 +15,7 @@ import { register as modemSelection } from '../frontend/src/features/interfaces/
 import { register as modemActions } from '../frontend/src/features/interfaces/modem-actions.js';
 import { createTrafficSamples } from '../frontend/src/features/devices/monitoring/traffic.js';
 import { clientLinkType, createClientCollector } from '../frontend/src/features/devices/monitoring/clients.js';
-import { modemAttachments, modemTrafficStatus } from '../frontend/src/features/network/modem-status.js';
+import { modemAttachments } from '../frontend/src/features/network/modem-status.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createInterfaceRequests } from '../frontend/src/features/interfaces/requests.js';
@@ -68,7 +68,7 @@ test('client inventory includes idle reachable devices and rejects stale lease a
   const hooks = { state, ipOnly, isTrue, isIpv4: address => /^\d+\.\d+\.\d+\.\d+$/.test(address),
     isPrivateLan: address => address.startsWith('10.'), cleanHost: text => text, isExitIfaceName: () => false,
     endpointParts: () => ({}), modemForClient: () => null, readIfaceModems: async () => undefined,
-    readModemNames: async () => undefined, sampleModemConnections() {}, lanConfig: () => ({}),
+    readModemNames: async () => undefined, lanConfig: () => ({}),
     dashboardPorts: () => new Set(), summarizePing: data => data, renderClientCards() {}, updateSummaryStatus() {},
   };
   const requests = { bind: () => ({
@@ -149,12 +149,11 @@ test('client and Mullvad pickers use the registered Peer name and preserve its i
   }
 });
 
-test('smart modem assigns a random route, stays online, and switches again on a traffic status change', async t => {
+test('smart modem assigns a random route, keeps an enabled modem and switches when disabled', async t => {
   const name = 'ef00000001';
   const first = { gateway: '192.168.1.1', iface: 'ether1' };
   const second = { gateway: '192.168.2.1', iface: 'ether2' };
   const third = { gateway: '192.168.3.1', iface: 'ether3' };
-  const states = new Map([[first, 'online'], [second, 'online'], [third, 'online']]);
   const policy = { byIface: new Map() };
   const writes = [];
   const session = {};
@@ -166,10 +165,6 @@ test('smart modem assigns a random route, stays online, and switches again on a 
     interfaceToolSession: () => session, assertInterfaceSession: value => assert.equal(value, session),
     getBaseUrl: () => 'router-a', runInterfaceAction: async action => action(),
     publishInterfaces() {}, showRelayToast() {}, modemDisplayName: modem => modem.iface,
-    networkService: { call: (method, [modem]) => {
-      assert.equal(method, 'modemTraffic');
-      return { trafficStatus: states.get(modem) };
-    } },
   };
   modemSelection(runtime);
   modemActions(runtime);
@@ -189,37 +184,9 @@ test('smart modem assigns a random route, stays online, and switches again on a 
   const now = Date.now() + 9000;
   await runtime.monitorSmartIfaceModems(now, session);
   assert.equal(writes.length, 1, 'Online modem remains selected');
-  states.set(second, 'sampling');
+  second.disabled = true;
   await runtime.monitorSmartIfaceModems(now, session);
-  assert.equal(writes.length, 1, 'A missing sample does not cause a switch');
-  states.set(second, 'idle');
-  await runtime.monitorSmartIfaceModems(now, session);
-  assert.equal(writes.length, 1, 'An idle shared-port modem is not an outage');
-  states.set(second, 'upload-only');
-  states.set(third, 'sampling');
-  await runtime.monitorSmartIfaceModems(now, session);
-  assert.deepEqual(writes, [smart(second), smart(first)], 'Failover selects a modem with confirmed traffic');
-  policy.byIface.set(name, smart(second));
-  runtime.smartModemChecks.set(name, { next: 0, tried: new Set() });
-  writes.pop();
-  states.set(third, 'online');
-  await runtime.monitorSmartIfaceModems(now, session);
-  assert.deepEqual(writes, [smart(second), smart(third)]);
-  await runtime.monitorSmartIfaceModems(now + 9000, session);
-  states.set(second, 'online');
-  states.set(third, 'unreachable');
-  await runtime.monitorSmartIfaceModems(now + 10000, session);
-  assert.deepEqual(writes, [smart(second), smart(third), smart(second)],
-    'A later outage starts a new round after the Peer has used an online modem');
-});
-
-test('modem Status follows the current sample and distinguishes an unsampled port', () => {
-  assert.equal(modemTrafficStatus({ rxSpeed: 10, txSpeed: 2 }, false), 'online');
-  assert.equal(modemTrafficStatus({ rxSpeed: 5, txSpeed: 0 }, false), 'online');
-  assert.equal(modemTrafficStatus({ rxSpeed: 0, txSpeed: 2 }, false), 'upload-only');
-  assert.equal(modemTrafficStatus({ rxSpeed: 0, txSpeed: 0 }, false), 'idle');
-  assert.equal(modemTrafficStatus({ rxSpeed: 5, txSpeed: 0 }, true), 'unreachable');
-  assert.equal(modemTrafficStatus(undefined, false), 'sampling');
+  assert.equal(writes.length, 2);
 });
 
 test('modem cards group online clients by their routed egress and list the attached interfaces', () => {
@@ -1516,30 +1483,6 @@ test('adding a secondary modem rolls back its address if the previously reachabl
   assert.deepEqual(writes, [['PUT', '/ip/address', '192.168.2.254/24'], ['DELETE', '/ip/address', '*1']]);
 });
 
-test('shared-port modem sampling counts incoming WireGuard RX from the original tuple', () => {
-  const modem = { gateway: '192.168.1.1', iface: 'ether1', chrAddress: '192.168.1.254' };
-  const secondary = { gateway: '192.168.2.1', iface: 'ether1', chrAddress: '192.168.2.254' };
-  const store = { modemPortRates: new Map([['ether1', { rxSpeed: 999, txSpeed: 999 }]]) };
-  const live = { ifaceModems: [modem, secondary], SPEED_GAP_MAX: 5 };
-  const runtime = createNetworkRuntime({
-    store, live, ipOnly, isIpv4, isTrue, isPrivateLan: ip => ip.startsWith('192.168.'),
-    modemPortName: item => item.iface, modemKey: item => item.gateway + '%' + item.iface,
-  });
-  const incoming = { '.id': '*1', protocol: 'udp', 'src-address': '198.51.100.10:51820',
-    'dst-address': '192.168.1.254:53000', 'reply-dst-address': '198.51.100.10:51820',
-    'orig-bytes': '100', 'repl-bytes': '30' };
-  const outgoing = { '.id': '*2', protocol: 'udp', 'src-address': '192.168.2.254:53001',
-    'dst-address': '198.51.100.10:51820', 'reply-dst-address': '192.168.2.254:53001',
-    'orig-bytes': '40', 'repl-bytes': '20' };
-  runtime.sampleModemConnections([incoming, outgoing], 1000);
-  runtime.sampleModemConnections([
-    { ...incoming, 'orig-bytes': '160', 'repl-bytes': '50' },
-    { ...outgoing, 'orig-bytes': '70', 'repl-bytes': '100' },
-  ], 2000);
-  assert.deepEqual(runtime.modemTraffic(modem, live.ifaceModems).rates, { rxSpeed: 60, txSpeed: 20 });
-  assert.deepEqual(runtime.modemTraffic(secondary, live.ifaceModems).rates, { rxSpeed: 80, txSpeed: 30 });
-});
-
 test('main bootstrap is shared, migrates on reconciliation and respects an existing main route', async () => {
   const { syncEndpointRoutes } = await import('../frontend/src/features/interfaces/endpoint-routes.js');
   const ip = '5.160.110.154';
@@ -1599,4 +1542,26 @@ test('provision refreshes an explicitly selected second modem missing from cache
     assert.equal(runtime.resolvedIfaceModem('b', options.modems, options.policy).modem, second);
   };
   await runtime.applyProvisionedPeerModem('b', {});
+});
+
+test('removing a modem on shared Ethernet preserves the surviving DHCP SNAT and reconciles peers', async () => {
+  const removed = { gateway: '192.168.2.1', iface: 'ether1', chrAddress: '192.168.2.254', subnet: '192.168.2.0/24' };
+  const survivor = { ...removed, gateway: '192.168.1.1', chrAddress: '192.168.1.254' };
+  const deleted = [];
+  const refreshed = { modems: [survivor] };
+  const actions = [];
+  const service = createLeases({
+    store: { modemNameRows: new Map() }, discoverModems: state => state.modems,
+    captureNetworkSession: () => ({ list: async () => [], remove: async (_, id) => deleted.push(id), assertCurrent() {} }),
+    modemDisplayName: m => m.gateway, modemKey: m => m.gateway, modemNameKey: m => m.gateway,
+    modemTableName: m => m, modemServerName: m => m, serverForModem: () => null, confirmPanel: async () => true,
+    clearDeletedModemPolicy: key => actions.push(key), readChrDhcp: async () => refreshed,
+    updateModemInventory() {}, readIfaceModemPolicy: async () => ({}), rebuildModemRules: state => actions.push(state),
+  });
+  const nat = [survivor, removed].map(m => ({ '.id': m.gateway, comment: 'Exitflow DHCP Internet: 10.48.0.0/16',
+    'out-interface': 'ether1', 'to-addresses': m.chrAddress, 'src-address': '10.48.0.0/16' }));
+  await service.deleteModemSetup({ modems: [removed, survivor], nat, leases: [], pools: [], networks: [],
+    allAddresses: [], routes: [] }, removed);
+  assert.deepEqual(deleted, [removed.gateway]);
+  assert.deepEqual(actions, [removed.gateway, refreshed]);
 });

@@ -31,9 +31,6 @@ runtime.peerTrafficTests = new Map();
 export function initializeRelaypingpaintpending(runtime) {
 runtime.relayPingPaintPending = false;
 runtime.LIVE_TEST_DISPLAY_MS = 60_000;
-runtime.modemPortRates = new Map();
-runtime.modemConnectionRates = new Map();
-runtime.modemConnectionSample = null;
 runtime.livePollingEnabled = false;
 runtime.isLive = true;
 runtime.busy = false;

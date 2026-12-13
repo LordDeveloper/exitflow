@@ -126,25 +126,10 @@ runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = D
         const previous = runtime.ifaceModemPolicy.byIface.get(name) || '';
         if (isTrue(disabled) || /^mv-wg-/i.test(name) || !previous.startsWith(runtime.SMART_MODEM_PREFIX)) continue;
         const chosen = runtime.modemByKey(runtime.ifaceModems, runtime.selectedModemKey(previous));
-        const status = chosen ? runtime.networkService.call('modemTraffic', [chosen, runtime.ifaceModems]).trafficStatus : 'unreachable';
+        if (chosen && !chosen.disabled) continue;
         const state = runtime.smartModemChecks.get(name) || { next: 0, tried: new Set() };
-        if (status === 'online') {
-            state.tried.clear();
-            state.next = 0;
-            continue;
-        }
-        // No traffic is not an outage. Switching here can prevent the next
-        // WireGuard handshake and keep all modems idle on a shared CHR port.
-        if (status === 'sampling' || status === 'idle' || now < state.next) continue;
-        if (chosen) state.tried.add(runtime.modemKey(chosen));
-        // A newly discovered modem starts without traffic evidence. Do not
-        // move live peers to an unverified path just because a modem was added.
+        if (now < state.next) continue;
         const excluded = new Set(state.tried);
-        for (const candidate of runtime.ifaceModems) {
-            if (runtime.networkService.call('modemTraffic', [candidate, runtime.ifaceModems]).trafficStatus !== 'online') {
-                excluded.add(runtime.modemKey(candidate));
-            }
-        }
         const alternative = runtime.randomSmartIfaceModem(excluded);
         if (!alternative) {
             state.tried.clear();

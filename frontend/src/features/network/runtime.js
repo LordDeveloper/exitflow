@@ -1,10 +1,9 @@
 import { defaultIfaceModem } from '../interfaces/modem-selection.js';
-import { modemTrafficStatus } from './modem-status.js';
 import { CHR_DNS_PRESETS, MODEM_GATEWAY_TAG } from './constants.js';
 
 export function createRuntime(ctx) {
   const store = ctx.store;
-  const { readChrDhcp, modemMissNote, chrCidr, chrPoolSize, poolInsideCidr, discoverModems, modemDefaultName, modemDisplayName, readModemNames, writeModemName, serverPool, allocateChrPool, lanAddressRow, lanServer, lanCidrOf, egressModemFor, modemPortName, visibleClientPort, resetChrDhcpAccess, pinLanLeasesByMac, ensureDhcpResetScript, syncModemGatewayAccess, pingModemInternet, isTrue, isIpv4, ipOnly, modemKey, showRelayToast, isPrivateLan, modemByKey, formatSpeed, loadInterfacePanel, readIfaceModemPolicy, publishInterfaces, runInterfaceAction, captureNetworkSession } = ctx;
+  const { readChrDhcp, modemMissNote, chrCidr, chrPoolSize, poolInsideCidr, discoverModems, modemDefaultName, modemDisplayName, readModemNames, writeModemName, serverPool, allocateChrPool, lanAddressRow, lanServer, lanCidrOf, egressModemFor, modemPortName, visibleClientPort, resetChrDhcpAccess, pinLanLeasesByMac, ensureDhcpResetScript, syncModemGatewayAccess, pingModemInternet, isIpv4, modemKey, showRelayToast, modemByKey, loadInterfacePanel, readIfaceModemPolicy, publishInterfaces, runInterfaceAction, captureNetworkSession } = ctx;
 
   async function runChrDhcpAction(action, modemAction = false, enableGatewayAccess = false, gatewayAdded = null) {
       if (store.chrDhcpBusy) return;
@@ -23,11 +22,6 @@ export function createRuntime(ctx) {
           session.assertCurrent();
           store.networkGeneration = ctx.live.clientConnectionGeneration;
           store.chrDhcpState = state;
-          if (gatewayAdded) {
-              store.modemConnectionSample = null;
-              store.modemConnectionRates = new Map();
-              store.modemPortRates = new Map();
-          }
           let scriptError = '';
           if (enableGatewayAccess || (action && state.routingRules.some(row => row.comment === MODEM_GATEWAY_TAG + 'lookup'))) {
               try {
@@ -95,51 +89,7 @@ export function createRuntime(ctx) {
       }
   }
 
-  function sampleModemConnections(connections, now) {
-      const previous = store.modemConnectionSample;
-      if (previous && now <= previous.at) return;
-      const seconds = previous ? (now - previous.at) / 1000 : 0;
-      const available = !connections.length || connections.some(row => row['reply-dst-address']);
-      const comparable = available && previous?.available && seconds <= ctx.live.SPEED_GAP_MAX;
-      const counters = new Map();
-      const rates = new Map();
-      const state = store.chrDhcpState;
-      const modems = state ? discoverModems(state) : ctx.live.ifaceModems;
-      const routerIps = new Set(state?.routerIps);
-      const sources = new Set(modems
-          .filter(modem => !modems.some(other => other !== modem && other.chrAddress === modem.chrAddress))
-          .map(modem => modem.chrAddress));
-      if (comparable) {
-          for (const address of sources) {
-              if (previous.sources.has(address)) rates.set(address, { rxSpeed: 0, txSpeed: 0 });
-          }
-      }
-      for (const row of connections) {
-          const destination = ipOnly(row['dst-address']);
-          const source = ipOnly(row['src-address']);
-          const outgoingAddress = ipOnly(row['reply-dst-address']);
-          const inbound = sources.has(destination);
-          const address = inbound ? destination : outgoingAddress;
-          const remote = inbound ? source : destination;
-          const rx = Number(row[inbound ? 'orig-bytes' : 'repl-bytes']);
-          const tx = Number(row[inbound ? 'repl-bytes' : 'orig-bytes']);
-          if (!sources.has(address) || !row['.id'] || !isIpv4(remote) || isPrivateLan(remote)
-              || routerIps.has(remote) || isTrue(row.dstnat)
-              || !Number.isFinite(rx) || !Number.isFinite(tx) || rx < 0 || tx < 0) continue;
-          const key = JSON.stringify([row['.id'], row.protocol, row['src-address'], row['dst-address'], row['reply-dst-address']]);
-          counters.set(key, { rx, tx });
-          const older = previous?.counters.get(key);
-          const rate = rates.get(address);
-          if (rate && rx >= (older?.rx ?? 0) && tx >= (older?.tx ?? 0)) {
-              rate.rxSpeed += (rx - (older?.rx ?? 0)) / seconds;
-              rate.txSpeed += (tx - (older?.tx ?? 0)) / seconds;
-          }
-      }
-      store.modemConnectionSample = { at: now, available, counters, sources };
-      store.modemConnectionRates = rates;
-  }
-
-  function paintModemSpeeds() {
+  function refreshModemCards() {
       publishNetwork();
   }
 
@@ -162,17 +112,6 @@ export function createRuntime(ctx) {
       if (modem) store.networkModemStatus = text;
       else store.networkStatus = text;
       publishNetwork();
-  }
-
-  function modemTraffic(modem, modems, state = store.chrDhcpState) {
-      const port = modemPortName(modem);
-      const shared = !port || modems.some(item => modemKey(item) !== modemKey(modem) && (
-          (modemPortName(item) || item.iface) === port || (port === modem.iface && item.iface === modem.iface)
-      ));
-      const portRate = !shared ? store.modemPortRates.get(port) : null;
-      const rates = portRate || store.modemConnectionRates.get(modem.chrAddress);
-      const down = Boolean(modem.disabled || state?.running.get(modem.port || modem.iface) === false);
-      return { port, rates, down, shared, trafficStatus: modemTrafficStatus(rates, down) };
   }
 
   function getNetworkSnapshot(state = store.chrDhcpState) {
@@ -207,18 +146,15 @@ export function createRuntime(ctx) {
           empty: state ? modemMissNote(state) : 'بعد از اتصال به CHR، مودم‌ها اینجا دیده می‌شوند.',
           lan: store.networkLanSnapshot,
           modems: modems.map(modem => {
-              const { port, rates, down, shared, trafficStatus } = modemTraffic(modem, modems, state);
+              const port = modemPortName(modem);
+              const down = Boolean(modem.disabled || state.running.get(modem.port || modem.iface) === false);
               return {
                   ...attachments.get(modemKey(modem)),
-                  trafficStatus,
                   key: modemKey(modem), name: modemDisplayName(modem), port: port || modem.iface,
                   gateway: modem.gateway, address: modem.chrAddress, subnet: modem.subnet,
                   seen: Boolean(modem.seen), down, enabled: !modem.disabled,
                   selected: ctx.live.ifaceModemPolicy.fallback === modemKey(modem),
                   dhcpEgress: Boolean(egress && modemKey(egress) === modemKey(modem)),
-                  download: Number.isFinite(rates?.rxSpeed) ? formatSpeed(rates.rxSpeed) : '—',
-                  upload: Number.isFinite(rates?.txSpeed) ? formatSpeed(rates.txSpeed) : '—',
-                  rateNote: rates ? (shared ? 'ترافیک ثبت‌شده برای آدرس CHR روی پورت مشترک' : '') : 'نمونهٔ جداگانهٔ ترافیک در دسترس نیست'
               };
           })
       };
@@ -319,5 +255,5 @@ export function createRuntime(ctx) {
       }
   }
 
-  return { runChrDhcpAction, renderChrDhcp, networkLanPreview, sampleModemConnections, paintModemSpeeds, showDhcpToast, setChrDhcpStatus, setNetworkStatus, getNetworkSnapshot, modemTraffic, publishNetwork, loadModemPanel, networkAction };
+  return { runChrDhcpAction, renderChrDhcp, networkLanPreview, refreshModemCards, showDhcpToast, setChrDhcpStatus, setNetworkStatus, getNetworkSnapshot, publishNetwork, loadModemPanel, networkAction };
 }

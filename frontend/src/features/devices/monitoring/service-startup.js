@@ -29,16 +29,12 @@ runtime.monitoringService = createMonitoringService({
       ensureGamePath: (peer, session) => runtime.ensureGamePath(peer, session),
       flushClientConnections: (ips, session) => runtime.flushClientConnections(ips, {}, session),
       flushFreshDnsClients: runtime.flushFreshDnsClients,
-      updatePortRates: rates => { runtime.modemPortRates = rates; runtime.paintModemSpeeds(); },
       noteConsoleDnsUse: runtime.noteConsoleDnsUse, publishNavigation: runtime.publishNavigation, syncInstalledRelays: runtime.syncInstalledRelays,
       activeTab: () => runtime.navigationSnapshot.tab, renderRelayManagement: runtime.renderRelayManagement, updateRelayCardStats: runtime.updateRelayCardStats, updateSummaryStatus: runtime.updateSummaryStatus,
       endpointParts, chrCidr: runtime.chrCidr, egressModemFor: runtime.egressModemFor, modemForClient: runtime.modemForClient, modemDisplayName: runtime.modemDisplayName,
       readIfaceModems: session => runtime.readIfaceModems(session), readModemNames: session => runtime.readModemNames(session),
-      sampleModemConnections: runtime.sampleModemConnections, lanConfig: () => ({ lanComment: LAN_DHCP_COMMENT, lanName: LAN_DHCP_NAME }),
+      lanConfig: () => ({ lanComment: LAN_DHCP_COMMENT, lanName: LAN_DHCP_NAME }),
       dashboardPorts: runtime.dashboardPorts, summarizePing: runtime.summarizePing, renderClientCards: runtime.renderClientCards, loadPanel: runtime.loadPanel,
-      resetModemSamples: () => {
-          runtime.modemPortRates.clear(); runtime.modemConnectionRates.clear(); runtime.modemConnectionSample = null; runtime.paintModemSpeeds();
-      },
       pollState: () => ({ monitoring: runtime.monitoring, live: runtime.isLive, busy: runtime.busy || runtime.interfaceBusy || runtime.relayBusy || runtime.chrDhcpBusy, hidden: document.hidden }),
       monitorSmartIfaceModems: (now, session) => runtime.monitorSmartIfaceModems(now, session),
       getFailStreak: () => runtime.failStreak, setFailStreak: value => { runtime.failStreak = value; }, setPollStatus: runtime.setPollStatus

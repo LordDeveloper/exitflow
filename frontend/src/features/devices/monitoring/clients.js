@@ -87,7 +87,6 @@ export function createClientCollector(hooks, requests, samples) {
       reachability.clear();
     }
     if (modems !== undefined) state.ifaceModems = modems;
-    hooks.sampleModemConnections(connections, now);
     state.dhcpLeases = leases;
     const { lanComment, lanName } = hooks.lanConfig();
     let sharedLan = null;

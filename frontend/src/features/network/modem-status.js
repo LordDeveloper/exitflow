@@ -1,13 +1,6 @@
 import { isTrue } from '../../shared/router/utilities.js';
 import { isServerNodeInterface } from '../server-agents/routing.js';
 
-export function modemTrafficStatus(rates, down) {
-    if (down) return 'unreachable';
-    if (!Number.isFinite(rates?.rxSpeed) || !Number.isFinite(rates?.txSpeed)) return 'sampling';
-    if (rates.rxSpeed > 0) return 'online';
-    return rates.txSpeed > 0 ? 'upload-only' : 'idle';
-}
-
 export function modemAttachments(runtime, modems, defaultModem, dhcpModem, lan) {
     const groups = new Map(modems.map(modem => [runtime.modemKey(modem), { clients: [], interfaces: [] }]));
     const fallback = defaultModem ? runtime.modemKey(defaultModem) : '';

@@ -52,7 +52,7 @@ export function createLeases(ctx) {
           const owned = comment.startsWith('Exitflow DHCP Internet') || comment === 'Exitflow modem egress: ' + current.gateway;
           if (!owned) continue;
           if (rule['src-address'] === current.subnet || comment === 'Exitflow DHCP Internet: ' + current.subnet
-              || rule['out-interface'] === current.iface) {
+              || (rule['out-interface'] === current.iface && rule['to-addresses'] === current.chrAddress)) {
               await deleteById('/ip/firewall/nat', rule['.id']);
           }
       }
@@ -95,6 +95,11 @@ export function createLeases(ctx) {
       for (const row of stillThere) {
           if (belongsToModem(row)) await deleteById('/ip/address', row['.id']);
       }
+      await ctx.clearDeletedModemPolicy(ctx.modemKey(current), session.connection);
+      const refreshed = await ctx.readChrDhcp();
+      session.assertCurrent();
+      ctx.updateModemInventory(discoverModems(refreshed), await ctx.readIfaceModemPolicy());
+      if (discoverModems(refreshed).some(item => !item.disabled)) await ctx.rebuildModemRules(refreshed);
       return 'مودم «' + label + '» حذف شد. DHCP مشترک برای مودم‌های دیگر روشن می‌ماند.';
   }
 

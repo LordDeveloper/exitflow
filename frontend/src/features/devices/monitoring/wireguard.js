@@ -69,8 +69,7 @@ export function createWireguardCollector(hooks, requests, samples) {
       return { name: item.name, comment: String(iface.comment || item.comment || '').trim(), disabled: isTrue(item.disabled) || isTrue(iface.disabled), endpoint: health.endpoint, handshake: health.text, handshakeOk: health.ok };
     }).sort(comparePeersByPing);
 
-    const { stats: ifaceStats, portRates, advanced } = samples.interfaces(allIfaces, now);
-    if (advanced) hooks.updatePortRates(portRates);
+    const { stats: ifaceStats } = samples.interfaces(allIfaces, now);
     const mangleBytes = new Map();
     const dnsBytes = new Map();
     let upstreamMangleBytes = 0;

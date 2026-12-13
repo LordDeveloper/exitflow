@@ -10,15 +10,13 @@ import type { Check, Hop, TraceMode } from './diagnose';
 import type { DiagnosticPeer, DiagnosticRequest, DiagnosticSession } from './types';
 
 function PingDialog({ request, session, onClose }: { request: Extract<DiagnosticRequest, { kind: 'client' }>; session: DiagnosticSession; onClose: () => void }) {
-  const [mode, setMode] = useState('to-client');
-  const [destination, setDestination] = useState('1.1.1.1');
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof clientPing>> | null>(null);
   const operation = useRef<AbortController | null>(null);
   const pingMutation = useMutation({
-    mutationFn: (options: { signal: AbortSignal; mode: string; address: string }) => clientPing(session, options.signal, request.ip, options.mode, options.address),
+    mutationFn: (signal: AbortSignal) => clientPing(session, signal, request.ip),
     retry: false,
   });
 
@@ -32,9 +30,8 @@ function PingDialog({ request, session, onClose }: { request: Extract<Diagnostic
     try {
       if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(request.ip)) throw new Error('Invalid client IPv4 address.');
       target(request.ip);
-      const address = mode === 'from-client' ? target(destination) : request.ip;
-      setStatus(`در حال ارسال یک بسته به ${address}...`);
-      const response = await pingMutation.mutateAsync({ signal: controller.signal, mode, address });
+      setStatus(`در حال ارسال یک بسته به ${request.ip}...`);
+      const response = await pingMutation.mutateAsync(controller.signal);
       assertCurrent(session, controller.signal);
       setResult(response);
       setStatus(`${response.description} · دریافت شده: ${response.summary.received} از ${response.summary.sent} بسته · میانگین: ${response.summary.avg}${response.summary.received ? '' : ' · Timeout'}`);
@@ -55,8 +52,6 @@ function PingDialog({ request, session, onClose }: { request: Extract<Diagnostic
   return <Modal id="clientPingModal" titleId="clientPingTitle" title={`پینگ کلاینت: ${request.host} (${request.ip})`} close={onClose} compact>
     <form onSubmit={(event) => { event.preventDefault(); void run(); }}>
       <fieldset disabled={pending} style={{ border: 0, padding: 0, margin: 0 }}><div className="grid" style={{ alignItems: 'end' }}>
-        <label className="field" htmlFor="clientPingMode">نوع تست<select id="clientPingMode" value={mode} onChange={(event) => setMode(event.target.value)}><option value="to-client">پینگ مستقیم از روتر به خود کلاینت (بررسی آنلاین بودن)</option><option value="from-client">پینگ از طرف کلاینت به اینترنت (بررسی مسیر و VPN کلاینت)</option></select></label>
-        <label className="field" htmlFor="clientPingTarget">مقصد پینگ<input id="clientPingTarget" dir="ltr" value={mode === 'to-client' ? request.ip : destination} disabled={mode === 'to-client'} onChange={(event) => setDestination(event.target.value)} /></label>
         <button type="submit" aria-busy={pending}>شروع پینگ</button>
       </div></fieldset>
     </form>

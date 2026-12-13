@@ -273,7 +273,7 @@ function DeviceCard({
       data-host={client.host}
     >
       <header className="client-card-header device-card-header">
-        <DeviceIcon host={client.host} />
+        <DeviceIcon host={client.name + " " + client.host} />
         <div>
           <button type="button" className="client-name" title="برای تغییر نام دو بار کلیک کنید" aria-label={`تغییر نام ${client.name}`} onClick={(event) => { if (event.detail === 0) onAction('rename', { ip: client.ip }); }} onDoubleClick={() => onAction('rename', { ip: client.ip })}>{client.name}</button>
           <span className="muted">{client.kind}</span>
@@ -283,7 +283,6 @@ function DeviceCard({
         </div>
       </header>
       <div className="client-addresses" dir="ltr"><strong>{client.ip}</strong><span>{client.mac}</span></div>
-      <p className="client-modem" data-empty={!client.modem}>{client.modem ? `مودم · ${client.modem}` : 'بدون مودم'}</p>
       <div className="client-metrics">
         <div><span>دانلود</span><strong dir="ltr" className="speed-down"><Icon name="down" size={13} className="inline-icon" /> {client.downloadSpeed}</strong></div>
         <div><span>آپلود</span><strong dir="ltr" className="speed-up"><Icon name="up" size={13} className="inline-icon" /> {client.uploadSpeed}</strong></div>

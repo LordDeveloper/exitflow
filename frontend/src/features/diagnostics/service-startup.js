@@ -1,5 +1,4 @@
 import { isTrue, isIpv4, endpointParts } from '../../shared/router/utilities.js';
-import { SSTP_ID } from '../sstp/constants.js';
 
 export function initializeExitflowdiagnostics(runtime) {
 window.exitflowDiagnostics = {
@@ -33,18 +32,20 @@ window.exitflowDiagnostics = {
                   assertCurrent();
                   return result;
               },
-              clientRoute(ip) {
+              clientPingPath(addresses, ip) {
                   assertCurrent();
-                  const lists = runtime.listsForIp(ip);
-                  return { peer: lists.find(runtime.isClientRouteTarget) || '', sstp: lists.some(list => SSTP_ID.test(list)) };
-              },
-              localInterface(addresses, ip) {
-                  assertCurrent();
-                  return addresses.find(row => {
-                      if (isTrue(row.disabled) || !row.interface) return false;
-                      try { const cidr = runtime.chrCidr(row.address); return cidr.contains(ip) && cidr.host !== ip; }
-                      catch { return false; }
-                  })?.interface || '';
+                  const observed = runtime.latestClientRows?.find(row => row.ip === ip)?.iface;
+                  const candidates = addresses.flatMap(row => {
+                      if (isTrue(row.disabled) || isTrue(row.invalid) || !row.interface) return [];
+                      try {
+                          const cidr = runtime.chrCidr(row.address);
+                          return cidr.contains(ip) && cidr.host !== ip ? [{ iface: row.interface, ...cidr }] : [];
+                      } catch { return []; }
+                  });
+                  candidates.sort((a, b) => Number(b.iface === observed) - Number(a.iface === observed) || b.prefix - a.prefix);
+                  const source = candidates[0];
+                  if (!source) throw new Error('آدرس محلی روتر در شبکهٔ این کلاینت پیدا نشد.');
+                  return { interface: source.iface, 'src-address': source.host };
               },
               handshake: runtime.handshakeInfo,
               beginMutation() {

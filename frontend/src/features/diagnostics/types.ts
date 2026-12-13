@@ -12,8 +12,7 @@ export interface DiagnosticPeer {
 export interface DiagnosticSession {
   isCurrent: () => boolean;
   request: (path: string, body?: Record<string, string | number>, timeout?: number, method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE') => Promise<unknown>;
-  clientRoute: (ip: string) => { peer: string; sstp: boolean };
-  localInterface: (rows: RouterRow[], ip: string) => string;
+  clientPingPath: (rows: RouterRow[], ip: string) => { interface?: string; 'src-address'?: string };
   handshake: (rows: RouterRow[]) => { ok: boolean; text: string; endpoint: string };
   beginMutation: () => () => void;
 }

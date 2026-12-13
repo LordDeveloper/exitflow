@@ -69,30 +69,10 @@ export async function list(session: DiagnosticSession, signal: AbortSignal, path
     return request(session, signal, path.split('?')[0]!);
   }
 }
-export async function clientPing(session: DiagnosticSession, signal: AbortSignal, ip: string, mode: string, destination: string) {
-  const payload: Record<string, string> = { address: mode === 'to-client' ? ip : destination, count: '1', interval: mode === 'to-client' ? '1s' : '300ms' };
-  let description = `پینگ مستقیم از روتر به ${ip}`;
-  if (mode === 'to-client') {
-    try {
-      const addresses = await list(session, signal, '/ip/address?.proplist=address,interface,disabled');
-      const iface = session.localInterface(addresses, ip);
-      if (iface) payload.interface = iface;
-    } catch { assertCurrent(session, signal); }
-  } else {
-    const route = session.clientRoute(ip);
-    if (route.sstp) throw new Error('برای سنجش مسیر SSTP از پینگ مقصد در مدیریت نودها > SSTP استفاده کنید.');
-    payload['src-address'] = ip;
-    if (route.peer) payload.interface = route.peer;
-    description = `پینگ از طرف ${ip} به ${destination} (${route.peer || 'اینترنت عادی'})`;
-  }
-  let result: RouterRow[];
-  try { result = await request(session, signal, '/ping', payload, 25000); }
-  catch (error) {
-    assertCurrent(session, signal);
-    if (!/400|unknown/i.test(message(error))) throw error;
-    const retry: Record<string, string> = { address: payload.address!, count: payload.count! };
-    if (payload['src-address']) retry['src-address'] = payload['src-address'];
-    result = await request(session, signal, '/ping', retry, 25000);
-  }
-  return { rows: result, description, destination: payload.address!, summary: pingSummary(result) };
+export async function clientPing(session: DiagnosticSession, signal: AbortSignal, ip: string) {
+  const addresses = await list(session, signal, '/ip/address?.proplist=address,interface,disabled,invalid');
+  const path = session.clientPingPath(addresses, ip);
+  const payload = { address: ip, count: '1', ...path };
+  const result = await request(session, signal, '/ping', payload, 5000);
+  return { rows: result, description: `پینگ مستقیم از روتر به ${ip}`, destination: ip, summary: pingSummary(result) };
 }

@@ -1661,3 +1661,36 @@ test('client modem label follows the assigned peer and the Mullvad upstream', ()
   assert.equal(clientPeerModem(runtime, 'modem:direct'), '');
   assert.equal(clientPeerModem(runtime, ''), '');
 });
+
+test('WireGuard path settings preserve peer metadata and MTU probes send three packets', async () => {
+  const f = fixture();
+  const tag = 'Exitflow WireGuard interface';
+  const registration = { id: 'exit-a', parent_id: 'node-a' };
+  const row = { ...iface, mtu: '1420', comment: tag + ' ' + JSON.stringify({ serverExit: registration }) };
+  let probeFields;
+  let dnsApplied;
+  Object.assign(f.runtime, {
+    newWireguardInterfaceTag: tag, isIpv4, ipOnly, assertId: id => id,
+    parseWireGuardAddress: address => ({ address }),
+    isTrue: value => value === true || value === 'yes',
+    readToolInterface: async () => row,
+    wireguardDnsSlots: item => (JSON.parse(item.comment.slice(tag.length + 1)).dns || ['1.1.1.1', '1.0.0.1']).map(upstream => ({ upstream })),
+    pingToolInterface: async (_session, _address, fields) => { probeFields = fields; return []; },
+    summarizePing: () => ({ received: 3 }),
+    pingMilliseconds: () => null,
+    apiFetch: async (_path, _method, patch) => Object.assign(row, patch),
+    loadInterfacePanel: async options => { dnsApplied = options.provisionDns; return true; },
+    showRelayToast() {},
+  });
+  const { bridge } = createInterfaceController({
+    state: { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [row] }, hooks: f.runtime,
+  });
+  const draft = await bridge.tool(1, row.name, 'game');
+  assert.deepEqual(draft.dns, ['1.1.1.1', '1.0.0.1']);
+  await bridge.toolPing(draft.token, '1.1.1.1', 1380);
+  assert.deepEqual(probeFields, { size: '1380', 'do-not-fragment': 'yes', count: '3' });
+  await bridge.toolMtu(draft.token, 1380, ['9.9.9.9']);
+  assert.equal(row.mtu, '1380');
+  assert.deepEqual(JSON.parse(row.comment.slice(tag.length + 1)), { serverExit: registration, dns: ['9.9.9.9'] });
+  assert.equal(dnsApplied, true);
+});

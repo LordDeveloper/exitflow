@@ -255,10 +255,11 @@ export function createTunnelConnection(context) {
         const name = draft.routerName || 'ef' + draft.node.id.slice(-8);
         draft.name = name;
         const interfaces = await sstpList(draft.session,
-            live.wireguardPath + '?.proplist=.id,name,comment,private-key,listen-port,disabled');
+            live.wireguardPath + '?.proplist=.id,name,comment,private-key,listen-port,disabled,mtu');
         const candidate = interfaces.find(row => row.name === name);
         if (!candidate && draft.routerName) throw new Error('اینترفیس ثبت‌شده روی CHR پیدا نشد.');
         let target = null;
+        let savedDns;
         if (candidate) {
             const [existingPeers, existingAddresses] = await Promise.all([
                 sstpList(draft.session, live.wireguardPeersPath + '?.proplist=.id,interface,public-key'),
@@ -282,6 +283,7 @@ export function createTunnelConnection(context) {
                 || addresses.some(row => !config.addresses.some(address => address.address === row.address))) {
                 throw new Error('منابع اینترفیس موجود با درخواست peer مطابقت ندارد؛ هیچ منبعی تغییر نکرد.');
             }
+            if (Array.isArray(metadata.dns) && metadata.dns.length && metadata.dns.every(isIpv4)) savedDns = metadata.dns;
             target = candidate;
         }
         const tag = live.newWireguardInterfaceTag + ' ' + JSON.stringify({
@@ -291,9 +293,10 @@ export function createTunnelConnection(context) {
             peerServerName: draft.connection.label || draft.connection.host,
             ...(draft.node.allowed_mode === 'node' ? { peerAllowedMode: 'node' } : {})
         });
-        const dns = config.dns?.length ? config.dns : ['1.1.1.1', '1.0.0.1'];
+        const dns = savedDns || (config.dns?.length ? config.dns : ['1.1.1.1', '1.0.0.1']);
         if (draft.bulkPeer && !target) draft.routerPendingEnable = true;
-        const settings = draft.routerPendingEnable ? { ...config.settings, disabled: 'yes' } : config.settings;
+        const settings = { ...config.settings, ...(target?.mtu ? { mtu: String(target.mtu) } : {}),
+            ...(draft.routerPendingEnable ? { disabled: 'yes' } : {}) };
         const id = await applyExitConfig({ ...config, settings, dns, interfaceComment: tag },
             name, target, !target, tag, draft.session, interfaces);
         if (address) {

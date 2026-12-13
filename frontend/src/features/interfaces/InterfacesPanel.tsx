@@ -10,7 +10,7 @@ const fileName = (file: File) => file.name.replace(/\.[^.]+$/, '').replace(/[^A-
 const actions = [
   ['route', 'مسیر پیش‌فرض مولواد', 'Route'], ['power', 'فعال / غیرفعال', 'Power'], ['restart', 'راه‌اندازی مجدد', 'Restart'],
   ['ping', 'پینگ 1.1.1.1 از اینترفیس', 'Ping'], ['continuous', 'پینگ پیوسته', 'Live'], ['publicIp', 'بررسی IP خروجی', 'IP'],
-  ['traffic', 'تست ترافیک', 'Traffic'], ['mtu', 'تنظیم MTU', 'MTU'], ['game', 'بهینه‌سازی برای بازی', 'Game'],
+  ['traffic', 'تست ترافیک', 'Traffic'], ['mtu', 'تنظیم MTU', 'MTU'], ['game', 'تنظیم DNS و MTU', 'Game'],
   ['edit', 'ویرایش', 'Edit'], ['remove', 'حذف', 'Delete'],
 ] as const;
 

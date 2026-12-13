@@ -11,6 +11,8 @@ export function createClientCollector(hooks, requests, samples) {
   const reachability = new Map();
   let probeGeneration;
   let loadId = 0;
+  let lastModemRead = -Infinity;
+  let modemGeneration;
   const macKey = value => String(value || '').toLowerCase().replace(/[:-]/g, '');
 
   async function checkIdleClients(rows, request, now) {
@@ -76,7 +78,16 @@ export function createClientCollector(hooks, requests, samples) {
       optional(() => request.apiList('/ip/address?.proplist=address,interface,disabled,comment'), []),
       routeData,
       optional(() => request.apiList('/routing/rule?.proplist=src-address,table,comment,disabled'), []),
-      optional(() => hooks.readIfaceModems(session), undefined),
+      optional(async () => {
+        if (modemGeneration === session.generation && now - lastModemRead < 15000) return undefined;
+        const inventory = await hooks.readIfaceModems(session);
+        request.assertCurrent();
+        if (loading === loadId) {
+          modemGeneration = session.generation;
+          lastModemRead = now;
+        }
+        return inventory;
+      }, undefined),
       optional(() => hooks.readModemNames(session), undefined),
       optional(() => request.apiList('/interface?.proplist=name,type'), []),
       optional(() => request.apiList('/interface/bridge/host?.proplist=mac-address,on-interface,local'), []),

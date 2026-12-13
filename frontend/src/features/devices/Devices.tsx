@@ -287,9 +287,9 @@ function DeviceCard({
       </header>
       <div className="client-addresses" dir="ltr"><strong>{client.ip}</strong><span>{client.mac}</span></div>
       <div className="client-metrics">
-        {client.peerModem && <div><span>مودم خروجی</span><strong dir="auto">{client.peerModem}</strong></div>}
         <div><span>دانلود</span><strong dir="ltr" className="speed-down"><Icon name="down" size={13} className="inline-icon" /> {client.downloadSpeed}</strong></div>
         <div><span>آپلود</span><strong dir="ltr" className="speed-up"><Icon name="up" size={13} className="inline-icon" /> {client.uploadSpeed}</strong></div>
+        {client.peerModem && <div className="client-session"><span>مودم خروجی</span><strong dir="auto">{client.peerModem}</strong></div>}
         <div className="client-session"><span>{client.connections} کانکشن ثبت‌شده</span><strong dir="ltr"><Icon name="down" size={13} className="inline-icon" /> {client.download} / <Icon name="up" size={13} className="inline-icon" /> {client.upload}</strong></div>
       </div>
       <PeerPicker ip={client.ip} assigned={client.assigned} assignedLabel={client.assignedLabel} assignedMeta={client.assignedMeta} assignedDisabled={client.assignedDisabled} value={selected} peers={peers} busy={busy} onChange={onSelection} />

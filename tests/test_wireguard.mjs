@@ -1654,6 +1654,10 @@ test('client modem label follows the assigned peer and the Mullvad upstream', ()
   };
   assert.equal(clientPeerModem(runtime, 'peer-a'), 'UTEL #1');
   assert.equal(clientPeerModem(runtime, 'mv-wg-relay'), 'UTEL #2');
+  runtime.wgCatalog = [{ name: 'peer-a', modemTable: 'wan-two' }];
+  runtime.ifaceModems = [{ gateway: '192.168.2.1', name: 'UTEL #2' }];
+  runtime.modemTableName = () => 'wan-two';
+  assert.equal(clientPeerModem(runtime, 'peer-a'), 'UTEL #2', 'Live router mark wins over saved policy');
   assert.equal(clientPeerModem(runtime, 'modem:direct'), '');
   assert.equal(clientPeerModem(runtime, ''), '');
 });

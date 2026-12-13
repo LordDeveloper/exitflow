@@ -12,7 +12,7 @@ export function createWireguardCollector(hooks, requests, samples) {
       request.apiList('/interface/wireguard?.proplist=.id,name,comment,disabled,running,listen-port'),
       request.apiList('/interface?.proplist=name,comment,rx-byte,tx-byte,running,disabled'),
       request.apiList('/interface/wireguard/peers?.proplist=.id,interface,public-key,endpoint-address,endpoint-port,current-endpoint-address,current-endpoint-port,last-handshake,rx,tx,disabled'),
-      request.apiList('/ip/firewall/mangle?.proplist=.id,new-routing-mark,routing-mark,bytes,comment,src-address-list'),
+      request.apiList('/ip/firewall/mangle?.proplist=.id,chain,action,new-routing-mark,routing-mark,bytes,comment,src-address-list,protocol,src-port,disabled'),
       request.apiList('/ip/firewall/address-list?.proplist=.id,list,address,comment,disabled'),
     ]);
     request.assertCurrent();
@@ -86,6 +86,9 @@ export function createWireguardCollector(hooks, requests, samples) {
     }
     const mangleByPeer = new Map();
     for (const row of mangleBytes.values()) mangleByPeer.set(row.key, (mangleByPeer.get(row.key) || 0) + row.bytes);
+    const modemMarks = new Map(mangleRules.filter(rule => rule.chain === 'output' && rule.action === 'mark-routing'
+      && !isTrue(rule.disabled) && String(rule.comment || '').startsWith('Exitflow iface modem: '))
+      .map(rule => [String(rule.comment).slice('Exitflow iface modem: '.length), rule]));
     state.wgCatalog = wgList.filter((item) => item.name && !isNodeOnlyPeer(item) && !isServerNodeInterface(item)).map((item) => {
       const iface = ifaceByName.get(item.name) || {};
       const stats = ifaceStats.get(item.name) || { rx: 0, tx: 0, rxSpeed: 0, txSpeed: 0, running: isTrue(item.running) };
@@ -96,6 +99,8 @@ export function createWireguardCollector(hooks, requests, samples) {
       const comment = String(iface.comment || item.comment || '').trim();
       return {
         name: item.name,
+        modemTable: String(modemMarks.get(item.name)?.['src-port']) === String(item['listen-port'])
+          ? markOf(modemMarks.get(item.name)) : '',
         metadata: interfaceMetadata(item) || interfaceMetadata(iface),
         comment: comment ? describePeer(item.name, comment) : isExitIfaceName(item.name) ? 'تونل خروجی · ' + item.name : String(item.name).startsWith('mv-wg-') ? describePeer(item.name, '') : 'اینترفیس WireGuard',
         disabled, health, stats,

@@ -5,8 +5,13 @@ export function clientPeerModem(runtime, target) {
     if (!target || runtime.clientModemKey(target) || !runtime.isClientRouteTarget(target)) return '';
     const mullvad = /^mv-wg-/i.test(target);
     const uplink = mullvad ? runtime.resolvedMullvadExit?.(target) : target;
-    const modem = uplink ? runtime.resolvedIfaceModem?.(uplink)?.modem
-        : runtime.ifaceModems.find(item => item.mainDefault && !item.disabled);
+    const activeModems = (runtime.ifaceModems || []).filter(item => !item.disabled);
+    const observed = runtime.wgCatalog?.find(item => item.name === uplink);
+    const modem = observed?.modemTable
+        ? activeModems.find(item => runtime.modemTableName(item.gateway) === observed.modemTable)
+        : observed || !uplink
+            ? activeModems.find(item => item.mainDefault)
+            : runtime.resolvedIfaceModem?.(uplink)?.modem;
     return modem ? runtime.modemDisplayName(modem) : '';
 }
 

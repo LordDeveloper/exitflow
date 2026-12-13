@@ -111,9 +111,33 @@ window.exitflowClients = {
       startTraffic(ip) {
           if (!runtime.monitoring || !isIpv4(ip) || !runtime.clientView.get(ip)?.gameSplitEnabled) return null;
           const router = runtime.deviceRequests.bind(runtime.deviceRequests.capture());
+          let classifiedAt = -Infinity;
+          let gamePrefixes = [];
+          let fcAddresses = new Set();
+          async function classifyDestinations() {
+              const [games, dns] = await Promise.all([
+                  router.apiList('/ip/firewall/address-list?list=' + encodeURIComponent(runtime.GAME_SERVER_LIST)).catch(() => []),
+                  router.apiList('/ip/dns/cache/all?.proplist=name,type,data').catch(() => []),
+              ]);
+              router.assertCurrent();
+              gamePrefixes = games.filter(row => row.list === runtime.GAME_SERVER_LIST && !isTrue(row.disabled))
+                  .map(row => row.address);
+              fcAddresses = new Set(dns.filter(row => row.type === 'A' && isIpv4(row.data)
+                  && /(?:^|[.-])(?:fut|fifa[0-9]*|fc[0-9]+|easportsfc)(?:[.-]|$)/i.test(row.name || '')
+                  && /(?:^|[.])(?:ea\.com|easports\.com|easfc\.com)\.?$/i.test(row.name || '')).map(row => row.data));
+              classifiedAt = Date.now();
+          }
           return async () => {
-              const rows = await router.apiList('/ip/firewall/connection?.proplist=.id,src-address,src-port,dst-address,dst-port,protocol,tcp-state,seen-reply,orig-bytes,repl-bytes,connection-mark');
-              return rows.filter(row => ipOnly(row['src-address']) === ip || ipOnly(row['dst-address']) === ip);
+              const [rows] = await Promise.all([
+                  router.apiList('/ip/firewall/connection?.proplist=.id,src-address,src-port,dst-address,dst-port,protocol,tcp-state,seen-reply,orig-bytes,repl-bytes,connection-mark'),
+                  Date.now() - classifiedAt >= 15000 ? classifyDestinations() : undefined,
+              ]);
+              return rows.filter(row => ipOnly(row['src-address']) === ip || ipOnly(row['dst-address']) === ip).map(row => {
+                  const remote = ipOnly(ipOnly(row['src-address']) === ip ? row['dst-address'] : row['src-address']);
+                  const kind = fcAddresses.has(remote) ? 'fc'
+                      : gamePrefixes.some(prefix => runtime.prefixContainsIp(prefix, remote)) ? 'game' : '';
+                  return { ...row, gameKind: kind };
+              });
           };
       },
       action: runtime.deviceActions.action

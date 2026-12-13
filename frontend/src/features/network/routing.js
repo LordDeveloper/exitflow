@@ -308,7 +308,7 @@ export function createRouting(ctx) {
 
   async function rebuildModemRules(state, { retiredSource } = {}) {
       const modems = discoverModems(state).filter(modem => !modem.disabled);
-      if (!modems.length) throw new Error('مودم فعالی برای بازنویسی پیدا نشد.');
+      if (!modems.length && !retiredSource) throw new Error('مودم فعالی برای بازنویسی پیدا نشد.');
       if (new Set(modems.map(modem => modem.gateway)).size !== modems.length) {
           throw new Error('گیت‌وی تکراری روی چند مسیر مشاهده شد. ابتدا تداخل گیت‌وی را بررسی کنید.');
       }

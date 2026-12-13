@@ -1,3 +1,9 @@
+export function clientModemTable(key, gateway) {
+  let hash = 2166136261;
+  for (const char of key) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return 'ef-cm-' + gateway.replaceAll('.', '-') + '-' + (hash >>> 0).toString(16);
+}
+
 export function createClientModemPath(hooks, requests, assignment) {
   async function ensureOwnedRouterRow(path, comment, fields, before, session) {
     const { apiFetch, apiList } = requests.bind(session);
@@ -33,9 +39,7 @@ export function createClientModemPath(hooks, requests, assignment) {
     const router = requests.bind(session);
     session = router.session;
     const key = hooks.modemKey(modem);
-    let hash = 2166136261;
-    for (const char of key) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-    const table = 'ef-cm-' + modem.gateway.replaceAll('.', '-') + '-' + (hash >>> 0).toString(16);
+    const table = clientModemTable(key, modem.gateway);
     await assignment.ensureFibTable(table, session);
     const { lanList, lanPrefixes, gatewayTag } = hooks.config();
     await assignment.ensureAddressPrefixes(lanList, lanPrefixes, 'Exitflow game lan', session);

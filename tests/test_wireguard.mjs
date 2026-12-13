@@ -1551,9 +1551,22 @@ test('removing a modem on shared Ethernet preserves the surviving DHCP SNAT and 
   const deleted = [];
   const refreshed = { modems: [survivor] };
   const actions = [];
+  const rows = {
+    '/ip/firewall/mangle': [
+      { '.id': '*owned', comment: 'Exitflow client modem mark 192.168.2.1', 'src-address-list': 'ef-client-modem:192.168.2.1' },
+      { '.id': '*other', comment: 'Exitflow client modem mark 192.168.1.1' },
+    ],
+    '/ip/firewall/address-list': [{ '.id': '*disabled', list: 'ef-client-modem:192.168.2.1', address: '10.48.0.2', disabled: 'yes' }],
+    '/routing/table': [{ '.id': '*table', name: removed.gateway }],
+  };
   const service = createLeases({
-    store: { modemNameRows: new Map() }, discoverModems: state => state.modems,
-    captureNetworkSession: () => ({ list: async () => [], remove: async (_, id) => deleted.push(id), assertCurrent() {} }),
+    isTrue: value => value === 'yes', isIpv4, ipOnly,
+    flushClientConnections: ips => assert.deepEqual([...ips], ['10.48.0.2']),
+    store: { modemNameRows: new Map() }, live: { CLIENT_MODEM_PREFIX: 'ef-client-modem:' }, discoverModems: state => state.modems,
+    captureNetworkSession: () => ({ list: async path => rows[path.split('?')[0]] || [], remove: async (path, id) => {
+      deleted.push(id);
+      if (rows[path]) rows[path] = rows[path].filter(row => row['.id'] !== id);
+    }, assertCurrent() {} }),
     modemDisplayName: m => m.gateway, modemKey: m => m.gateway, modemNameKey: m => m.gateway,
     modemTableName: m => m, modemServerName: m => m, serverForModem: () => null, confirmPanel: async () => true,
     clearDeletedModemPolicy: key => actions.push(key), readChrDhcp: async () => refreshed,
@@ -1563,6 +1576,6 @@ test('removing a modem on shared Ethernet preserves the surviving DHCP SNAT and 
     'out-interface': 'ether1', 'to-addresses': m.chrAddress, 'src-address': '10.48.0.0/16' }));
   await service.deleteModemSetup({ modems: [removed, survivor], nat, leases: [], pools: [], networks: [],
     allAddresses: [], routes: [] }, removed);
-  assert.deepEqual(deleted, [removed.gateway]);
+  assert.deepEqual(deleted, [removed.gateway, '*owned', '*disabled', '*table']);
   assert.deepEqual(actions, [removed.gateway, [refreshed, { retiredSource: removed.chrAddress }]]);
 });

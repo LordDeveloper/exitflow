@@ -1,8 +1,10 @@
+import { clientModemTable } from '../devices/modemPath.js';
+import { MODEM_GATEWAY_TAG } from './constants.js';
 import { DHCP_RESET_SCRIPT, LAN_DHCP_NAME, LAN_DHCP_COMMENT } from './constants.js';
 
 export function createLeases(ctx) {
   const store = ctx.store;
-  const { isMainDefault, chrFormatIp, chrCidr, chrPoolRanges, discoverModems, modemServerName, modemNameKey, modemDisplayName, modemTableName, serverPool, serverForModem, allocateChrPool, reservedModemIps, routeGatewayIp, isTrue, isIpv4, ipOnly, apiList, apiFetch, assertId, deleteById, getBaseUrl, confirmPanel, parseRosDuration, makeLeaseStatic, captureNetworkSession } = ctx;
+  const { chrFormatIp, chrCidr, chrPoolRanges, discoverModems, modemServerName, modemNameKey, modemDisplayName, modemTableName, serverPool, serverForModem, allocateChrPool, reservedModemIps, routeGatewayIp, isTrue, isIpv4, ipOnly, apiList, apiFetch, assertId, deleteById, getBaseUrl, confirmPanel, parseRosDuration, makeLeaseStatic, captureNetworkSession } = ctx;
 
   async function preserveEnabledDhcpServers(servers, iface) {
       for (const other of servers) {
@@ -51,7 +53,7 @@ export function createLeases(ctx) {
           if (!rule['.id']) continue;
           const owned = comment.startsWith('Exitflow DHCP Internet') || comment === 'Exitflow modem egress: ' + current.gateway;
           if (!owned) continue;
-          if (rule['src-address'] === current.subnet || comment === 'Exitflow DHCP Internet: ' + current.subnet
+          if (comment === 'Exitflow modem egress: ' + current.gateway || rule['src-address'] === current.subnet || comment === 'Exitflow DHCP Internet: ' + current.subnet
               || (rule['out-interface'] === current.iface && rule['to-addresses'] === current.chrAddress)) {
               await deleteById('/ip/firewall/nat', rule['.id']);
           }
@@ -70,7 +72,9 @@ export function createLeases(ctx) {
           if (!route['.id'] || isTrue(route.dynamic)) continue;
           const comment = String(route.comment || '');
           if (routeGatewayIp(route) !== current.gateway) continue;
-          const managed = comment.startsWith('Exitflow') || comment === 'Internet via modem' || isMainDefault(route);
+          const nextHop = String(route.gateway || '');
+          if (nextHop.includes('%') && nextHop !== current.gateway + '%' + current.iface) continue;
+          const managed = comment.startsWith('Exitflow') || comment === 'Internet via modem';
           if (managed) await deleteById('/ip/route', route['.id']);
       }
       let management = '';
@@ -79,8 +83,8 @@ export function createLeases(ctx) {
       const belongsToModem = row => {
           if (!row['.id'] || row.comment === 'CHR management access') return false;
           if (management && ipOnly(row.address) === management) return false;
-          if (String(row.comment || '').startsWith(gatewayMark)) return true;
-          try { return chrCidr(row.address).subnet === current.subnet; } catch { return false; }
+          if (row.comment === gatewayMark || row.comment === gatewayMark + ' ' + current.iface) return true;
+          try { return row.interface === current.iface && ipOnly(row.address) === current.chrAddress; } catch { return false; }
       };
       for (const row of state.allAddresses) {
           if (belongsToModem(row)) await deleteById('/ip/address', row['.id']);
@@ -95,11 +99,46 @@ export function createLeases(ctx) {
       for (const row of stillThere) {
           if (belongsToModem(row)) await deleteById('/ip/address', row['.id']);
       }
-      await ctx.clearDeletedModemPolicy(ctx.modemKey(current), session.connection);
+      const key = ctx.modemKey(current);
+      const clientList = ctx.live.CLIENT_MODEM_PREFIX + key;
+      const clientTable = clientModemTable(key, current.gateway);
+      const firewallPaths = ['/ip/firewall/mangle', '/ip/firewall/nat', '/ip/firewall/filter', '/ip/firewall/raw'];
+      const dependencyPaths = [...firewallPaths, '/routing/rule', '/ip/route'];
+      const rowsByPath = await Promise.all(dependencyPaths.map(async path => [path, await apiList(path)]));
+      const assignments = await apiList('/ip/firewall/address-list?.proplist=.id,list,address,dynamic');
+      const remaining = [];
+      const tables = new Set([table, clientTable]);
+      const clientParts = new Set(['route', 'lookup', 'connection', 'source-nat', 'src', 'dst', 'mark', 'gateway', 'nat', 'egress-nat']
+          .map(part => 'Exitflow client modem ' + part + ' ' + key));
+      const gatewayParts = new Set(['route', 'nat', 'out', 'in', 'mark'].map(part => MODEM_GATEWAY_TAG + part + ' ' + current.gateway));
+      for (const [path, rows] of rowsByPath) {
+          for (const row of rows) {
+              if (row['.id'] && !isTrue(row.dynamic) && (clientParts.has(row.comment) || gatewayParts.has(row.comment))) {
+                  await deleteById(path, row['.id']);
+              } else remaining.push(row);
+          }
+      }
+      const referencesList = remaining.some(row => ['src-address-list', 'dst-address-list']
+          .some(field => String(row[field] || '').replace(/^!/, '') === clientList));
+      const assigned = assignments.filter(row => row.list === clientList && !isTrue(row.dynamic));
+      if (!referencesList) {
+          for (const row of assigned) if (row['.id']) await deleteById('/ip/firewall/address-list', row['.id']);
+      }
+      await ctx.clearDeletedModemPolicy(key, session.connection);
       const refreshed = await ctx.readChrDhcp();
       session.assertCurrent();
       ctx.updateModemInventory(discoverModems(refreshed), await ctx.readIfaceModemPolicy());
-      if (discoverModems(refreshed).some(item => !item.disabled)) await ctx.rebuildModemRules(refreshed, { retiredSource: current.chrAddress });
+      await ctx.rebuildModemRules(refreshed, { retiredSource: current.chrAddress });
+      const dependencies = await Promise.all(dependencyPaths.map(path => apiList(path)));
+      for (const row of await apiList('/routing/table?.proplist=.id,name,dynamic')) {
+          if (!row['.id'] || isTrue(row.dynamic) || !tables.has(row.name)) continue;
+          if (!dependencies.flat().some(item => ['routing-table', 'table', 'routing-mark', 'new-routing-mark']
+              .some(field => String(item[field] || '').replace(/^!/, '') === row.name))) {
+              await deleteById('/routing/table', row['.id']);
+          }
+      }
+      const ips = new Set(assigned.map(row => ipOnly(row.address)).filter(isIpv4));
+      if (!referencesList && ips.size) await ctx.flushClientConnections(ips, { preserveGateways: true });
       return 'مودم «' + label + '» حذف شد. DHCP مشترک برای مودم‌های دیگر روشن می‌ماند.';
   }
 

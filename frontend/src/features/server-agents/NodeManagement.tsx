@@ -1,4 +1,6 @@
 import { usePeerSelection } from './usePeerSelection';
+import { NetworkOptimizationFields } from './NetworkOptimizationFields';
+import { networkOptimization } from './network-optimization.js';
 import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { matchesAgentPeer } from './peer-link.js';
@@ -591,25 +593,33 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
     if (submitting.current || unavailable || !value.trim()) return;
     submitting.current = true;
     setBusy(true);
-    const changes: Record<string, unknown> = { label: value.trim() };
-    const data = new FormData(event.currentTarget);
-    if (node.kind === 'interface') {
-      const endpoint = String(data.get('endpoint') ?? '').trim();
-      const port = String(data.get('endpoint_port') ?? '');
-      const keepalive = Number(data.get('keepalive'));
-      if (endpoint !== node.endpoint) changes.endpoint = endpoint;
-      if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
-      if (keepalive !== (node.keepalive ?? 25)) changes.keepalive = keepalive;
-    } else if (inheritDefaults) {
-      changes.inherit_defaults = true;
-    } else {
-      const endpoint = String(data.get('peer_endpoint') ?? '').trim();
-      const port = String(data.get('peer_endpoint_port') ?? '');
-      if (endpoint !== node.endpoint) changes.endpoint = endpoint || null;
-      if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
+    try {
+      const changes: Record<string, unknown> = { label: value.trim() };
+      const data = new FormData(event.currentTarget);
+      if (node.kind === 'interface') {
+        const endpoint = String(data.get('endpoint') ?? '').trim();
+        const port = String(data.get('endpoint_port') ?? '');
+        const keepalive = Number(data.get('keepalive'));
+        if (endpoint !== node.endpoint) changes.endpoint = endpoint;
+        if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
+        if (keepalive !== (node.keepalive ?? 25)) changes.keepalive = keepalive;
+        if (node.protocol === 'wireguard' && node.wg_optimization) {
+          const settings = networkOptimization(Object.fromEntries(data));
+          if (settings.mss_enabled !== (node.mss_enabled ?? false)) changes.mss_enabled = settings.mss_enabled;
+          if (settings.mss_value !== (node.mss_value ?? 1240)) changes.mss_value = settings.mss_value;
+          if (settings.block_quic !== (node.block_quic ?? false)) changes.block_quic = settings.block_quic;
+        }
+      } else if (inheritDefaults) {
+        changes.inherit_defaults = true;
+      } else {
+        const endpoint = String(data.get('peer_endpoint') ?? '').trim();
+        const port = String(data.get('peer_endpoint_port') ?? '');
+        if (endpoint !== node.endpoint) changes.endpoint = endpoint || null;
+        if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
+      }
+      if (node.kind === 'peer' && allowedMode !== (node.allowed_mode ?? 'internet')) changes.allowed_mode = allowedMode;
+      await window.exitflowServers.request(serverId, { action: 'update', id: node.id, ...changes }); saved();
     }
-    if (node.kind === 'peer' && allowedMode !== (node.allowed_mode ?? 'internet')) changes.allowed_mode = allowedMode;
-    try { await window.exitflowServers.request(serverId, { action: 'update', id: node.id, ...changes }); saved(); }
     catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { submitting.current = false; setBusy(false); }
   }
@@ -625,6 +635,10 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
           <label>Persistent Keepalive پیش‌فرض (ثانیه)<input name="keepalive" dir="ltr" type="number" min={0} max={65535}
             defaultValue={node.keepalive ?? 25} required /></label>
           <p className="muted">این پیش‌فرض‌ها هنگام ساخت، شروع یا ریستارت روی Peerهایی که از نود ارث می‌برند اعمال می‌شوند.</p>
+          {node.protocol === 'wireguard' && <>
+            <NetworkOptimizationFields settings={node} disabled={busy || Boolean(unavailable) || !node.wg_optimization} />
+            {!node.wg_optimization && <p className="muted">برای تغییر بهینه‌سازی شبکه، ایجنت سرور را به‌روزرسانی کنید.</p>}
+          </>}
         </>}
         {node.kind === 'peer' && <>
           <div>مقصدهای مجاز CHR

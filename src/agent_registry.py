@@ -15,7 +15,8 @@ INVENTORY_LOCKS = tuple(Lock() for _ in range(32))
 
 NODE_FIELDS = ("id", "parent_id", "label", "kind", "protocol", "address", "interface",
                "remote", "endpoint", "endpoint_port", "port", "active", "enabled",
-               "activation_pending", "keepalive", "allowed_mode")
+               "activation_pending", "keepalive", "allowed_mode", "mss_enabled", "mss_value",
+               "block_quic", "wg_optimization")
 
 
 def save_inventory(server_id, link, info):

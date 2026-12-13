@@ -1,4 +1,5 @@
 import { matchesAgentPeer } from './peer-link.js';
+import { networkOptimization } from './network-optimization.js';
 export function createTunnelProvisioning(context) {
     const { live } = context;
     const sstpSession = (...args) => context.sstpSession(...args);
@@ -31,6 +32,10 @@ export function createTunnelProvisioning(context) {
         if (request !== live.tunnelInventoryRequest || live.tunnelDraft !== draft || !sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
         if (!inventory.create_options?.includes('request_id')) {
             throw new Error('نسخهٔ ExitFlow سرور از فرم جدید پشتیبانی نمی‌کند؛ ابتدا از منوی Update روی سرور، آن را به‌روزرسانی کنید.');
+        }
+        if (draft.protocol === 'wireguard' && (draft.serverNode || !draft.target)
+            && !inventory.create_options.includes('wg_optimization')) {
+            throw new Error('برای بهینه‌سازی شبکهٔ نود جدید، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
         }
         if (draft.targetKind === 'agent-interface') {
             const parent = (inventory.server_interfaces || inventory.exits || []).find(node => node.id === draft.targetId);
@@ -249,6 +254,13 @@ export function createTunnelProvisioning(context) {
                     clientPublicKey = (await readPeerTarget(draft, ranges)).target['public-key'];
                 }
                 const optional = {};
+                if (serverInterface && draft.protocol === 'wireguard') {
+                    if (!draft.inventory?.create_options?.includes('wg_optimization')) {
+                        throw new Error('برای بهینه‌سازی شبکهٔ نود جدید، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
+                    }
+                    Object.assign(optional, networkOptimization({ mss_enabled: 'true', mss_value: '1240',
+                        block_quic: 'true', ...values }));
+                }
                 for (const key of ['port', 'mtu', 'dns', 'client_address', ...(draft.protocol === 'sstp' ? ['username', 'password'] : ['listen_port'])]) {
                     if (values[key]?.trim() && !(draft.target && ['mtu', 'listen_port'].includes(key))
                         && !(serverInterface && key === 'listen_port')) optional[key] = values[key].trim();

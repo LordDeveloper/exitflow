@@ -75,7 +75,40 @@ class AgentTransportLifecycleTests(unittest.TestCase):
         ], {"action": "agent-status"})
         self.assertEqual(result, {"connection": "connected", "version": None, "can_update": False})
         self.assertEqual([call.args[:2] for call in https.return_value.request.call_args_list],
-                         [("GET", "/api/health"), ("POST", "/v1/exits")])
+                          [("GET", "/api/health"), ("POST", "/v1/exits")])
+
+    def test_optimization_requires_capability_before_mutation(self):
+        for body in [{"result": {"interfaces": [], "addresses": []}}, {"error": "Route not found."}]:
+            with self.subTest(body=body), patch.object(agent_transport.http.client, "HTTPSConnection") as https:
+                https.return_value.getresponse.return_value = response(200 if "result" in body else 404, body)
+                with self.assertRaisesRegex(agent_transport.AgentTransportError, "Update the server agent"):
+                    agent_transport.dispatch({"link": LINK, "request": {
+                        "action": "update", "id": "ef12345678", "block_quic": True}})
+                self.assertEqual([call.args[:2] for call in https.return_value.request.call_args_list],
+                                 [("GET", "/api/interfaces")])
+
+    def test_optimization_payload_and_confirmation_preserve_independent_flags(self):
+        settings = {"mss_enabled": False, "mss_value": 1300, "block_quic": True}
+        result, https = self.dispatch([
+            response(200, {"result": {"create_options": ["wg_optimization"]}}),
+            response(200, {"result": {"id": "ef12345678", **settings}}),
+        ], {"action": "update", "id": "ef12345678", **settings})
+        self.assertEqual({key: result[key] for key in settings}, settings)
+        self.assertEqual(https.return_value.request.call_args_list[-1].args[:2],
+                         ("PATCH", "/api/interfaces/ef12345678"))
+        self.assertEqual(json.loads(https.return_value.request.call_args_list[-1].kwargs["body"]), settings)
+        with self.assertRaisesRegex(agent_transport.AgentTransportError, "did not confirm"):
+            self.dispatch([response(200, {"result": {"create_options": ["wg_optimization"]}}),
+                           response(200, {"result": {"id": "ef12345678"}})],
+                          {"action": "create", "server_interface": True, **settings})
+
+    def test_optimization_validation_precedes_network_requests(self):
+        for settings in ({"mss_value": True}, {"mss_value": 535}, {"mss_value": 65496},
+                         {"mss_value": "1240"}, {"block_quic": "false"}, {"mss_enabled": 1}):
+            with self.subTest(settings=settings), patch.object(agent_transport.http.client, "HTTPSConnection") as https:
+                with self.assertRaises(ValueError):
+                    agent_transport.dispatch({"link": LINK, "request": {"action": "create", **settings}})
+                https.assert_not_called()
 
     def test_slow_response_watchdog_is_started_and_cancelled(self):
         with patch.object(agent_transport.threading, "Timer") as timer:

@@ -34,6 +34,7 @@ class BuildInputsTests(unittest.TestCase):
             "agent/exitflow_agent.py": "from src.agent_transport import value\nfrom agent import state\n",
             "agent/state.py": "from . import release_metadata\nvalue = 1\n",
             "agent/release_metadata.py": "value = 1\n",
+            "agent/scripts/wg-optimize.sh": "#!/bin/bash\nexit 0\n",
             "requirements-agent.txt": "aiohttp==3.14.5\npeewee==4.5.3\n",
             "requirements-desktop.txt": '-r requirements-agent.txt\nPyInstaller==6.22.3\nPySide6==6.12.1; sys_platform != "win32"\n',
             "requirements-build.lock": "altgraph==0.17.4\n",
@@ -124,6 +125,18 @@ class BuildInputsTests(unittest.TestCase):
         plan = self.plan("agent/state.py")
         self.assertTrue(plan["agent"] and plan["python"])
         self.assertFalse(plan["desktop"] or plan["frontend"] or plan["ping"])
+
+    def test_optimization_script_invalidates_both_agent_architectures(self):
+        script = "agent/scripts/wg-optimize.sh"
+        self.assertIn(script, build.inputs("agent", list(self.files), self.root))
+        plan = self.plan(script)
+        self.assertTrue(plan["agent"] and plan["python"])
+        before = build.identities(self.root)
+        (self.root / script).write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")
+        after = build.identities(self.root)
+        for component in ("agent-amd64", "agent-arm64"):
+            self.assertNotEqual(before[component], after[component])
+        self.assertEqual(before["dashboard"], after["dashboard"])
 
     def test_deleted_runtime_module_conservatively_rebuilds_agent(self):
         self.assertTrue(self.plan("src/deleted.py")["agent"])

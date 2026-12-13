@@ -178,6 +178,22 @@ def dispatch(payload):
                 watchdog.cancel()
             connection.close()
 
+    optimization = {key: request[key] for key in ("mss_enabled", "mss_value", "block_quic") if key in request}
+    if optimization:
+        if action not in ("create", "update"):
+            raise ValueError("Network optimization is only supported when creating or updating a WireGuard node.")
+        for key in ("mss_enabled", "block_quic"):
+            if key in optimization and type(optimization[key]) is not bool:
+                raise ValueError(f"{key} must be a boolean.")
+        if "mss_value" in optimization and (type(optimization["mss_value"]) is not int
+                or not 536 <= optimization["mss_value"] <= 65495):
+            raise ValueError("TCP MSS must be an integer from 536 to 65495.")
+        capability_status, capability = send("GET", "/api/interfaces", None)
+        options = capability.get("result", {}).get("create_options", []) if isinstance(capability.get("result"), dict) else []
+        if capability_status == 401:
+            raise AgentTransportError("Agent authentication failed. Import its current connection link.")
+        if capability_status != 200 or not isinstance(options, list) or "wg_optimization" not in options:
+            raise AgentTransportError("Update the server agent before configuring WireGuard network optimization.")
     status, response = send(*interface_request(request))
     # Older agents respond with this exact validation error to any request outside /v1/exits.
     legacy = (status == 400 and response.get("error") == "Invalid request.") or (
@@ -218,6 +234,9 @@ def dispatch(payload):
     result = response.get("result")
     if status not in (200, 201) or not isinstance(result, dict):
         raise AgentTransportError("Invalid agent response.")
+    if optimization and any(type(result.get(key)) is not type(value) or result.get(key) != value
+                            for key, value in optimization.items()):
+        raise AgentTransportError("Agent did not confirm the requested network optimization settings. Refresh the node before retrying.")
     if action == "agent-status":
         return {"connection": "connected", "version": result.get("version"),
                 "can_update": result.get("can_update") is True}

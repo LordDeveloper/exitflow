@@ -27,7 +27,7 @@ COMPONENTS = (
 # Bump a contract when the corresponding build invocation or output layout changes.
 BUILD_CONTRACTS = {
     "dashboard": "vite-single-html-1", "backend": "pyinstaller-onedir-overlay-1",
-    "agent": "pyinstaller-onefile-agent-1", "ping": "pyinstaller-onefile-relays-1",
+    "agent": "pyinstaller-onefile-agent-2", "ping": "pyinstaller-onefile-relays-1",
     "desktop": "dotnet-win-x64-self-contained-singlefile-1",
     "installer-linux": "dpkg-deb-root-owner-xz3-1",
     "installer-windows": "inno-lzma2-fast-webview2-1",
@@ -105,6 +105,7 @@ def inputs(component: str, files: list[str], root: Path = ROOT) -> set[str]:
     elif component == "agent":
         selected = local_imports(root, {n for n in available if n.startswith("agent/") and n.endswith(".py")})
         selected |= {"requirements-agent.txt", "packaging/build_agent.py"}
+        selected |= {n for n in available if n.startswith("agent/") and n.endswith(".sh")}
         selected |= {n for n in requirements if "build" in n or "agent" in n}
     elif component == "desktop":
         if not (root / "web-dist/index.html").is_file():
@@ -290,6 +291,7 @@ def identities(root: Path = ROOT, release_version: str = "0.0.0") -> dict[str, s
         elif family == "agent":
             names = local_imports(root, {n for n in available if n.startswith("agent/") and n.endswith(".py")})
             names.add("packaging/build_agent.py")
+            names |= {n for n in available if n.startswith("agent/") and n.endswith(".sh")}
         else:
             names = local_imports(root, {"mullvad-ping.py"})
             names |= {"packaging/build_mullvad_ping.py", "storage/relays.json"}

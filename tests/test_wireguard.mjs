@@ -44,6 +44,7 @@ import { createInterfaceController } from '../frontend/src/features/interfaces/c
 import { register as interfacesSnapshot } from '../frontend/src/features/interfaces/snapshot.js';
 import { createTunnelConnection } from '../frontend/src/features/server-agents/connection.js';
 import { createTunnelProvisioning } from '../frontend/src/features/server-agents/tunnel.js';
+import { networkOptimization } from '../frontend/src/features/server-agents/network-optimization.js';
 import { createWireguardCollector } from '../frontend/src/features/devices/monitoring/wireguard.js';
 import { isNodeOnlyPeer, isServerNodeInterface } from '../frontend/src/features/server-agents/routing.js';
 import { isTrue, asList, assertId, ipOnly } from '../frontend/src/shared/router/utilities.js';
@@ -891,12 +892,13 @@ test('bulk peer provisioning uses every unique free IPv4 and safely retries only
 
 test('creating a server node needs no outbound address, RouterOS queries or export', async () => {
   const server = { id: 'server-a', host: 'agent.example', port: 8443 };
+  let optimizationSupported = true;
   const calls = { agent: [], router: [], connect: 0, shown: [] };
   const draft = { protocol: 'wireguard', session: 1 };
   const live = { tunnelDraft: draft, tunnelCreating: false, tunnelInventoryRequest: 0, agentServers: [server] };
   const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
     agentCall: async request => {
-      if (request.action === 'list') return { create_options: ['request_id'], interfaces: [{ address: '203.0.113.9', interface: 'eth0' }] };
+      if (request.action === 'list') return { create_options: ['request_id', ...(optimizationSupported ? ['wg_optimization'] : [])], interfaces: [{ address: '203.0.113.9', interface: 'eth0' }] };
       calls.agent.push(request); return { id: 'ef12345678', label: 'Node' };
     },
     sstpList: async (...args) => { calls.router.push(args); return []; },
@@ -914,10 +916,33 @@ test('creating a server node needs no outbound address, RouterOS queries or expo
   assert.equal(calls.agent[0].action, 'create');
   assert.equal(calls.agent[0].server_interface, true);
   assert.equal(calls.agent[0].label, 'Node');
+  assert.equal(calls.agent[0].mss_enabled, true);
+  assert.equal(calls.agent[0].mss_value, 1240);
+  assert.equal(calls.agent[0].block_quic, true);
   for (const key of ['address', 'interface', 'endpoint']) assert.equal(Object.hasOwn(calls.agent[0], key), false);
   assert.equal(calls.router.length, 0);
   assert.equal(calls.connect, 0);
   assert.deepEqual(calls.shown, ['nodes']);
+  const unsupported = { protocol: 'wireguard', session: 1, serverNode: true };
+  optimizationSupported = false;
+  live.tunnelDraft = unsupported;
+  await assert.rejects(provisioning.loadTunnelAddresses(unsupported, server.id), /به‌روزرسانی/);
+  unsupported.inventory = { create_options: ['request_id', 'wg_optimization'] };
+  unsupported.connection = server;
+  await assert.rejects(provisioning.createTunnel(unsupported, { mss_value: '535' }, () => {}), /536/);
+  assert.equal(calls.agent.length, 1, 'Invalid MSS does not create a server node');
+});
+
+test('network optimization validates MSS and keeps both flags independent', () => {
+  for (const mss of ['535', '65496', '1240.5', '1e3', '', '1240;id']) {
+    assert.throws(() => networkOptimization({ mss_value: mss }), /536/);
+  }
+  for (const mss of ['536', '1240', '65495']) {
+    for (const mssEnabled of ['true', 'false']) for (const blockQuic of ['true', 'false']) {
+      assert.deepEqual(networkOptimization({ mss_value: mss, mss_enabled: mssEnabled, block_quic: blockQuic }),
+        { mss_value: Number(mss), mss_enabled: mssEnabled === 'true', block_quic: blockQuic === 'true' });
+    }
+  }
 });
 
 test('each child peer requires its own selected outbound IP and inherits the parent endpoint', async () => {

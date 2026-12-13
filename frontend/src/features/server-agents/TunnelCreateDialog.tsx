@@ -1,4 +1,5 @@
 import { BulkPeerDialog } from './BulkPeerDialog';
+import { NetworkOptimizationFields } from './NetworkOptimizationFields';
 import { Icon } from '../../shared/Icon';
 import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
@@ -140,6 +141,8 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
           <small>برای خروجی اینترنت DHCP یا Mullvad، حالت «کل اینترنت IPv4» را انتخاب کنید.</small>
         </div>}
         {target && controller.targetKind !== 'agent-interface'  && input('allowed_address', 'مقصدهای این peer (Allowed IPs)', { defaultValue: '0.0.0.0/0', required: true })}
+        {serverInterface && !sstp && <NetworkOptimizationFields disabled={busy || locked || loading}
+          settings={{ mss_enabled: true, mss_value: 1240, block_quic: true }} />}
       </div>
       {sstp && !serverInterface && !managedPeer && <div className="tunnel-router-path"><div className="tunnel-fields">
         <div>مسیر اینترنت مستقیم

@@ -22,7 +22,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from agent import execution, http_service, locking, release_metadata, service_manager, state, terminal
+from agent import execution, http_service, locking, release_metadata, service_manager, state, terminal, wg_optimization
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import tempfile
@@ -207,6 +207,29 @@ def read_node(node_id):
 def save_node(node):
     with peer_database() as db:
         state.save(db, node)
+
+
+def optimization_settings(data, allowed=True, creating=False):
+    try:
+        return wg_optimization.settings(data, allowed=allowed, creating=creating)
+    except ValueError as error:
+        raise AgentError(str(error)) from None
+
+
+def install_optimization_script():
+    try:
+        return wg_optimization.install(ROOT, write)
+    except ValueError as error:
+        raise AgentError(str(error)) from None
+
+
+def optimize_wireguard(node, add):
+    if not wg_optimization.supported(node):
+        return
+    settings = optimization_settings(node)
+    add = add and (settings["mss_enabled"] or settings["block_quic"])
+    command("/bin/bash", str(ROOT / "scripts" / "wg-optimize.sh"), "up" if add else "down", network(node["id"]),
+            str(settings["mss_enabled"]).lower(), str(settings["mss_value"]), str(settings["block_quic"]).lower(), timeout=25)
 
 
 def delete_node(node_id):
@@ -521,6 +544,7 @@ def persistent_keepalive(value):
 
 
 def create_server_interface(data):
+    optimization = optimization_settings(data, creating=True)
     if not (ROOT / "installed").exists():
         raise AgentError("Run the installation wizard on the server first.")
     label = exit_label(data.get("label"))
@@ -562,7 +586,7 @@ def create_server_interface(data):
             "address": selected["address"], "interface": selected["interface"], "endpoint": endpoint,
             "port": port, "pool": str(pool), "local": str(hosts[0]), "mtu": fields["mtu"],
             "keepalive": keepalive, **({"endpoint_port": endpoint_port} if endpoint_port else {}),
-            "activation_pending": True}
+            "activation_pending": True, **optimization}
     if request_id:
         node["request_id"] = request_id
     directory = node_dir(node)
@@ -603,6 +627,7 @@ def wait_for_wireguard_egress(address):
 
 
 def create_server_peer(data):
+    optimization_settings(data, allowed=False)
     parent = parent_for({"parent_id": data.get("parent_id")})
     label = exit_label(data.get("label"))
     address = public_ipv4(data.get("address"))
@@ -707,6 +732,7 @@ def check_sstp_client_endpoint(current, endpoint, port, exclude=None):
 
 
 def create_sstp_group(data):
+    optimization_settings(data, allowed=False)
     if not (ROOT / "installed").exists() or not accel_binary():
         raise AgentError("Install ExitFlow with SSTP support first.")
     request_id = data.get("request_id")
@@ -744,6 +770,7 @@ def sstp_keepalive(value):
 
 
 def create_sstp_member(data):
+    optimization_settings(data, allowed=False)
     parent = read_node(data["parent_id"])
     if not is_sstp_group(parent):
         raise AgentError("Choose an SSTP node.")
@@ -759,6 +786,7 @@ def create_sstp_member(data):
 
 
 def create_node(data):
+    optimization_settings(data, allowed=False)
     if not (ROOT / "installed").exists():
         raise AgentError("Run the installation wizard on the server first.")
     label = exit_label(data.get("label"))
@@ -1075,6 +1103,9 @@ def firewall(node, add):
             failed |= command(*args, "-D", chain, *fields, check=False).returncode != 0
     if failed:
         raise AgentError("Could not remove all ExitFlow firewall rules.")
+    if add and wireguard_peer:
+        # Peer ACCEPT rules are inserted first; keep the parent's QUIC rejection ahead of them.
+        optimize_wireguard(parent_for(node), True)
 
 
 def up(node):
@@ -1084,12 +1115,19 @@ def up(node):
     (directory / "cleanup-complete").unlink(missing_ok=True)
     if node.get("kind") == "interface":
         firewall(node, True)
-        command("wg-quick", "up", str(directory / (node["id"] + ".conf")))
+        started = False
         try:
+            command("wg-quick", "up", str(directory / (node["id"] + ".conf")))
+            started = True
             command("ip", "link", "set", "dev", node["id"], "alias", "ExitFlow Agent " + node["id"])
+            optimize_wireguard(node, True)
         except AgentError:
-            command("wg-quick", "down", str(directory / (node["id"] + ".conf")), check=False)
-            firewall(node, False)
+            try:
+                optimize_wireguard(node, False)
+            finally:
+                if started:
+                    command("wg-quick", "down", str(directory / (node["id"] + ".conf")), check=False)
+                firewall(node, False)
             raise
         command("systemd-notify", "--ready")
         return
@@ -1146,6 +1184,7 @@ def down(node):
     if is_sstp_group(node):
         return
     directory = node_dir(node)
+    (directory / "cleanup-complete").unlink(missing_ok=True)
     marker = directory / "policy-owned"
     if marker.is_file() and node.get("kind") == "peer" and node["protocol"] == "wireguard":
         saved = marker.read_text().strip()
@@ -1160,10 +1199,13 @@ def down(node):
                 command("wg-quick", "down", str(directory / (node["id"] + ".conf")))
     finally:
         try:
-            firewall(node, False)
+            optimize_wireguard(node, False)
         finally:
-            if marker.exists():
-                policy(node, False)
+            try:
+                firewall(node, False)
+            finally:
+                if marker.exists():
+                    policy(node, False)
     marker.unlink(missing_ok=True)
     if directory.is_dir():
         (directory / "cleanup-complete").touch(mode=0o600)
@@ -1176,6 +1218,8 @@ def remove_exit(node):
     # already-stopped legacy units or when cleanup did not complete.
     if not (directory / "cleanup-complete").is_file():
         down(node)
+    else:
+        optimize_wireguard(node, False)
     if directory.exists():
         shutil.rmtree(directory)
     delete_node(node["id"])
@@ -1198,6 +1242,8 @@ def public(node, statuses=None, sstp_available=None):
         out["client_private_key_required"] = True
     if node.get("preshared_key"):
         out["preshared_key_configured"] = True
+    if wg_optimization.supported(node):
+        out.update(optimization_settings(node), wg_optimization=True)
     return out
 
 
@@ -1225,7 +1271,7 @@ def list_interfaces():
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
+            "create_options": ["wg_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
 
 
 def update_sstp_group(node, settings):
@@ -1324,12 +1370,15 @@ def update_sstp_member(node, settings, inherit=False):
 
 
 def update_node(node, settings):
+    optimization_settings(settings, allowed=wg_optimization.supported(node))
     if is_sstp_group(node):
         return update_sstp_group(node, settings)
     if node["protocol"] == "sstp" and node.get("kind") == "peer":
         return update_sstp_member(node, settings)
     if node.get("kind") in {"interface", "peer"}:
         allowed = {"label", "endpoint", "endpoint_port", "keepalive", "enabled"}
+        if wg_optimization.supported(node):
+            allowed.update(wg_optimization.FIELDS)
         if node.get("kind") == "peer":
             allowed.update({"inherit_defaults", "allowed_mode"})
         if not settings or set(settings) - allowed:
@@ -1345,6 +1394,8 @@ def update_node(node, settings):
                 save_node(node)
             return public(node)
         updated = {**node}
+        if wg_optimization.FIELDS.intersection(settings):
+            updated.update(optimization_settings({**node, **settings}))
         inherited_fields = {key for key in ("endpoint", "endpoint_port") if key in settings and settings[key] is None
                             and node.get("kind") == "peer"}
         parent = parent_for(node) if node.get("kind") == "peer" and set(settings) & {"endpoint", "endpoint_port", "keepalive"} else None
@@ -1381,6 +1432,33 @@ def update_node(node, settings):
             updated["peer_overrides"] = sorted((set(previous["peer_overrides"]) | (set(settings) & {"endpoint", "endpoint_port", "keepalive"}))
                                                - inherited_fields)
         if updated != node:
+            optimization_changed = wg_optimization.supported(node) and optimization_settings(node) != optimization_settings(updated)
+            if optimization_changed:
+                active = service(node, "is-active", check=False).returncode == 0
+                peer_originals = []
+                try:
+                    if peer_defaults(node) != peer_defaults(updated):
+                        for peer in child_nodes(node["id"]):
+                            if "peer_overrides" not in peer:
+                                peer_originals.append(dict(peer))
+                                remember_peer_overrides(node, peer)
+                                save_node(peer)
+                    optimize_wireguard(updated, active)
+                    save_node(updated)
+                except BaseException:
+                    # Rollback must also work after request cancellation or a deadline.
+                    token = execution.current.set(None)
+                    try:
+                        optimize_wireguard(node, active)
+                        save_node(node)
+                        for peer in peer_originals:
+                            save_node(peer)
+                    except (AgentError, OSError):
+                        raise AgentError("Could not restore previous WireGuard optimization settings; retry the update.") from None
+                    finally:
+                        execution.current.reset(token)
+                    raise
+                return public(updated)
             if node.get("kind") == "interface":
                 if peer_defaults(node) != peer_defaults(updated):
                     for peer in child_nodes(node["id"]):
@@ -1663,6 +1741,7 @@ WantedBy=multi-user.target
 
 
 def configure_exit_units():
+    install_optimization_script()
     template = SYSTEMD_DIR / "exitflow-exit@.service"
     write(template, f"""[Unit]
 Description=ExitFlow VPN exit %i
@@ -1714,7 +1793,18 @@ def reconcile_wireguard_egress(addresses=None):
         addresses = inventory()
     hosts = {row["address"]: row for row in addresses}
     with locked(ROOT / "operation.lock"):
-        peers = [node for node in nodes() if node["protocol"] == "wireguard" and node.get("kind") == "peer"
+        current_nodes = nodes()
+        parents = [node for node in current_nodes if wg_optimization.supported(node)]
+        parent_statuses = service_manager.exit_statuses(command, [node["id"] for node in parents]) if parents else {}
+        for parent in parents:
+            status = parent_statuses.get(parent["id"], {})
+            if status.get("transitioning"):
+                continue
+            try:
+                optimize_wireguard(parent, bool(status.get("active")))
+            except (AgentError, OSError, ValueError) as error:
+                print(f"WireGuard optimization reconciliation failed for {parent['id']}: {error}", file=sys.stderr, flush=True)
+        peers = [node for node in current_nodes if node["protocol"] == "wireguard" and node.get("kind") == "peer"
                  and not node.get("peer_suspended") and not node.get("activation_pending")
                  and node["address"] in hosts]
         statuses = service_manager.exit_statuses(command, [peer["id"] for peer in peers])
@@ -1781,6 +1871,7 @@ async def watch_wireguard_network():
 
 
 def serve_http():
+    install_optimization_script()
     config = load_config()
     config["_STATE_ROOT"] = str(ROOT)
     with peer_database():
@@ -2428,6 +2519,8 @@ def main():
         elif action in {"reset", "uninstall"}:
             maintenance(action)
         else:
+            # A newly swapped binary can receive ExecStopPost before its first serve.
+            install_optimization_script()
             return (up if action == "up" else down)(read_node(args.id)) or 0
     except (AgentError, OSError, ValueError, EOFError, KeyboardInterrupt) as exc:
         error = str(exc) if isinstance(exc, AgentError) else "ExitFlow operation could not complete."

@@ -174,6 +174,8 @@ class AgentTests(unittest.TestCase):
         self.assertIn(f"ExecStopPost={new} http-down", (units / "exitflow-agent.service").read_text())
         self.assertIn(f"ExecStart={new} up %i", (units / "exitflow-exit@.service").read_text())
         self.assertIn(f"ExecStopPost={new} down %i", (units / "exitflow-exit@.service").read_text())
+        self.assertEqual((self.root / "scripts/wg-optimize.sh").stat().st_mode & 0o777, 0o755)
+        self.assertIn("TCPMSS", (self.root / "scripts/wg-optimize.sh").read_text())
         mocked.assert_any_call("systemctl", "restart", "exitflow-agent.service")
 
     def test_exit_units_follow_agent_and_keep_only_enabled_exits(self):
@@ -535,6 +537,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(systemd_calls, [("systemctl", "daemon-reload"), service_call])
         self.assertIn("PartOf=exitflow-agent.service", (units / "exitflow-exit@.service").read_text())
         self.assertIn("RemainAfterExit=yes", (units / "exitflow-exit@.service").read_text())
+        self.assertIn("TCPMSS", (self.root / "scripts/wg-optimize.sh").read_text())
+        self.assertEqual((self.root / "scripts/wg-optimize.sh").stat().st_mode & 0o777, 0o755)
         self.assertEqual(binary.read_bytes(), candidate)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
         self.assertEqual({path: path.read_bytes() for path in identity}, identity)
@@ -1098,6 +1102,7 @@ class AgentTests(unittest.TestCase):
                 "parent_id": "ef00000001", "address": "203.0.113.8", "remote": "10.245.0.2",
                 "table": 11000, "interface": "eth0", "gateway": "203.0.113.1"}
         agent.save_node(peer)
+        agent.save_node({"id": peer["parent_id"], "kind": "interface", "protocol": "wireguard"})
         agent.node_dir(peer).mkdir(parents=True)
         other = {"address": "203.0.113.9", "interface": "eth0"}
         saved = {"address": peer["address"], "interface": "eth1"}
@@ -1544,7 +1549,8 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(storage, "DB_PATH", Path(temp) / "exitflow.sqlite"):
             storage.initialize_database()
             parent = {"id": "ef12345678", "kind": "interface", "protocol": "wireguard",
-                      "label": "Node", "private_key": "not-for-desktop"}
+                      "label": "Node", "private_key": "not-for-desktop", "wg_optimization": True,
+                      "mss_enabled": True, "mss_value": 1240, "block_quic": True}
             peer = {"id": "ef12345679", "kind": "peer", "protocol": "wireguard",
                     "parent_id": parent["id"], "label": "Peer", "preshared_key": "not-for-desktop"}
             with patch.object(agent_transport, "dispatch", return_value={"host": "host", "exits": [parent, peer]}) as call:
@@ -1554,6 +1560,16 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                 first = agent_registry.dispatch("POST", cached)["inventory"]["exits"]
                 self.assertEqual([node["id"] for node in first], [parent["id"], peer["id"]])
                 self.assertNotIn("not-for-desktop", json.dumps(first))
+                fields = ("wg_optimization", "mss_enabled", "mss_value", "block_quic")
+                self.assertEqual({key: first[0][key] for key in fields}, {key: parent[key] for key in fields})
+                call.return_value = {**parent, "mss_value": 1360, "block_quic": False}
+                agent_registry.dispatch("POST", {"action": "request", "id": server,
+                                                "request": {"action": "update", "id": parent["id"],
+                                                            "mss_value": 1360, "block_quic": False}})
+                updated = next(node for node in agent_registry.dispatch("POST", cached)["inventory"]["exits"]
+                               if node["id"] == parent["id"])
+                self.assertEqual((updated["mss_value"], updated["block_quic"]), (1360, False))
+                self.assertTrue(updated["wg_optimization"])
                 call.return_value = {**peer, "label": "Renamed"}
                 agent_registry.dispatch("POST", {"action": "request", "id": server,
                                                 "request": {"action": "update", "id": peer["id"]}})

@@ -25,6 +25,7 @@ def main():
             "--noconfirm", "--clean", "--onefile", "--name", "exitflow-agent",
             "--paths", str(root),
             "--add-data", f"{version_file}:.",
+            "--add-data", f"{root / 'agent' / 'scripts' / 'wg-optimize.sh'}:agent/scripts",
             "--specpath", str(root / "build" / "agent"),
             "--workpath", str(root / "build" / "agent"),
             "--distpath", str(root / "dist"),

@@ -233,8 +233,36 @@ async function tunnelCreation() {
     check(!form.elements.namedItem('address'), 'Server interfaces have no outbound IP field');
     check(!form.querySelector('.tunnel-capacity'), 'Peer capacity is excluded from interface creation');
     check(!submit.disabled, 'Interface creation is enabled without an outbound IP');
+    const optimization = form.querySelector<HTMLFieldSetElement>('fieldset:has([name="mss_enabled"])')!;
+    const mssInput = optimization.querySelector<HTMLInputElement>('input[type="number"]')!;
+    const switches = optimization.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    check(switches[0]?.checked && switches[1]?.checked && mssInput.value === '1240',
+      'New WireGuard nodes default to MSS 1240 and QUIC blocking');
+    await act(async () => switches[0]!.click());
+    check(mssInput.disabled && switches[1]?.checked, 'Disabling MSS disables its value input independently of QUIC');
     await act(async () => form.requestSubmit());
     check(!Object.hasOwn(submissions[0]!, 'address'), 'Interface submission omits outbound allocation');
+    check(submissions[0]?.mss_enabled === 'false' && submissions[0]?.mss_value === '1240'
+      && submissions[0]?.block_quic === 'true', 'Submission preserves disabled MSS value and independent QUIC flag');
+    await act(async () => switches[0]!.click());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(mssInput, '535');
+      mssInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    check(!mssInput.checkValidity(), 'MSS values below the backend range fail browser validation');
+    await act(async () => switches[0]!.click());
+    await act(async () => form.requestSubmit());
+    check(submissions.at(-1)?.mss_enabled === 'false' && submissions.at(-1)?.mss_value === '1240',
+      'Disabling MSS after invalid input restores the last valid value and permits independent changes');
+    await act(async () => switches[0]!.click());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(mssInput, '1300');
+      mssInput.dispatchEvent(new Event('input', { bubbles: true }));
+      switches[1]!.click();
+    });
+    await act(async () => form.requestSubmit());
+    check(submissions.at(-1)?.mss_value === '1300' && submissions.at(-1)?.block_quic === 'false',
+      'Custom MSS and disabled QUIC are submitted independently');
     check(form.querySelectorAll('[name="endpoint"]').length === 1, 'Interface endpoint override has a single input');
     await act(async () => [...form.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
     current = true;
@@ -242,6 +270,7 @@ async function tunnelCreation() {
       detail: { ...controller, targetName: 'Node', targetId: 'efparent01', targetKind: 'agent-interface' },
     })));
     const peerForm = document.getElementById('tunnelCreateForm') as HTMLFormElement;
+    check(!peerForm.elements.namedItem('mss_enabled'), 'Peer creation does not expose parent network settings');
     const picker = peerForm.querySelector<HTMLButtonElement>('.tunnel-address-picker .peer-picker-btn')!;
     const peerSubmit = peerForm.querySelector<HTMLButtonElement>('[type="submit"]')!;
     check(peerSubmit.disabled && !peerForm.querySelector('input[type="radio"]'), 'Peer creation requires a searchable IP selection');
@@ -272,6 +301,7 @@ async function tunnelCreation() {
       detail: { ...controller, protocol: 'sstp', serverNode: true },
     })));
     const sstpNode = document.getElementById('tunnelCreateForm') as HTMLFormElement;
+    check(!sstpNode.elements.namedItem('mss_enabled'), 'SSTP nodes do not expose WireGuard network settings');
     check(sstpNode.closest('dialog')?.matches(':modal') && sstpNode.textContent?.includes('SSTP'), 'SSTP node creation uses the same modal');
     check(!sstpNode.elements.namedItem('address') && !sstpNode.elements.namedItem('gateway'),
       'SSTP node creation does not allocate a peer IP or select a CHR route');
@@ -375,6 +405,32 @@ async function agentNodeLifecycle() {
   try {
     await act(async () => root.render(<NodeManagement />));
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
+    const openNodeEditor = async () => {
+      await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="edit"]')!.click());
+      return container.querySelector<HTMLDialogElement>('[aria-labelledby="nodeEditTitle"]')!;
+    };
+    let nodeEditor = await openNodeEditor();
+    check(nodeEditor.querySelector<HTMLFieldSetElement>('fieldset')?.disabled,
+      'Older Agent node settings are disabled with an upgrade notice');
+    await act(async () => [...nodeEditor.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
+    parent.wg_optimization = true;
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    nodeEditor = await openNodeEditor();
+    check(!nodeEditor.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked
+      && nodeEditor.querySelector<HTMLInputElement>('input[name="mss_value"][type="number"]')?.disabled,
+      'Existing nodes with absent settings preserve disabled optimization');
+    await act(async () => [...nodeEditor.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
+    Object.assign(parent, { mss_enabled: true, mss_value: 1380, block_quic: false });
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    nodeEditor = await openNodeEditor();
+    const savedMss = nodeEditor.querySelector<HTMLInputElement>('input[type="number"][name="mss_value"]')!;
+    const nodeSwitches = nodeEditor.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    check(savedMss.value === '1380' && nodeSwitches[0]?.checked && !nodeSwitches[1]?.checked,
+      'Editing loads the actual persisted optimization settings');
+    await act(async () => nodeSwitches[1]!.click());
+    await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
+    check(request?.action === 'update' && request.block_quic === true && !Object.hasOwn(request, 'mss_enabled'),
+      'Editing submits only the changed optimization setting');
     await act(async () => root.render(<NodeManagement view="interfaces" />));
     let allPeers = [...container.querySelectorAll('#tabNodeInterfaces .node-peer-card')];
     check(allPeers.length === 2 && allPeers[0]?.querySelector('.peer-node-badge')?.textContent?.includes('Node A')

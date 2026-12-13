@@ -549,6 +549,7 @@ function provisioningFixture({ managed = false, target = false } = {}) {
     Object.assign(context, createTunnelProvisioning(context));
     const draft = { protocol: 'wireguard', session: {}, connection: { id: 1, host: 'server.example', port: 8443 },
         addresses: [{ address: '203.0.113.8', interface: 'eth0' }],
+        inventory: { create_options: ['wg_optimization'] },
         ...(target ? { target: iface, inventory: { create_options: ['client_public_key'] } } : {}) };
     context.live.tunnelDraft = draft;
     const values = { address: '0', name: '', endpoint: '', allowed_address: '198.51.100.0/24' };

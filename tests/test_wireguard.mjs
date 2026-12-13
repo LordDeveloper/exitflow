@@ -1173,6 +1173,7 @@ for (const separatePorts of [false, true]) test(`modem switch clears only matchi
           { ...flow, '.id': '*D', 'src-address': '10.48.0.2:55555' },
           { ...flow, '.id': '*E', 'src-address': '192.168.1.2:55557' },
           { ...flow, '.id': '*F', 'dst-address': '198.51.100.2:51820' },
+          { ...flow, '.id': '*G', 'src-address': '192.168.2.254:55555' },
         ];
         if (!separatePorts) return rows;
         assert.match(path, /src-port/);
@@ -1190,11 +1191,11 @@ for (const separatePorts of [false, true]) test(`modem switch clears only matchi
   };
   restart(runtime);
   assert.deepEqual(await runtime.restartAfterModemChanges([
-    { iface: { '.id': '*1', name: 'a', 'listen-port': '55555' } },
+    { iface: { '.id': '*1', name: 'a', 'listen-port': '55555' }, retiredSource: '192.168.2.254' },
     { iface: { '.id': '*2', name: 'b', 'listen-port': '55556' } },
   ], {}), []);
   assert.equal(reads.filter(path => path.startsWith('/ip/firewall/connection?')).length, 1);
-  assert.deepEqual(writes.filter(([, method]) => method === 'DELETE'), [['/ip/firewall/connection', 'DELETE', '*A']]);
+  assert.deepEqual(writes.filter(([, method]) => method === 'DELETE'), [['/ip/firewall/connection', 'DELETE', '*A'], ['/ip/firewall/connection', 'DELETE', '*G']]);
   assert.deepEqual(writes.slice(-2).map(([, , body]) => body.disabled), ['false', 'false']);
 });
 
@@ -1556,12 +1557,12 @@ test('removing a modem on shared Ethernet preserves the surviving DHCP SNAT and 
     modemDisplayName: m => m.gateway, modemKey: m => m.gateway, modemNameKey: m => m.gateway,
     modemTableName: m => m, modemServerName: m => m, serverForModem: () => null, confirmPanel: async () => true,
     clearDeletedModemPolicy: key => actions.push(key), readChrDhcp: async () => refreshed,
-    updateModemInventory() {}, readIfaceModemPolicy: async () => ({}), rebuildModemRules: state => actions.push(state),
+    updateModemInventory() {}, readIfaceModemPolicy: async () => ({}), rebuildModemRules: (state, options) => actions.push([state, options]),
   });
   const nat = [survivor, removed].map(m => ({ '.id': m.gateway, comment: 'Exitflow DHCP Internet: 10.48.0.0/16',
     'out-interface': 'ether1', 'to-addresses': m.chrAddress, 'src-address': '10.48.0.0/16' }));
   await service.deleteModemSetup({ modems: [removed, survivor], nat, leases: [], pools: [], networks: [],
     allAddresses: [], routes: [] }, removed);
   assert.deepEqual(deleted, [removed.gateway]);
-  assert.deepEqual(actions, [removed.gateway, refreshed]);
+  assert.deepEqual(actions, [removed.gateway, [refreshed, { retiredSource: removed.chrAddress }]]);
 });

@@ -99,7 +99,7 @@ export function createLeases(ctx) {
       const refreshed = await ctx.readChrDhcp();
       session.assertCurrent();
       ctx.updateModemInventory(discoverModems(refreshed), await ctx.readIfaceModemPolicy());
-      if (discoverModems(refreshed).some(item => !item.disabled)) await ctx.rebuildModemRules(refreshed);
+      if (discoverModems(refreshed).some(item => !item.disabled)) await ctx.rebuildModemRules(refreshed, { retiredSource: current.chrAddress });
       return 'مودم «' + label + '» حذف شد. DHCP مشترک برای مودم‌های دیگر روشن می‌ماند.';
   }
 

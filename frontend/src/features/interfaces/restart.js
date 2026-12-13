@@ -67,8 +67,8 @@ runtime.restartAfterModemChanges = async function restartAfterModemChanges(chang
             const [peers, addresses] = endpointSnapshot;
             const connections = await apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,src-port,dst-address,dst-port');
             const local = new Set(addresses.map(row => ipOnly(row.address)));
-            const paths = new Set();
-            for (const { iface, portBefore } of stoppedInterfaces) {
+            const paths = new Map();
+            for (const { iface, portBefore, retiredSource } of stoppedInterfaces) {
                 const ports = new Set([String(portBefore || ''), String(iface['listen-port'] || '')]);
                 ports.delete('');
                 ports.delete('0');
@@ -77,7 +77,12 @@ runtime.restartAfterModemChanges = async function restartAfterModemChanges(chang
                         const ip = peer[field + '-address'];
                         const port = Number(peer[field + '-port']);
                         if (isIpv4(ip) && port > 0) {
-                            for (const sourcePort of ports) paths.add(sourcePort + '/' + ip + '/' + port);
+                            for (const sourcePort of ports) {
+                                const key = sourcePort + '/' + ip + '/' + port;
+                                const retired = paths.get(key) || new Set();
+                                if (isIpv4(retiredSource)) retired.add(retiredSource);
+                                paths.set(key, retired);
+                            }
                         }
                     }
                 }
@@ -89,8 +94,9 @@ runtime.restartAfterModemChanges = async function restartAfterModemChanges(chang
                 // versions include them in address:port. Keep both formats.
                 const sourcePort = row['src-port'] ?? src.port;
                 const destinationPort = row['dst-port'] ?? dst.port;
-                return row['.id'] && runtime.isUdpProtocol(row.protocol) && local.has(src.ip)
-                    && paths.has(sourcePort + '/' + dst.ip + '/' + destinationPort);
+                const retired = paths.get(sourcePort + '/' + dst.ip + '/' + destinationPort);
+                return row['.id'] && runtime.isUdpProtocol(row.protocol) && retired
+                    && (local.has(src.ip) || retired.has(src.ip));
             }).map(row => deleteById('/ip/firewall/connection', row['.id'])));
         }
     } catch (error) { failed.push('پاک‌سازی اتصال قبلی WireGuard · ' + error.message); }

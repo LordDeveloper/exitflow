@@ -306,7 +306,7 @@ export function createRouting(ctx) {
               : 'گیت‌وی و مقصد پاسخ ندادند؛ آدرس مبدأ، ARP و اتصال مودم به پورت CHR را بررسی کنید.');
   }
 
-  async function rebuildModemRules(state) {
+  async function rebuildModemRules(state, { retiredSource } = {}) {
       const modems = discoverModems(state).filter(modem => !modem.disabled);
       if (!modems.length) throw new Error('مودم فعالی برای بازنویسی پیدا نشد.');
       if (new Set(modems.map(modem => modem.gateway)).size !== modems.length) {
@@ -333,7 +333,7 @@ export function createRouting(ctx) {
       if (used.size) await flushClientConnections(used, { preserveGateways: true });
       const affected = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name)
           && !isTrue(iface.disabled) && ctx.resolvedIfaceModem(iface.name, modems, policy).modem);
-      const failures = await ctx.restartAfterModemChanges(affected.map(iface => ({ iface })));
+      const failures = await ctx.restartAfterModemChanges(affected.map(iface => retiredSource ? { iface, retiredSource } : { iface }));
       return 'قوانین خروجی ' + modems.length + ' مودم بازنویسی شد.'
           + (failures.length ? ' راه‌اندازی دوبارهٔ بعضی اینترفیس‌ها ناموفق بود: ' + failures.join('، ') : '');
   }

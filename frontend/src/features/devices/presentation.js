@@ -1,6 +1,15 @@
 import { SSTP_ID } from '../sstp/constants.js';
 import { formatBytes, formatSpeed } from './monitoring/traffic.js';
 
+export function clientPeerModem(runtime, target) {
+    if (!target || runtime.clientModemKey(target) || !runtime.isClientRouteTarget(target)) return '';
+    const mullvad = /^mv-wg-/i.test(target);
+    const uplink = mullvad ? runtime.resolvedMullvadExit?.(target) : target;
+    const modem = uplink ? runtime.resolvedIfaceModem?.(uplink)?.modem
+        : runtime.ifaceModems.find(item => item.mainDefault && !item.disabled);
+    return modem ? runtime.modemDisplayName(modem) : '';
+}
+
 export function register(runtime) {
 runtime.openAddClientModal = function openAddClientModal(target) {
     if (!runtime.monitoring) {
@@ -95,6 +104,7 @@ runtime.renderClientCards = function renderClientCards() {
             offline: Boolean(row.offline),
             kind: row.kind,
             modem: row.modem || '',
+            peerModem: clientPeerModem(runtime, assigned),
             assigned,
             assignedLabel: assignedPeer ? runtime.peerLabel(assignedPeer) : assigned ? runtime.clientRouteLabel(assigned) : 'اینترنت عادی',
             assignedMeta: assignedPeer ? runtime.peerMeta(assignedPeer) : assigned ? 'اطلاعات Peer در فهرست فعلی موجود نیست' : 'بدون مولواد',

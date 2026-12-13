@@ -153,13 +153,13 @@ jobs:
           Move-Item native/Exitflow dist/Exitflow
           Copy-Item .ci/webview2.exe packaging/MicrosoftEdgeWebview2Setup.exe
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          $expected = [version]'6.7.1'
+          $innoPackage = Join-Path $env:ChocolateyInstall 'lib/innosetup/innosetup.nuspec'
           function Test-InnoCompiler {
-            if (-not (Test-Path $iscc)) { return $false }
-            $info = (Get-Item $iscc).VersionInfo
-            return ($info.FileMajorPart -eq $expected.Major -and
-                    $info.FileMinorPart -eq $expected.Minor -and
-                    $info.FileBuildPart -eq $expected.Build)
+            if (-not (Test-Path -LiteralPath $iscc -PathType Leaf) -or
+                -not (Test-Path -LiteralPath $innoPackage -PathType Leaf)) { return $false }
+            [xml]$manifest = Get-Content -LiteralPath $innoPackage -Raw
+            return ($manifest.package.metadata.id -eq 'innosetup' -and
+                    $manifest.package.metadata.version -eq '6.7.1')
           }
           if (-not (Test-InnoCompiler)) {
             for ($attempt = 1; $attempt -le 3; $attempt++) {

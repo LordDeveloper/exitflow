@@ -1,3 +1,4 @@
+import { clientPeerModem } from '../frontend/src/features/devices/presentation.js';
 import { clientPing } from '../frontend/src/features/diagnostics/api.ts';
 import { initializeServerregistry } from '../frontend/src/features/server-agents/service-startup.js';
 import { createRelayState } from '../frontend/src/features/relays/state.js';
@@ -1641,4 +1642,18 @@ test('client ping uses the router route first and reports ARP separately from IC
   assert.equal(result.summary.received, 0);
   assert.equal(result.arpReachable, true);
   assert.equal(calls.at(-1)[1].interface, 'bridge');
+});
+
+test('client modem label follows the assigned peer and the Mullvad upstream', () => {
+  const runtime = {
+    clientModemKey: target => target.startsWith('modem:'),
+    isClientRouteTarget: target => ['peer-a', 'mv-wg-relay'].includes(target),
+    resolvedMullvadExit: () => 'peer-b',
+    resolvedIfaceModem: target => ({ modem: { name: target === 'peer-a' ? 'UTEL #1' : 'UTEL #2' } }),
+    modemDisplayName: modem => modem.name,
+  };
+  assert.equal(clientPeerModem(runtime, 'peer-a'), 'UTEL #1');
+  assert.equal(clientPeerModem(runtime, 'mv-wg-relay'), 'UTEL #2');
+  assert.equal(clientPeerModem(runtime, 'modem:direct'), '');
+  assert.equal(clientPeerModem(runtime, ''), '');
 });

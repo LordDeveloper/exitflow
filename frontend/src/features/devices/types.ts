@@ -25,6 +25,7 @@ export interface ClientCardData {
   offline: boolean;
   kind: string;
   modem: string;
+  peerModem?: string;
   assigned: string;
   assignedLabel: string;
   assignedMeta: string;

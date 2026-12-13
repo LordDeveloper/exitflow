@@ -1582,6 +1582,8 @@ test('removing a modem on shared Ethernet preserves the surviving DHCP SNAT and 
 
 test('modem status needs 15 seconds of consistent observations', () => {
   const online = { status: 'online' };
+  assert.deepEqual(stabilizeModemStatus(undefined, 'sampling', 0), { status: 'sampling' });
+  assert.deepEqual(stabilizeModemStatus({ status: 'sampling' }, 'online', 1000), online);
   const upload = stabilizeModemStatus(online, 'upload-only', 1000);
   assert.equal(stabilizeModemStatus(upload, 'upload-only', 15999).status, 'online');
   assert.equal(stabilizeModemStatus(upload, 'upload-only', 16000).status, 'upload-only');

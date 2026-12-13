@@ -68,7 +68,7 @@ const modemStatusLabels = {
   'upload-only': 'بدون اینترنت',
   unreachable: 'عدم دسترسی',
   idle: 'بدون ترافیک',
-  sampling: 'در انتظار نمونه',
+  sampling: 'دریافت وضعیت ...',
 };
 
 export function ModemsPanel() {

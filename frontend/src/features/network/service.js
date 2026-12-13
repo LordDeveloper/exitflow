@@ -25,7 +25,7 @@ export function createNetworkService({ live, captureConnection, request, hooks }
   const store = {
     networkStatus: '', networkModemStatus: '', networkAddStatus: '', networkOperation: null,
     networkGeneration: live.clientConnectionGeneration, networkLanSnapshot: null,
-    activeModemPingSources: new Set(),
+    activeModemPingSources: new Set(), modemStatuses: new Map(),
   };
   for (const name of ['chrDhcpState', 'chrDhcpBusy', 'modemNameRows', 'modemPortRates', 'modemConnectionRates', 'modemConnectionSample']) {
     Object.defineProperty(store, name, { get: () => live[name], set: value => { live[name] = value; } });

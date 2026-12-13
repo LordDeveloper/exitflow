@@ -11,6 +11,7 @@ export function modemTrafficStatus(rates, down) {
 export function stabilizeModemStatus(previous, candidate, now) {
     const status = previous?.status ?? 'sampling';
     if (candidate === 'sampling' || candidate === status) return { status };
+    if (status === 'sampling') return { status: candidate };
     const since = previous?.candidate === candidate ? previous.since : now;
     if (now - since >= 15_000) return { status: candidate };
     return { status, candidate, since };

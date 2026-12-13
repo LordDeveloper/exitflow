@@ -6,9 +6,6 @@ export function createRuntime(ctx) {
   const store = ctx.store;
   const { readChrDhcp, modemMissNote, chrCidr, chrPoolSize, poolInsideCidr, discoverModems, modemDefaultName, modemDisplayName, readModemNames, writeModemName, serverPool, allocateChrPool, lanAddressRow, lanServer, lanCidrOf, egressModemFor, modemPortName, visibleClientPort, resetChrDhcpAccess, pinLanLeasesByMac, ensureDhcpResetScript, syncModemGatewayAccess, pingModemInternet, isTrue, isIpv4, ipOnly, modemKey, showRelayToast, isPrivateLan, modemByKey, formatSpeed, loadInterfacePanel, readIfaceModemPolicy, publishInterfaces, runInterfaceAction, captureNetworkSession } = ctx;
 
-  const modemStatuses = new Map();
-  let statusGeneration;
-
   async function runChrDhcpAction(action, modemAction = false, enableGatewayAccess = false, gatewayAdded = null) {
       if (store.chrDhcpBusy) return;
       if (!ctx.live.monitoring) { setNetworkStatus('ابتدا به CHR متصل شوید.', modemAction); return false; }
@@ -27,7 +24,7 @@ export function createRuntime(ctx) {
           store.networkGeneration = ctx.live.clientConnectionGeneration;
           store.chrDhcpState = state;
           if (gatewayAdded) {
-              modemStatuses.clear();
+              store.modemStatuses.clear();
               store.modemConnectionSample = null;
               store.modemConnectionRates = new Map();
               store.modemPortRates = new Map();
@@ -177,17 +174,17 @@ export function createRuntime(ctx) {
       const rates = portRate || store.modemConnectionRates.get(modem.chrAddress);
       const down = Boolean(modem.disabled || state?.running.get(modem.port || modem.iface) === false);
       const generation = ctx.live.clientConnectionGeneration;
-      if (generation !== statusGeneration) {
-          modemStatuses.clear();
-          statusGeneration = generation;
+      if (generation !== store.modemStatusGeneration) {
+          store.modemStatuses.clear();
+          store.modemStatusGeneration = generation;
       }
       const key = modemKey(modem);
       const now = Date.now();
       const sampleAt = rates?.at ?? store.modemConnectionSample?.at;
       const fresh = sampleAt != null && now - sampleAt <= ctx.live.SPEED_GAP_MAX * 1000;
       const candidate = modemTrafficStatus(fresh ? rates : undefined, down);
-      const status = stabilizeModemStatus(modemStatuses.get(key), candidate, down ? now : (sampleAt ?? now));
-      modemStatuses.set(key, status);
+      const status = stabilizeModemStatus(store.modemStatuses.get(key), candidate, down ? now : (sampleAt ?? now));
+      store.modemStatuses.set(key, status);
       return { port, rates: fresh ? rates : undefined, down, shared, trafficStatus: status.status };
   }
 

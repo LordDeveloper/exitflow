@@ -68,16 +68,19 @@ runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, pr
     runtime.assertInterfaceSession(session);
     if ((policy.byIface.get(name) || '') !== previous) throw new Error('انتخاب مودم قبلاً تغییر کرده است.');
     if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw new Error('اتصال به روتر تغییر کرد.');
-    const oldModem = runtime.resolvedIfaceModem(name, runtime.ifaceModems, policy).modem;
+    const modems = runtime.ifaceModems.slice();
+    const nextPolicy = { ...policy, byIface: new Map(policy.byIface) };
+    if (key) nextPolicy.byIface.set(name, key);
+    else nextPolicy.byIface.delete(name);
+    const selection = runtime.resolvedIfaceModem(name, modems, nextPolicy);
+    if (key && selection.missing) throw new Error('مودم انتخاب‌شده برای این Peer در دسترس نیست.');
+    const oldModem = runtime.resolvedIfaceModem(name, modems, policy).modem;
     let routingChanged = false;
     await runtime.writeIfaceModemEntry('iface', name, key, session, policy);
     try {
         runtime.assertInterfaceSession(session);
-        const byIface = new Map(policy.byIface);
-        if (key) byIface.set(name, key);
-        else byIface.delete(name);
-        runtime.ifaceModemPolicy = { ...policy, byIface };
-        if (changeRoute) routingChanged = await runtime.reconcileIfaceModems(interfaces, { updateDefault: false, targetName: name }, session);
+        runtime.ifaceModemPolicy = nextPolicy;
+        if (changeRoute) routingChanged = await runtime.reconcileIfaceModems(interfaces, { updateDefault: false, targetName: name, modems, policy: nextPolicy }, session);
     } catch (error) {
         runtime.assertInterfaceSession(session);
         if (!runtime.monitoring || runtime.getBaseUrl() !== router) throw error;
@@ -92,7 +95,7 @@ runtime.saveIfaceModemChoice = async function saveIfaceModemChoice(name, key, pr
         }
         throw error;
     }
-    const newModem = runtime.resolvedIfaceModem(name).modem;
+    const newModem = selection.modem;
     if (changeRoute && (key === previous || routingChanged || (oldModem ? runtime.modemKey(oldModem) : '') !== (newModem ? runtime.modemKey(newModem) : ''))) {
         try {
             await runtime.restartAfterModemChange(iface, session, portBefore);
@@ -169,7 +172,9 @@ runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = D
 runtime.resolvedIfaceModem = function resolvedIfaceModem(name, modems = runtime.ifaceModems, policy = runtime.ifaceModemPolicy) {
     const chosen = policy.byIface.get(name) || '';
     const explicit = runtime.modemByKey(modems.filter(modem => !modem.disabled), runtime.selectedModemKey(chosen));
-    const fallback = defaultIfaceModem(modems, runtime.modemByKey(modems, policy.fallback));
+    const enabled = modems.filter(modem => !modem.disabled);
+    const fallback = defaultIfaceModem(enabled, runtime.modemByKey(enabled, policy.fallback))
+        || (enabled.length === 1 ? enabled[0] : null);
     if (chosen && chosen !== runtime.SMART_MODEM_PREFIX + runtime.SMART_MODEM_DEFAULT && !explicit) return { modem: fallback, missing: true };
     return { modem: explicit || fallback, missing: false };
 };

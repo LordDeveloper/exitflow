@@ -144,8 +144,12 @@ runtime.applyProvisionedPeerModem = async function applyProvisionedPeerModem(nam
     const policy = await runtime.readIfaceModemPolicy(session);
     const configured = policy.fallback || policy.byIface.get(name);
     let modems = runtime.ifaceModems;
-    if (!runtime.resolvedIfaceModem(name, modems, policy).modem) modems = await runtime.readIfaceModems(session);
-    if (!runtime.resolvedIfaceModem(name, modems, policy).modem) {
+    let selection = runtime.resolvedIfaceModem(name, modems, policy);
+    if (!selection.modem || selection.missing) {
+        modems = await runtime.readIfaceModems(session);
+        selection = runtime.resolvedIfaceModem(name, modems, policy);
+    }
+    if (selection.missing || !selection.modem) {
         if (!configured) return;
         throw new Error('مودم خروجی Peer روی روتر پیدا نشد.');
     }

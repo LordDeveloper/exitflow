@@ -1573,3 +1573,30 @@ test('main bootstrap is shared, migrates on reconciliation and respects an exist
   await sync();
   assert.deepEqual(routes.map(row => row['.id']), ['*2']);
 });
+
+test('first peer resolves a sole modem before main default exists and explicit peers keep separate uplinks', () => {
+  const first = { gateway: '192.168.2.1', iface: 'ether1' };
+  const second = { gateway: '192.168.1.1', iface: 'ether1' };
+  const runtime = { ifaceModems: [first], ifaceModemPolicy: { fallback: '', byIface: new Map() }, SMART_MODEM_PREFIX: 'smart:' };
+  modemSelection(runtime);
+  assert.equal(runtime.resolvedIfaceModem('a').modem, first);
+  first.mainDefault = true;
+  runtime.ifaceModems.push(second);
+  runtime.ifaceModemPolicy.byIface.set('b', runtime.modemKey(second));
+  assert.equal(runtime.resolvedIfaceModem('a').modem, first);
+  assert.equal(runtime.resolvedIfaceModem('b').modem, second);
+});
+
+test('provision refreshes an explicitly selected second modem missing from cache even with a working default', async () => {
+  const first = { gateway: '192.168.2.1', iface: 'ether1', mainDefault: true };
+  const second = { gateway: '192.168.1.1', iface: 'ether1' };
+  const policy = { byIface: new Map([['b', '192.168.1.1%ether1']]) };
+  const runtime = { ifaceModems: [first], SMART_MODEM_PREFIX: 'smart:', readIfaceModemPolicy: async () => policy,
+    readIfaceModems: async () => [first, second], readUplinks: async () => [[{ name: 'b', 'listen-port': '49153' }]] };
+  modemSelection(runtime);
+  modemReconciliation(runtime);
+  runtime.reconcileIfaceModems = async (_, options) => {
+    assert.equal(runtime.resolvedIfaceModem('b', options.modems, options.policy).modem, second);
+  };
+  await runtime.applyProvisionedPeerModem('b', {});
+});

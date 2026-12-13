@@ -653,6 +653,8 @@ test('client picker offers managed WireGuard exits and omits old SSTP tunnels', 
 
 test('client media identifies Ethernet and Wi-Fi independently of DHCP', () => {
   assert.equal(clientLinkType('ether'), 'wired');
+  assert.equal(clientLinkType('ether', { sharedPort: true }), '');
+  assert.equal(clientLinkType('ether', { sharedPort: true, registeredWireless: true }), 'wireless');
   assert.equal(clientLinkType('wlan'), 'wireless');
   assert.equal(clientLinkType('wifi'), 'wireless');
   assert.equal(clientLinkType('bridge'), '');

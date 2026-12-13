@@ -1,5 +1,6 @@
-export function clientLinkType(type) {
-  if (/^(ether|ethernet)$/i.test(type || '')) return 'wired';
+export function clientLinkType(type, { registeredWireless = false, sharedPort = false } = {}) {
+  if (registeredWireless) return 'wireless';
+  if (/^(ether|ethernet)$/i.test(type || '')) return sharedPort ? '' : 'wired';
   if (/^(wlan|wifi|wireless)$/i.test(type || '')) return 'wireless';
   return '';
 }
@@ -68,7 +69,7 @@ export function createClientCollector(hooks, requests, samples) {
       try { return await action(); }
       catch { request.assertCurrent(); return fallback; }
     };
-    const [leases, connections, arpRows, routerAddrs, routesReady, lanRules, modems, , interfaces, bridgeHosts] = await Promise.all([
+    const [leases, connections, arpRows, routerAddrs, routesReady, lanRules, modems, , interfaces, bridgeHosts, wifi, wireless, capsman] = await Promise.all([
       readClientDhcpLeases(session),
       request.apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address,reply-dst-address,dstnat,orig-bytes,repl-bytes'),
       optional(() => request.apiList('/ip/arp?.proplist=address,mac-address,interface,status,comment'), []),
@@ -79,6 +80,8 @@ export function createClientCollector(hooks, requests, samples) {
       optional(() => hooks.readModemNames(session), undefined),
       optional(() => request.apiList('/interface?.proplist=name,type'), []),
       optional(() => request.apiList('/interface/bridge/host?.proplist=mac-address,on-interface,local'), []),
+      ...['/interface/wifi/registration-table', '/interface/wireless/registration-table', '/caps-man/registration-table']
+        .map(path => optional(() => request.apiList(path + '?.proplist=mac-address'), [])),
     ]);
     request.assertCurrent();
     if (routesReady === false || loading !== loadId) return false;
@@ -167,12 +170,33 @@ export function createClientCollector(hooks, requests, samples) {
     await checkIdleClients(clientRows, request, now);
     request.assertCurrent();
     if (loading !== loadId) return false;
+    const wirelessMacs = new Set([...wifi, ...wireless, ...capsman].map(row => macKey(row['mac-address'])).filter(Boolean));
+    const portOf = row => portByMac.get(String(row.mac || '').toLowerCase()) || row.iface;
+    const macsByPort = new Map();
+    for (const row of bridgeHosts.filter(item => !isTrue(item.local))) {
+      const mac = macKey(row['mac-address']);
+      const port = row['on-interface'];
+      if (mac && port) {
+        if (!macsByPort.has(port)) macsByPort.set(port, new Set());
+        macsByPort.get(port).add(mac);
+      }
+    }
+    for (const row of clientRows) {
+      const port = portOf(row);
+      const mac = macKey(row.mac);
+      if (!port || !mac || !row.connected) continue;
+      if (!macsByPort.has(port)) macsByPort.set(port, new Set());
+      macsByPort.get(port).add(mac);
+    }
     for (const row of clientRows) {
       const hasConnections = Boolean(totals.get(row.ip)?.count);
       row.offline = !row.connected;
       row.here = row.connected && sessionIps.has(row.ip);
-      const port = portByMac.get(row.mac.toLowerCase()) || row.iface;
-      row.linkType = clientLinkType(typeByName.get(port));
+      const port = portOf(row);
+      row.linkType = clientLinkType(typeByName.get(port), {
+        registeredWireless: wirelessMacs.has(macKey(row.mac)),
+        sharedPort: (macsByPort.get(port)?.size || 0) > 1,
+      });
       if (!row.host) row.host = row.here ? 'همین کامپیوتر' : 'دستگاه ناشناس';
       const place = port ? ' · ' + port : '';
       const connTag = hasConnections ? ' · ' + (totals.get(row.ip)?.count || 0) + ' کانکشن ثبت‌شده' : ' · بدون کانکشن';

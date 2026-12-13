@@ -22,7 +22,7 @@ export interface InterfaceDraft {
   disabled: boolean; addresses: string; peers: RouterRow[];
 }
 export interface PeerDraft { token: number; name: string; peers: RouterRow[] }
-export interface ToolDraft { token: number; name: string; mtu: string; dns?: string[]; consoleDns?: string[]; kind: 'continuous' | 'mtu' | 'game' }
+export interface ToolDraft { token: number; name: string; mtu: string; kind: 'continuous' | 'mtu' | 'game' }
 export interface ManualPeer { id?: string; values: Record<string, string | boolean> }
 export interface InterfaceSave {
   token: number; name: string; mode: 'manual' | 'file'; file?: File;
@@ -48,7 +48,7 @@ export interface InterfacesBridge {
   release(token: number): void;
   tool(session: number, name: string, kind: ToolDraft['kind']): Promise<ToolDraft>;
   toolPing(token: number, address: string, size?: number): Promise<{ received: number; avg: string; milliseconds: number | null }>;
-  toolMtu(token: number, mtu: number, dns?: string[]): Promise<void>;
+  toolMtu(token: number, mtu: number): Promise<void>;
 }
 declare global {
   interface Window { exitflowInterfaces: InterfacesBridge }

@@ -77,6 +77,7 @@ runtime.deviceRouterHealth = createDeviceRouterHealth({
   }, runtime.deviceRequests);
 runtime.devicePeerPath = createDevicePeerPath({
       isTrue, isExitIfaceName: runtime.isExitIfaceName, handshakeInfo: runtime.handshakeInfo, ipOnly, endpointOf: runtime.endpointOf, isIpv4, normPrefix, markOf, sameIp, assertId,
+      ensureOwnedRouterRow: runtime.clientModemPath.ensureOwnedRouterRow,
       resolvedMullvadExit: runtime.resolvedMullvadExit, upstream: () => runtime.mullvadUpstream
   }, runtime.deviceRequests, runtime.deviceAssignment, runtime.deviceRouterHealth);
 runtime.deviceGamePath = createDeviceGamePath({

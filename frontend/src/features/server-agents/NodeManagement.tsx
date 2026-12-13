@@ -4,8 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
 import { Icon } from '../../shared/Icon';
-import { InterfaceTools } from '../interfaces/InterfaceTools';
-import type { InterfaceCard, InterfacesSnapshot, ToolDraft } from '../interfaces/types';
+import type { InterfaceCard, InterfacesSnapshot } from '../interfaces/types';
 import type { AgentInventory, AgentParent, AgentPeer, AgentServer } from './types';
 
 type NodeRecord = AgentParent & { server: AgentServer; peers: AgentPeer[]; capacity: number; unavailable?: boolean };
@@ -67,7 +66,6 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   const [editing, setEditing] = useState<NodeRecord | null>(null);
   const [peerEditing, setPeerEditing] = useState<{ node: NodeRecord; peer: AgentPeer } | null>(null);
   const [routerRead, setRouterRead] = useState<'pending' | 'ready' | 'unavailable'>('pending');
-  const [peerTool, setPeerTool] = useState<ToolDraft | null>(null);
   const [managing, setManaging] = useState<NodeRecord | null>(null);
   const refreshRequest = useRef(0);
   const mounted = useRef(true);
@@ -220,8 +218,6 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
           await bridge.request(node.server.id, { action: 'remove', id: peer.id });
           applyRemoval(node, peer.id);
         }
-      } else if (action === 'game' && card && snapshot.connected) {
-        setPeerTool(await window.exitflowInterfaces.tool(snapshot.session, card.name, 'game'));
       } else if (action === 'ping' && peer.allowed_mode === 'node' && card && node.local && snapshot.connected) {
         await window.exitflowInterfaces.pingNodePeers(snapshot.session, [{ name: card.name, target: node.local }], () => {}, false);
       } else if (card && snapshot.connected) {
@@ -477,7 +473,6 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
         {feedback}
       </section>}
     </div>
-    {peerTool && <InterfaceTools key={peerTool.token} draft={peerTool} close={() => setPeerTool(null)} />}
     {editing && <NameEditDialog node={editing} serverId={editing.server.id} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} routerRead={routerRead} busy={busy || Boolean(managing.unavailable) || routerRead === 'pending'}
       status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)} addAllPeers={() => void addPeer(managing, true)} pingAll={() => void pingAllPeers(managing)}
@@ -488,7 +483,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
 }
 
 const routerActions = [
-  ['route', 'انتخاب مسیر Mullvad'], ['game', 'تنظیم DNS و MTU'], ['ping', 'پینگ'], ['publicIp', 'بررسی IP خروجی'], ['traffic', 'تست ترافیک'],
+  ['route', 'انتخاب مسیر Mullvad'], ['ping', 'پینگ'], ['publicIp', 'بررسی IP خروجی'], ['traffic', 'تست ترافیک'],
 ] as const;
 type PeerAction = (typeof routerActions)[number][0] | 'install' | 'modem' | 'edit' | 'power' | 'restart' | 'remove';
 

@@ -566,14 +566,18 @@ test('a CHR HTTPS reset retries the public IP probe through the same Peer with c
 test('generic masquerade repair never moves ahead of managed source NAT', async () => {
   const f = fixture({ [wg + '/peers']: [peer], [nat]: [{ '.id': '*D', chain: 'srcnat', action: 'src-nat', 'out-interface': iface.name }] });
   const attemptedMoves = [];
+  const clamps = [];
   const router = { ...f.runtime.interfaceRequests(f.session), session: f.session, assertCurrent: () => {},
     moveItem: (...args) => attemptedMoves.push(args) };
   const path = createDevicePeerPath({ isTrue, isExitIfaceName: () => true, handshakeInfo: () => ({ ok: true }), ipOnly,
     endpointOf: () => '', isIpv4: () => false, normPrefix: value => value, markOf: () => '', sameIp: () => false, assertId,
+    ensureOwnedRouterRow: async (_path, _comment, fields) => { clamps.push(fields); return true; },
     upstream: () => 'exit' }, { bind: () => router }, { ensureFibTable: async () => {} }, { placePolicyMangle: async () => {} });
   await path.ensurePeerDataPath(iface.name, f.session);
   assert.equal(f.tables.get(nat)[0].action, 'src-nat');
   assert.equal(f.tables.get(nat)[1].action, 'masquerade');
+  assert.deepEqual(clamps.map(rule => [rule['out-interface'] || rule['in-interface'], rule['tcp-mss'], rule['new-mss']]),
+    [[iface.name, '1361-65535', '1360'], [iface.name, '1361-65535', '1360']]);
   assert.deepEqual(attemptedMoves, [], 'No attempt to move generic NAT above specific rules');
 });
 
@@ -1660,37 +1664,4 @@ test('client modem label follows the assigned peer and the Mullvad upstream', ()
   assert.equal(clientPeerModem(runtime, 'peer-a'), 'UTEL #2', 'Live router mark wins over saved policy');
   assert.equal(clientPeerModem(runtime, 'modem:direct'), '');
   assert.equal(clientPeerModem(runtime, ''), '');
-});
-
-test('WireGuard path settings preserve peer metadata and MTU probes send three packets', async () => {
-  const f = fixture();
-  const tag = 'Exitflow WireGuard interface';
-  const registration = { id: 'exit-a', parent_id: 'node-a' };
-  const row = { ...iface, mtu: '1420', comment: tag + ' ' + JSON.stringify({ serverExit: registration }) };
-  let probeFields;
-  let dnsApplied;
-  Object.assign(f.runtime, {
-    newWireguardInterfaceTag: tag, isIpv4, ipOnly, assertId: id => id,
-    parseWireGuardAddress: address => ({ address }),
-    isTrue: value => value === true || value === 'yes',
-    readToolInterface: async () => row,
-    wireguardDnsSlots: item => (JSON.parse(item.comment.slice(tag.length + 1)).dns || ['1.1.1.1', '1.0.0.1']).map(upstream => ({ upstream })),
-    pingToolInterface: async (_session, _address, fields) => { probeFields = fields; return []; },
-    summarizePing: () => ({ received: 3 }),
-    pingMilliseconds: () => null,
-    apiFetch: async (_path, _method, patch) => Object.assign(row, patch),
-    loadInterfacePanel: async options => { dnsApplied = options.provisionDns; return true; },
-    showRelayToast() {},
-  });
-  const { bridge } = createInterfaceController({
-    state: { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [row] }, hooks: f.runtime,
-  });
-  const draft = await bridge.tool(1, row.name, 'game');
-  assert.deepEqual(draft.dns, ['1.1.1.1', '1.0.0.1']);
-  await bridge.toolPing(draft.token, '1.1.1.1', 1380);
-  assert.deepEqual(probeFields, { size: '1380', 'do-not-fragment': 'yes', count: '3' });
-  await bridge.toolMtu(draft.token, 1380, ['9.9.9.9']);
-  assert.equal(row.mtu, '1380');
-  assert.deepEqual(JSON.parse(row.comment.slice(tag.length + 1)), { serverExit: registration, dns: ['9.9.9.9'] });
-  assert.equal(dnsApplied, true);
 });

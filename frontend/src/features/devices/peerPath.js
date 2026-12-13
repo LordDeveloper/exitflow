@@ -1,5 +1,7 @@
 import { interfaceMetadata, isNodeOnlyPeer } from '../server-agents/routing.js';
 
+export const wireguardMssComments = name => ['out', 'in'].map(direction => 'Exitflow WG MSS ' + direction + ' ' + name);
+
 export function createDevicePeerPath(hooks, requests, assignment, health) {
   const { isTrue, isExitIfaceName, handshakeInfo, ipOnly, endpointOf, isIpv4, normPrefix, markOf, sameIp, assertId } = hooks;
 
@@ -15,7 +17,7 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
       apiList('/ip/route?.proplist=.id,dst-address,gateway,routing-table,active,disabled,comment'),
       apiList('/ip/firewall/nat?.proplist=.id,chain,action,out-interface,disabled'),
       apiList('/ip/firewall/filter?.proplist=.id,chain,action,src-address-list,comment,disabled'),
-      apiList('/interface?.proplist=name,running,disabled,comment'),
+      apiList('/interface?.proplist=name,running,disabled,comment,actual-mtu'),
       apiList('/interface/wireguard/peers?.proplist=interface,endpoint-address,current-endpoint-address,last-handshake,rx,disabled'),
     ]);
     const iface = ifaces.find(item => item.name === peerName);
@@ -78,6 +80,15 @@ export function createDevicePeerPath(hooks, requests, assignment, health) {
     if (!filters.some(rule => rule.chain === 'forward' && rule.action === 'accept' && rule['src-address-list'] === peerName && !isTrue(rule.disabled))) {
       await apiFetch('/ip/firewall/filter', 'PUT', { chain: 'forward', action: 'accept', 'src-address-list': peerName, comment: 'Bypass FastTrack ' + peerName });
       notes.push('قانون Bypass FastTrack برای ' + peerName + ' ساخته شد');
+    }
+    const mtu = Number(iface?.['actual-mtu']);
+    const mss = Number.isInteger(mtu) && mtu >= 68 ? Math.min(mtu, 1400) - 40 : 1360;
+    for (const [index, direction] of ['out-interface', 'in-interface'].entries()) {
+      const changed = await hooks.ensureOwnedRouterRow('/ip/firewall/mangle', wireguardMssComments(peerName)[index], {
+        chain: 'forward', action: 'change-mss', protocol: 'tcp', 'tcp-flags': 'syn',
+        [direction]: peerName, 'tcp-mss': (mss + 1) + '-65535', 'new-mss': String(mss), passthrough: 'yes',
+      }, row => row.chain === 'forward' && ['accept', 'jump', 'return'].includes(row.action), session);
+      if (changed) notes.push('TCP MSS مسیر WireGuard روی ' + mss + ' بایت محدود شد');
     }
     const placed = await health.placePolicyMangle(session);
     if (placed) notes.push(placed);

@@ -1,3 +1,4 @@
+import { wireguardMssComments } from '../devices/peerPath.js';
 import { syncEndpointRoutes } from './endpoint-routes.js';
 import { isTrue, isIpv4, ipOnly, normPrefix } from '../../shared/router/utilities.js';
 import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
@@ -109,7 +110,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
         }
         runtime.uplinkStatus.textContent = 'در حال حذف اینترفیس ' + iface.name + '…';
         const [mangles, lookups, filters] = await Promise.all([
-            apiList('/ip/firewall/mangle?.proplist=.id,chain,action,comment,src-address-list,new-routing-mark'),
+            apiList('/ip/firewall/mangle?.proplist=.id,chain,action,comment,src-address-list,new-routing-mark,in-interface,out-interface'),
             apiList('/routing/rule?.proplist=.id,action,comment,table,routing-mark'),
             apiList('/ip/firewall/filter?.proplist=.id,chain,action,comment,src-address-list')
         ]);
@@ -134,6 +135,11 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
         for (const row of mangles.filter(row => row.comment === 'client via ' + iface.name
             && row.chain === 'prerouting' && row.action === 'mark-routing' && row['src-address-list'] === iface.name
             && row['new-routing-mark'] === iface.name)) await deleteById('/ip/firewall/mangle', row['.id']);
+        const mssComments = wireguardMssComments(iface.name);
+        for (const row of mangles.filter(item => item.chain === 'forward' && item.action === 'change-mss'
+            && mssComments.includes(item.comment) && (item['in-interface'] === iface.name || item['out-interface'] === iface.name))) {
+            await deleteById('/ip/firewall/mangle', row['.id']);
+        }
         for (const row of lookups.filter(row => row.comment === 'lookup ' + iface.name
             && row.action === 'lookup-only-in-table' && row.table === iface.name
             && row['routing-mark'] === iface.name)) await deleteById('/routing/rule', row['.id']);

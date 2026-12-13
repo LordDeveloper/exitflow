@@ -14,14 +14,6 @@ export function createInterfaceController(ctx) {
     if (!row) throw new Error('اینترفیس در روتر پیدا نشد.');
     return { ...row };
   }
-  function dnsComment(row, servers) {
-    const comment = String(row.comment || '');
-    const tag = [hooks.newWireguardInterfaceTag, hooks.upstreamInterfaceTag]
-      .find(value => value && (comment === value || comment.startsWith(value + ' ')));
-    if (!tag) throw new Error('تنظیم DNS برای این اینترفیس مدیریت‌شده در دسترس نیست.');
-    const metadata = comment === tag ? {} : JSON.parse(comment.slice(tag.length + 1));
-    return tag + ' ' + JSON.stringify({ ...metadata, dns: servers });
-  }
   function getDraft(token) {
     const draft = drafts.get(token);
     if (!draft) throw new Error('فرم بسته شده است. دوباره آن را باز کنید.');
@@ -106,8 +98,7 @@ export function createInterfaceController(ctx) {
     async tool(generation, name, kind) {
       const session = capture(generation); session.iface = target(name);
       const row = await hooks.readToolInterface(session);
-      return { token: remember(session, row), name, kind, mtu: row.mtu || '', dns: kind === 'game' ? hooks.wireguardDnsSlots(row).map(slot => slot.upstream) : undefined,
-        consoleDns: kind === 'game' ? hooks.consoleDnsAddresses?.(name) : undefined };
+      return { token: remember(session, row), name, kind, mtu: row.mtu || '' };
     },
     async toolPing(token, raw, size) {
       const { session } = getDraft(token);
@@ -115,36 +106,22 @@ export function createInterfaceController(ctx) {
       const address = hooks.ipOnly(hooks.parseWireGuardAddress(raw.trim(), false).address);
       const current = await hooks.readToolInterface(session); check(session);
       if (hooks.isTrue(current.disabled)) throw new Error('اینترفیس غیرفعال است.');
-      const result = await hooks.pingToolInterface(session, address, size === undefined ? {} : { size: String(size), 'do-not-fragment': 'yes', count: '3' });
+      const result = await hooks.pingToolInterface(session, address, size === undefined ? {} : { size: String(size), 'do-not-fragment': 'yes' });
       getDraft(token);
       const sample = hooks.summarizePing(result);
       return { received: sample.received, avg: sample.avg || '', milliseconds: hooks.pingMilliseconds(sample.avg) };
     },
-    async toolMtu(token, mtu, dns) {
+    async toolMtu(token, mtu) {
       const { session } = getDraft(token);
       if (!Number.isInteger(mtu) || mtu < 68 || mtu > 65535) throw new Error('MTU نامعتبر است.');
-      if (dns !== undefined && (!Array.isArray(dns) || dns.length < 1 || dns.length > 2 || !dns.every(hooks.isIpv4))) {
-        throw new Error('یک یا دو آدرس IPv4 معتبر برای DNS وارد کنید.');
-      }
       await operation(session, async () => {
         const current = await hooks.readToolInterface(session); check(session);
-        const patch = {};
-        if (Number(current.mtu) !== mtu) patch.mtu = String(mtu);
-        if (dns && dns.join(',') !== hooks.wireguardDnsSlots(current).map(slot => slot.upstream).join(',')) {
-          patch.comment = dnsComment(current, dns);
+        if (Number(current.mtu) !== mtu) {
+          await hooks.apiFetch('/interface/wireguard/' + hooks.assertId(current['.id']), 'PATCH', { mtu: String(mtu) }, 8000, session);
+          if (Number((await hooks.readToolInterface(session)).mtu) !== mtu) throw new Error('مقدار MTU روی روتر تأیید نشد.');
         }
-        if (Object.keys(patch).length) {
-          await hooks.apiFetch('/interface/wireguard/' + hooks.assertId(current['.id']), 'PATCH', patch, 8000, session);
-          const saved = await hooks.readToolInterface(session);
-          if (Number(saved.mtu) !== mtu || (patch.comment && saved.comment !== patch.comment)) {
-            throw new Error('تنظیمات ذخیره‌شده روی روتر تأیید نشد.');
-          }
-        }
-        check(session);
-        const ready = await hooks.loadInterfacePanel({ provisionDns: Boolean(dns) }, session);
-        check(session);
-        if (dns && !ready) throw new Error('تنظیمات اینترفیس ذخیره شد، اما اعمال DNS کنسول کامل نشد.');
-        hooks.showRelayToast(dns ? 'تنظیمات WireGuard ذخیره شد' : 'MTU ذخیره شد', session.iface.name + ' · ' + mtu);
+        check(session); await hooks.loadInterfacePanel({}, session);
+        check(session); hooks.showRelayToast('MTU ذخیره شد', session.iface.name + ' · ' + mtu);
       });
     },
     async action(action, generation, name, value) {

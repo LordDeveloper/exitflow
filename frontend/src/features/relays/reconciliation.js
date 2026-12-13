@@ -60,7 +60,7 @@ export function createRelayReconciliation(store, startSession, hooks) {
     const { list, write, remove, move } = context(session.connection);
     try {
       const interfaces = rows || await list('/interface/wireguard?.proplist=.id,name,listen-port,disabled');
-      const preview = store.plan(interfaces);
+      const preview = store.plan(interfaces, options.upstream ?? hooks.upstream());
       if (preview.portFix) for (const row of interfaces) {
         if (!preview.wanted.has(row.name) || !row['.id']) continue;
         const port = Number(row['listen-port']);
@@ -69,7 +69,7 @@ export function createRelayReconciliation(store, startSession, hooks) {
         await write('/interface/wireguard/' + hooks.id(row['.id']), 'PATCH', { 'listen-port': String(next) });
         row['listen-port'] = String(next);
       }
-      const plan = store.plan(interfaces);
+      const plan = store.plan(interfaces, options.upstream ?? hooks.upstream());
       if (!plan.portFix && plan.signature === state.signature && options.quiet) { state.failedAt = 0; return; }
       const prepared = new Set();
       for (const item of plan.wanted.values()) {
@@ -116,7 +116,7 @@ export function createRelayReconciliation(store, startSession, hooks) {
         if (!late?.['.id']) break;
         await move('/routing/rule', late);
       }
-      const keep = new Set([...state.policy.byIface.values()].map(exitTable));
+      const keep = new Set([...state.policy.byIface.values(), ...[...plan.wanted.values()].map(item => item.uplink)].map(exitTable));
       const [routes, rules, tables] = await Promise.all([list('/ip/route?.proplist=.id,routing-table,dynamic,comment'), list('/routing/rule?.proplist=.id,comment,table,routing-table'), list('/routing/table?.proplist=.id,name')]);
       const drop = new Set();
       for (const row of routes) if (!truth(row.dynamic) && String(row.comment || '').startsWith(viaTag) && !keep.has(row['routing-table'])) { if (row['.id']) await remove('/ip/route', row); drop.add(row['routing-table']); }

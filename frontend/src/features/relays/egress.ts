@@ -25,7 +25,8 @@ async function persist(session: RelaySession, name: string, uplink: string) {
 async function reconcile(session: RelaySession, uplinks: string[]) {
   const [interfaces = [], policies = []] = await Promise.all([list(session, '/interface/wireguard'), list(session, '/ip/firewall/address-list?list=' + policyList)]);
   const choices = new Map(policies.map(parse).filter((item) => item !== null).map((item) => [item.name, item.uplink]));
-  const wanted = interfaces.filter((row) => row.name?.startsWith('mv-wg-') && choices.has(row.name) && uplinks.includes(choices.get(row.name)!));
+  const selected = (name: string) => choices.get(name) || session.upstream;
+  const wanted = interfaces.filter((row) => row.name?.startsWith('mv-wg-') && uplinks.includes(selected(row.name)));
   for (const row of wanted) {
     if (!Number(row['listen-port']) || interfaces.some((other) => other !== row && other['listen-port'] === row['listen-port'])) {
       const port = availablePort(interfaces);
@@ -36,7 +37,7 @@ async function reconcile(session: RelaySession, uplinks: string[]) {
   const [tables = [], routes = [], rules = [], nats = [], mangles = []] = await Promise.all(['/routing/table', '/ip/route', '/routing/rule', '/ip/firewall/nat', '/ip/firewall/mangle'].map((path) => list(session, path)));
   const prepared = new Set<string>();
   for (const node of wanted) {
-    const uplink = choices.get(node.name!)!;
+    const uplink = selected(node.name!);
     const table = session.exitTable(uplink);
     if (!prepared.has(table)) {
       prepared.add(table);
@@ -54,7 +55,7 @@ async function reconcile(session: RelaySession, uplinks: string[]) {
     for (const extra of matches.slice(1)) await remove(session, '/ip/firewall/mangle', extra);
     await write(session, keeper ? '/ip/firewall/mangle/' + id(keeper['.id']) : '/ip/firewall/mangle', keeper ? 'PATCH' : 'PUT', { chain: 'output', action: 'mark-routing', protocol: 'udp', 'src-port': node['listen-port'], 'new-routing-mark': table, passthrough: 'no', comment: ruleTag + node.name, disabled: 'no' });
   }
-  for (const row of mangles) if (row.comment?.startsWith(ruleTag) && !choices.has(row.comment.slice(ruleTag.length))) await remove(session, '/ip/firewall/mangle', row);
+  for (const row of mangles) if (row.comment?.startsWith(ruleTag) && !wanted.some(node => node.name === row.comment?.slice(ruleTag.length))) await remove(session, '/ip/firewall/mangle', row);
   const placed = await list(session, '/ip/firewall/mangle');
   const block = placed.findIndex((row) => row.chain === 'output' && row['dst-address-list'] === 'MVIPs');
   if (block >= 0) for (const row of placed.filter((item, index) => index > block && item.comment?.startsWith(ruleTag)).reverse()) await move(session, '/ip/firewall/mangle', row);
@@ -65,7 +66,7 @@ async function reconcile(session: RelaySession, uplinks: string[]) {
     if (!late) break;
     await move(session, '/routing/rule', late);
   }
-  const keep = new Set([...choices.values()].map(session.exitTable));
+  const keep = new Set([...choices.values(), ...wanted.map(node => selected(node.name!))].map(session.exitTable));
   const drop = new Set<string>();
   for (const row of routes) if (!truth(row.dynamic) && row.comment?.startsWith(viaTag) && !keep.has(row['routing-table']!)) { await remove(session, '/ip/route', row); drop.add(row['routing-table']!); }
   for (const row of rules) {

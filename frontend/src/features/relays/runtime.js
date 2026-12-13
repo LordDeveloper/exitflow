@@ -10,7 +10,7 @@ export function createRelayRuntime(hooks) {
   const credentials = createCredentialService({ dashboard: hooks.dashboard, startSession, id: hooks.id, confirm: hooks.confirm, refresh: hooks.refresh });
   const reconciliation = createRelayReconciliation(store, startSession, {
     id: hooks.id, asId: hooks.asId, policyAddress: hooks.policyAddress, availablePort: hooks.availablePort,
-    prefix: hooks.prefix, busy: hooks.busy,
+    prefix: hooks.prefix, busy: hooks.busy, upstream: () => hooks.context().upstream,
   });
   const metrics = createRelaySnapshot(store, hooks);
   let operation = null;
@@ -113,7 +113,7 @@ export function createRelayRuntime(hooks) {
     reset: () => { store.reset(); publish(); },
     resolved: name => store.resolved(name, hooks.context().upstream),
     exitNote: name => store.note(name, hooks.context().upstream),
-    plan: store.plan, reconcile: reconciliation.reconcile, writePolicy: reconciliation.writePolicy, flush: reconciliation.flush,
+    plan: rows => store.plan(rows, hooks.context().upstream), reconcile: reconciliation.reconcile, writePolicy: reconciliation.writePolicy, flush: reconciliation.flush,
     loadPanel: async () => { publish(); hooks.emit('exitflow:relays-load'); if (hooks.monitoring() && !store.state.installed) await run(loadInstalled); },
     isDirectEndpointRoute: route => Boolean(route && route['routing-table'] === 'main' && !truth(route.disabled) && String(route['dst-address'] || '').endsWith('/32') && (String(route.comment || '').startsWith(endpointTag) || /^Mullvad endpoint via (exit|totr)$/i.test(String(route.comment || '')))),
   };

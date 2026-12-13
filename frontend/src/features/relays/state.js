@@ -70,7 +70,7 @@ export function createRelayState(hooks) {
     if (chosen && !state.uplinks.includes(chosen)) return 'خروجی ذخیره‌شده (' + label(chosen) + ') در دسترس نیست.';
     return chosen ? 'هندشیک این نود از ' + label(resolved(name, upstream)) + ' خارج می‌شود' : 'مسیر پیش‌فرض: ' + (upstream ? label(upstream) : 'جدول main');
   }
-  function plan(rows) {
+  function plan(rows, upstream = '') {
     const names = new Set(rows.filter(row => String(row.name || '').startsWith('mv-wg-')).map(row => row.name));
     const stale = [...state.policy.byIface.keys()].filter(name => !names.has(name));
     const wanted = new Map();
@@ -81,7 +81,7 @@ export function createRelayState(hooks) {
     }
     let portFix = false;
     for (const row of rows) {
-      const chosen = state.policy.byIface.get(row.name) || '';
+      const chosen = resolved(row.name, upstream);
       if (!names.has(row.name) || !chosen || !state.uplinks.includes(chosen)) continue;
       const port = Number(row['listen-port']);
       if (!port || used.get(port) > 1) portFix = true;

@@ -1,3 +1,4 @@
+import { createRelayState } from '../frontend/src/features/relays/state.js';
 import { createLeases } from '../frontend/src/features/network/leases.js';
 import { createRouting } from '../frontend/src/features/network/routing.js';
 import { createSessionRuntime } from '../frontend/src/features/session/runtime.js';
@@ -1589,4 +1590,18 @@ test('modem status needs 15 seconds of consistent observations', () => {
   assert.equal(stabilizeModemStatus(upload, 'upload-only', 16000).status, 'upload-only');
   assert.deepEqual(stabilizeModemStatus(upload, 'online', 5000), online);
   assert.deepEqual(stabilizeModemStatus(upload, 'sampling', 17000), online);
+});
+
+test('Mullvad relay sockets inherit the selected uplink and preserve explicit overrides', () => {
+  const store = createRelayState({});
+  store.state.uplinks = ['selected', 'override'];
+  store.state.policy.byIface.set('mv-wg-custom', 'override');
+  const rows = [
+    { name: 'mv-wg-default', 'listen-port': '49152' },
+    { name: 'mv-wg-custom', 'listen-port': '49153' },
+    { name: 'selected', 'listen-port': '49154' },
+  ];
+  assert.deepEqual([...store.plan(rows, 'selected').wanted].map(([name, item]) => [name, item.uplink]),
+    [['mv-wg-default', 'selected'], ['mv-wg-custom', 'override']]);
+  assert.deepEqual([...store.plan(rows).wanted.keys()], ['mv-wg-custom']);
 });

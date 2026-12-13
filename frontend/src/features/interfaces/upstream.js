@@ -1,6 +1,6 @@
 import { isTrue, isIpv4, ipOnly, normPrefix, assertId, asId } from '../../shared/router/utilities.js';
 import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
-import { endpointTag as relayEndpointRouteTag } from '../relays/state.js';
+import { endpointTag as relayEndpointRouteTag, readExitPolicy } from '../relays/state.js';
 
 export function register(runtime) {
 runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session = runtime.interfaceToolSession(null), modem = null) {
@@ -126,6 +126,12 @@ runtime.saveMullvadUpstream = async function saveMullvadUpstream(name, session =
             if (id) createdPaths.push(runtime.uplinkRoutePath + '/' + assertId(id));
         }
         await runtime.disableLegacyRelayFailover(session);
+        if (runtime.relayServices) {
+            const relays = runtime.relayServices;
+            relays.state.policy = readExitPolicy(await apiList('/ip/firewall/address-list?list=ef-mv-exits'));
+            relays.state.uplinks = [...uplinks];
+            await relays.reconcile(interfaces, { upstream: modem ? '' : name }, session);
+        }
     } catch (error) {
         let restoreFailed = false;
         for (const path of createdPaths.reverse()) {

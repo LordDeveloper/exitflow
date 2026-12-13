@@ -51,9 +51,12 @@ async function confirmRemoval(message: string) {
   }) ?? false;
 }
 
+const emptyPeerFilters = { search: '', status: '', server: '', modem: '', usage: '' };
+
 export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interfaces' | 'hidden' } = {}) {
   const bridge = window.exitflowServers;
   const [nodes, setNodes] = useState<NodeRecord[]>([]);
+  const [filters, setFilters] = useState(emptyPeerFilters);
   const [inventoryError, setInventoryError] = useState('');
   const [status, setStatus] = useState('');
   const [selectedPeers, setSelectedPeers] = useState<Set<string>>(() => new Set());
@@ -226,7 +229,30 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   }
 
   const allPeers = nodes.flatMap(node => node.peers.map(peer => ({ node, peer, key: peerKey(node, peer) })));
-  const selection = allPeers.filter(item => selectedPeers.has(item.key) && !item.node.unavailable);
+  const filterTokens = filters.search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const peerDetails = view === 'interfaces' ? allPeers.map(item => ({ ...item, card: peerCard(snapshot.cards, item.node, item.peer) })) : [];
+  const serverOptions = new Map(peerDetails.map(({ node }) => [String(node.server.id), node.server.label]));
+  const modemOptions = [...new Set(peerDetails.map(({ card }) => card?.modemName).filter(Boolean))].sort();
+  const visiblePeers = peerDetails.filter(({ node, peer, card }) => {
+    const status = !peer.enabled || card?.disabled ? 'disabled'
+      : node.unavailable || routerRead !== 'ready' ? 'unknown'
+      : !card ? 'unlinked' : card.online ? 'online' : 'offline';
+    const inUse = Boolean(card?.clientCount || card?.mullvadCount);
+    const searchable = [label(peer), label(node), node.server.label, node.server.host, peer.id, peer.address,
+      peer.remote, card?.name, card?.publicIp, card?.modemName, card?.endpoint].join(' ').toLocaleLowerCase();
+    return filterTokens.every(token => searchable.includes(token))
+      && (!filters.server || filters.server === String(node.server.id))
+      && (!filters.modem || filters.modem === card?.modemName)
+      && (!filters.status || filters.status === status)
+      && (!filters.usage || (filters.usage === 'used' ? inUse : Boolean(card) && !inUse));
+  });
+  const filtersActive = Object.values(filters).some(Boolean);
+  function updateFilters(next: typeof emptyPeerFilters) {
+    setFilters(next);
+    setSelectedPeers(new Set());
+    setBatchAction('');
+  }
+  const selection = visiblePeers.filter(item => selectedPeers.has(item.key) && !item.node.unavailable);
   const batchDisabled = busy || snapshot.busy || snapshot.pingAllBusy || !snapshot.connected || routerRead !== 'ready';
   const selecting = selection.length > 0;
   function togglePeer(key: string) {
@@ -401,6 +427,28 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     <div id="tabNodeInterfaces" className="tab-panel" role="tabpanel" hidden={view !== 'interfaces'}>
       {view === 'interfaces' && <section className="card node-management" aria-busy={busy || routerRead === 'pending'}>
         <div className="relay-board-head"><h2>اینترفیس‌های وایرگارد</h2></div>
+        <details className="client-filters" open>
+          <summary>جست‌وجو و فیلتر اینترفیس‌ها</summary>
+          <fieldset className="client-filter-fields" disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
+            <label>جست‌وجوی اینترفیس<input type="search" value={filters.search} placeholder="نام، نود، IP یا شناسه"
+              onChange={event => updateFilters({ ...filters, search: event.currentTarget.value })} /></label>
+            <label>وضعیت اتصال<select value={filters.status} onChange={event => updateFilters({ ...filters, status: event.currentTarget.value })}>
+              <option value="">همه</option><option value="online">آنلاین</option><option value="offline">بدون هندشیک</option>
+              <option value="disabled">غیرفعال</option><option value="unlinked">اتصال‌نیافته به روتر</option><option value="unknown">نامشخص</option>
+            </select></label>
+            <label>سرور<select value={filters.server} onChange={event => updateFilters({ ...filters, server: event.currentTarget.value })}>
+              <option value="">همهٔ سرورها</option>{[...serverOptions].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select></label>
+            <label>مودم خروجی<select value={filters.modem} onChange={event => updateFilters({ ...filters, modem: event.currentTarget.value })}>
+              <option value="">همهٔ مودم‌ها</option>{modemOptions.map(name => <option key={name} value={name}>{name}</option>)}
+            </select></label>
+            <label>استفاده<select value={filters.usage} onChange={event => updateFilters({ ...filters, usage: event.currentTarget.value })}>
+              <option value="">همه</option><option value="used">دارای کلاینت یا Mullvad</option><option value="unused">بدون کلاینت و Mullvad</option>
+            </select></label>
+            {filtersActive && <button type="button" className="ghost" onClick={() => updateFilters(emptyPeerFilters)}>پاک کردن فیلترها</button>}
+          </fieldset>
+          <p role="status">{visiblePeers.length} از {allPeers.length} اینترفیس</p>
+        </details>
         {selecting && <div className="peer-batch-tools">
           <span className="badge" role="status">{selection.length} Peer انتخاب شده</span>
           <DialogPicker label="عملیات گروهی Peer" placeholder="انتخاب عملیات" options={[...batchOptions]}
@@ -413,13 +461,14 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
           <button type="button" className="ghost" disabled={busy} onClick={() => { setSelectedPeers(new Set()); setBatchAction(''); }}>لغو انتخاب</button>
         </div>}
         <div className="client-cards">
-          {allPeers.map(({ node, peer, key }) =>
+          {visiblePeers.map(({ node, peer, key }) =>
             <PeerCard key={key} node={node} peer={peer} snapshot={snapshot}
               routerRead={routerRead} showNode busy={busy || Boolean(node.unavailable) || routerRead === 'pending'}
               selected={selectedPeers.has(key)} selecting={selecting}
               toggle={batchDisabled || node.unavailable ? undefined : () => togglePeer(key)}
               action={(kind, target, value) => void peerAction(node, target, kind, value)} />)}
         </div>
+        {!busy && allPeers.length > 0 && !visiblePeers.length && <p className="empty">اینترفیسی با این فیلترها پیدا نشد.</p>}
         {!busy && !inventoryError && !nodes.some(node => node.peers.length) && <p className="empty">Peer وایرگارد وجود ندارد.</p>}
         {feedback}
       </section>}

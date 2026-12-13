@@ -376,7 +376,7 @@ async function agentNodeLifecycle() {
     await act(async () => root.render(<NodeManagement />));
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
     await act(async () => root.render(<NodeManagement view="interfaces" />));
-    const allPeers = [...container.querySelectorAll('#tabNodeInterfaces .node-peer-card')];
+    let allPeers = [...container.querySelectorAll('#tabNodeInterfaces .node-peer-card')];
     check(allPeers.length === 2 && allPeers[0]?.querySelector('.peer-node-badge')?.textContent?.includes('Node A')
       && allPeers[1]?.querySelector('.peer-node-badge')?.textContent?.includes('Node B'),
       'The global WireGuard tab labels every Peer with its own node');
@@ -388,6 +388,25 @@ async function agentNodeLifecycle() {
     check(allPeers[0]?.textContent?.includes('UTEL #2مودم متصل'), 'Smart Peer cards show the resolved modem name');
     check(!allPeers[0]?.textContent?.includes('Traffic diagnostic detail')
       && !allPeers[0]?.textContent?.includes('مودم خروجی CHR'), 'Peer cards leave test details to toasts and use the shorter modem label');
+    const filters = container.querySelector('#tabNodeInterfaces .client-filters')!;
+    const search = filters.querySelector<HTMLInputElement>('input[type=search]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Node A 203.0.113.20');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    check(container.querySelectorAll('#tabNodeInterfaces .node-peer-card').length === 1,
+      'WireGuard search combines node name and public IP');
+    const statusFilter = filters.querySelector<HTMLSelectElement>('select')!;
+    await act(async () => {
+      statusFilter.value = 'unlinked';
+      statusFilter.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    check(container.querySelectorAll('#tabNodeInterfaces .node-peer-card').length === 0,
+      'WireGuard search and status filter combine');
+    await act(async () => filters.querySelector('button')!.click());
+    check(container.querySelectorAll('#tabNodeInterfaces .node-peer-card').length === 2,
+      'Clearing WireGuard filters restores all cards');
+    allPeers = [...container.querySelectorAll('#tabNodeInterfaces .node-peer-card')];
     await act(async () => allPeers[0]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 })));
     check(allPeers[0]?.getAttribute('data-selected') === 'true', 'Double-click enters Peer selection mode');
     await act(async () => {

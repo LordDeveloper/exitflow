@@ -45,6 +45,6 @@ runtime.peerLabel = function peerLabel(wg) {
     if (runtime.isExitIfaceName(wg?.name)) return runtime.uplinkDisplayName?.(wg.name) || wg.name;
     const comment = String(wg.comment || '').trim();
     if (!comment) return wg.name;
-    return `${comment} — ${wg.name}`;
+    return comment;
 };
 }

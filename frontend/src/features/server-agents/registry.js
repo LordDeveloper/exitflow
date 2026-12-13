@@ -1,5 +1,9 @@
 import { matchesAgentPeer } from './peer-link.js';
 
+export function defaultPeerName(serverName, address) {
+    return [serverName, address].map(value => String(value || '').trim()).filter(Boolean).join(' · ');
+}
+
 export function createServerRegistry({ localDashboard, showTab, requestTimeout = 80000 }) {
     let servers = [];
     let selected = '';
@@ -9,11 +13,11 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
         if (!Array.isArray(inventory?.exits)) return;
         const id = String(server.id);
         const entries = inventory.exits.filter(row => row?.kind === 'peer' && row.protocol === 'wireguard')
-            .map(row => [row.id, { parentId: row.parent_id, label: String(row.label || '').trim() }]);
+            .map(row => [row.id, { parentId: row.parent_id, label: String(row.label || '').trim(), address: row.address }]);
         const next = new Map(entries);
         const previous = peerInventories.get(id);
         if (previous?.size === next.size && entries.every(([key, row]) =>
-            previous.get(key)?.parentId === row.parentId && previous.get(key)?.label === row.label)) return;
+            previous.get(key)?.parentId === row.parentId && previous.get(key)?.label === row.label && previous.get(key)?.address === row.address)) return;
         peerInventories.set(id, next);
         window.dispatchEvent(new Event('exitflow:peer-labels'));
     }
@@ -23,9 +27,14 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
         const matches = [];
         for (const server of servers) {
             const peer = peerInventories.get(String(server.id))?.get(peerId);
-            if (peer?.label && matchesAgentPeer(metadata, server, peer.parentId, peerId)) matches.push(peer.label);
+            if (peer && matchesAgentPeer(metadata, server, peer.parentId, peerId)) {
+                matches.push(peer.label || defaultPeerName(server.label || server.host, peer.address || metadata.peerAddress));
+            }
         }
-        return matches.length === 1 ? matches[0] : '';
+        if (matches.length === 1 && matches[0]) return matches[0];
+        const server = servers.find(row => String(row.id) === String(metadata?.serverExit?.serverId));
+        return String(metadata?.peerLabel || '').trim()
+            || defaultPeerName(server?.label || metadata?.peerServerName || metadata?.serverExit?.host, metadata?.peerAddress);
     }
     async function dashboard(data) {
         let timer;

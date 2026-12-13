@@ -6,8 +6,20 @@ runtime.serverRegistry = createServerRegistry({ localDashboard: runtime.localDas
 runtime.uplinkDisplayName = name => {
     const row = runtime.interfaceRows?.find(iface => iface.name === name);
     const metadata = interfaceMetadata(row);
-    return runtime.serverRegistry.peerName(metadata) || metadata?.peerLabel || name;
+    return runtime.serverRegistry.peerName(metadata) || name;
 };
+let labelsLoaded = false;
+window.addEventListener('exitflow:session-state', () => {
+    if (!runtime.monitoring) {
+        labelsLoaded = false;
+        return;
+    }
+    if (labelsLoaded) return;
+    labelsLoaded = true;
+    const registry = runtime.serverRegistry;
+    void registry.read().then(() => Promise.allSettled(registry.getServers()
+        .map(server => registry.bridge.cachedInventory(server.id)))).catch(() => { labelsLoaded = false; });
+});
 window.addEventListener('exitflow:peer-labels', () => {
     runtime.renderClientCards?.();
     runtime.renderRelayManagement?.();

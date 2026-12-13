@@ -118,12 +118,12 @@ test('client and Mullvad pickers use the registered Peer name and preserve its i
   const priorWindow = globalThis.window;
   globalThis.window = new EventTarget();
   try {
-    const servers = [{ id: '1' }, { id: '2' }];
+    const servers = [{ id: '1', label: 'Server A' }, { id: '2' }];
     const id = 'ef00000020';
     const parent = 'ef00000001';
     let renamed = 'Office';
     const registry = createServerRegistry({ localDashboard: async (_area, input) => input
-      ? { exits: [{ kind: 'peer', protocol: 'wireguard', id, parent_id: parent, label: input.id === '1' ? renamed : 'Other server' }] }
+      ? { exits: [{ kind: 'peer', protocol: 'wireguard', id, parent_id: parent, address: '203.0.113.9', label: input.id === '1' ? renamed : 'Other server' }] }
       : { servers } });
     await registry.read();
     await Promise.all(servers.map(server => registry.inventory(server.id)));
@@ -144,6 +144,10 @@ test('client and Mullvad pickers use the registered Peer name and preserve its i
     await registry.inventory('1');
     assert.equal(f.runtime.peerLabel({ name: id }), 'New office');
     assert.equal(relay.snapshot().uplinkLabels[id], 'New office');
+    renamed = '   ';
+    await registry.inventory('1');
+    assert.equal(f.runtime.peerLabel({ name: id }), 'Server A · 203.0.113.9');
+    assert.equal(f.runtime.clientRouteLabel(id), 'Server A · 203.0.113.9');
   } finally {
     if (priorWindow === undefined) delete globalThis.window;
     else globalThis.window = priorWindow;

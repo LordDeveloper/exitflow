@@ -1604,4 +1604,8 @@ test('Mullvad relay sockets inherit the selected uplink and preserve explicit ov
   assert.deepEqual([...store.plan(rows, 'selected').wanted].map(([name, item]) => [name, item.uplink]),
     [['mv-wg-default', 'selected'], ['mv-wg-custom', 'override']]);
   assert.deepEqual([...store.plan(rows).wanted.keys()], ['mv-wg-custom']);
+  store.state.policy.byIface.set('mv-wg-default', 'smart:override');
+  assert.equal(store.plan(rows, 'selected').wanted.get('mv-wg-default').uplink, 'override');
+  store.state.uplinks = ['selected'];
+  assert.equal(store.plan(rows, 'selected').wanted.get('mv-wg-default').uplink, 'selected');
 });

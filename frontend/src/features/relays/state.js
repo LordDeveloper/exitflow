@@ -6,6 +6,13 @@ export const endpointTag = 'Exitflow Mullvad endpoint: ';
 export const policyList = 'ef-mv-exits';
 export const policyTag = 'Exitflow mullvad exit ';
 
+export const smartExit = 'smart:';
+export const exitChoice = value => String(value || '').startsWith(smartExit) ? value.slice(smartExit.length) : value || '';
+export function resolveExit(value, upstream, uplinks) {
+  const chosen = exitChoice(value);
+  return value?.startsWith(smartExit) && !uplinks.includes(chosen) ? upstream : chosen || upstream;
+}
+
 export function parseExitComment(comment) {
   const text = String(comment || '');
   if (!text.startsWith(policyTag)) return null;
@@ -64,9 +71,13 @@ export function createRelayState(hooks) {
     state.installed = next;
     return changed;
   }
-  function resolved(name, upstream) { return state.policy.byIface.get(name) || upstream; }
+  function resolved(name, upstream) { return resolveExit(state.policy.byIface.get(name), upstream, state.uplinks); }
   function note(name, upstream, label = value => value) {
     const chosen = state.policy.byIface.get(name) || '';
+    if (chosen.startsWith(smartExit)) {
+      const active = resolved(name, upstream);
+      return 'انتخاب هوشمند · ' + (active ? label(active) : 'جدول main');
+    }
     if (chosen && !state.uplinks.includes(chosen)) return 'خروجی ذخیره‌شده (' + label(chosen) + ') در دسترس نیست.';
     return chosen ? 'هندشیک این نود از ' + label(resolved(name, upstream)) + ' خارج می‌شود' : 'مسیر پیش‌فرض: ' + (upstream ? label(upstream) : 'جدول main');
   }

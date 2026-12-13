@@ -1,4 +1,4 @@
-import { exitTable, ipOnly, ipv4, parseExitComment, policyList, policyTag, truth } from './state.js';
+import { exitChoice, exitTable, ipOnly, ipv4, parseExitComment, policyList, policyTag, truth } from './state.js';
 
 const ruleTag = 'Exitflow mullvad exit: ';
 const viaTag = 'Exitflow mullvad exit via ';
@@ -105,7 +105,7 @@ export function createRelayReconciliation(store, startSession, hooks) {
         const body = { chain: 'output', action: 'mark-routing', protocol: 'udp', 'src-port': String(item.port), 'new-routing-mark': table, passthrough: 'no', comment, disabled: 'no' };
         await write(keeper ? '/ip/firewall/mangle/' + hooks.id(keeper['.id']) : '/ip/firewall/mangle', keeper ? 'PATCH' : 'PUT', body);
       }
-      for (const row of ours) if (!state.policy.byIface.has(String(row.comment).slice(ruleTag.length)) && row['.id']) await remove('/ip/firewall/mangle', row);
+      for (const row of ours) if (!plan.wanted.has(String(row.comment).slice(ruleTag.length)) && row['.id']) await remove('/ip/firewall/mangle', row);
       const placed = await list('/ip/firewall/mangle?.proplist=.id,chain,dst-address-list,comment');
       const block = placed.findIndex(row => row.chain === 'output' && row['dst-address-list'] === 'MVIPs');
       if (block >= 0) for (const row of placed.filter((row, index) => index > block && String(row.comment || '').startsWith(ruleTag)).reverse()) if (row['.id']) await move('/ip/firewall/mangle', row);
@@ -116,7 +116,7 @@ export function createRelayReconciliation(store, startSession, hooks) {
         if (!late?.['.id']) break;
         await move('/routing/rule', late);
       }
-      const keep = new Set([...state.policy.byIface.values(), ...[...plan.wanted.values()].map(item => item.uplink)].map(exitTable));
+      const keep = new Set([...[...state.policy.byIface.values()].map(exitChoice), ...[...plan.wanted.values()].map(item => item.uplink)].map(exitTable));
       const [routes, rules, tables] = await Promise.all([list('/ip/route?.proplist=.id,routing-table,dynamic,comment'), list('/routing/rule?.proplist=.id,comment,table,routing-table'), list('/routing/table?.proplist=.id,name')]);
       const drop = new Set();
       for (const row of routes) if (!truth(row.dynamic) && String(row.comment || '').startsWith(viaTag) && !keep.has(row['routing-table'])) { if (row['.id']) await remove('/ip/route', row); drop.add(row['routing-table']); }

@@ -1,3 +1,5 @@
+import { exitChoice, resolveExit, smartExit } from './state.js';
+import { parseRosDuration } from '../../shared/router/formatting.js';
 import { assertCurrent, availablePort, id, ip, list, message, move, remove, truth, write } from './api';
 import type { RelaySession, RouterRow } from './types';
 
@@ -25,7 +27,7 @@ async function persist(session: RelaySession, name: string, uplink: string) {
 async function reconcile(session: RelaySession, uplinks: string[]) {
   const [interfaces = [], policies = []] = await Promise.all([list(session, '/interface/wireguard'), list(session, '/ip/firewall/address-list?list=' + policyList)]);
   const choices = new Map(policies.map(parse).filter((item) => item !== null).map((item) => [item.name, item.uplink]));
-  const selected = (name: string) => choices.get(name) || session.upstream;
+  const selected = (name: string) => resolveExit(choices.get(name), session.upstream, uplinks);
   const wanted = interfaces.filter((row) => row.name?.startsWith('mv-wg-') && uplinks.includes(selected(row.name)));
   for (const row of wanted) {
     if (!Number(row['listen-port']) || interfaces.some((other) => other !== row && other['listen-port'] === row['listen-port'])) {
@@ -66,7 +68,7 @@ async function reconcile(session: RelaySession, uplinks: string[]) {
     if (!late) break;
     await move(session, '/routing/rule', late);
   }
-  const keep = new Set([...choices.values(), ...wanted.map(node => selected(node.name!))].map(session.exitTable));
+  const keep = new Set([...[...choices.values()].map(exitChoice), ...wanted.map(node => selected(node.name!))].map(session.exitTable));
   const drop = new Set<string>();
   for (const row of routes) if (!truth(row.dynamic) && row.comment?.startsWith(viaTag) && !keep.has(row['routing-table']!)) { await remove(session, '/ip/route', row); drop.add(row['routing-table']!); }
   for (const row of rules) {
@@ -77,7 +79,18 @@ async function reconcile(session: RelaySession, uplinks: string[]) {
 }
 
 export async function setEgress(session: RelaySession, name: string, key: string, previous: string, uplinks: string[]) {
-  if (key && !uplinks.includes(key)) throw new Error('این خروجی الان در دسترس نیست.');
+  if (key === smartExit) {
+    const [interfaces, peers] = await Promise.all([list(session, '/interface/wireguard'), list(session, '/interface/wireguard/peers')]);
+    const available = uplinks.filter(uplink => interfaces.some(row => row.name === uplink && !truth(row.disabled) && (row.running == null || truth(row.running))));
+    const ranked = peers.filter(row => available.includes(row.interface || '') && !truth(row.disabled))
+      .map(row => ({ uplink: row.interface!, age: parseRosDuration(row['last-handshake']) }))
+      .filter(row => row.age !== null && row.age >= 0 && row.age <= 180)
+      .sort((a, b) => a.age! - b.age!);
+    const chosen = ranked[0]?.uplink || (available.includes(session.upstream) ? session.upstream : available[0]);
+    if (!chosen) throw new Error('اینترفیس فعالی برای انتخاب هوشمند پیدا نشد.');
+    key = smartExit + chosen;
+  }
+  if (key && !uplinks.includes(exitChoice(key))) throw new Error('این خروجی الان در دسترس نیست.');
   let saved = false;
   try {
     await persist(session, name, key);

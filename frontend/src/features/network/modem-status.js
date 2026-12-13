@@ -22,10 +22,9 @@ export function modemAttachments(runtime, modems, defaultModem, dhcpModem, lan) 
     const fallback = defaultModem ? runtime.modemKey(defaultModem) : '';
     const wireguard = new Map((runtime.interfaceRows || []).filter(row => row.name && !isTrue(row.disabled)
         && !isServerNodeInterface(row)).map(row => [row.name, row]));
-    const relays = runtime.relayServices?.state.policy.byIface;
     const modemByInterface = new Map();
     for (const name of wireguard.keys()) {
-        const uplink = /^mv-wg-/i.test(name) ? relays?.get(name) || runtime.mullvadUpstream : '';
+        const uplink = /^mv-wg-/i.test(name) ? runtime.relayServices?.resolved?.(name) || runtime.mullvadUpstream : '';
         const path = wireguard.has(uplink) ? uplink : name;
         const { modem } = runtime.resolvedIfaceModem(path, modems);
         modemByInterface.set(name, modem ? runtime.modemKey(modem) : fallback);

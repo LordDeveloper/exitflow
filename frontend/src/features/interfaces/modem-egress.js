@@ -115,6 +115,7 @@ runtime.ensureModemEgress = async function ensureModemEgress(modem, cache, sessi
     }
     const placed = cache.nats.find(row => row.comment === natComment && !staleMatch(row));
     await moveBefore('/ip/firewall/nat', cache.nats, placed, row => row.chain === 'srcnat'
+        && !String(row.comment || '').startsWith(runtime.IFACE_MODEM_RULE + 'WireGuard SNAT ')
         && (!row['out-interface'] || row['out-interface'] === modem.iface)
         && (!row['routing-mark'] || row['routing-mark'] === table));
     for (const duplicate of nats.filter(row => row['.id'] !== placed['.id'])) {

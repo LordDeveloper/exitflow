@@ -1172,12 +1172,13 @@ test('modem NAT moves before generic masquerade by internal ID and stays there o
   const cache = {
     routes: [{ 'routing-table': 'wan', 'dst-address': '0.0.0.0/0', gateway: '192.168.1.1%ether1', 'pref-src': modem.chrAddress }],
     rules: [{ '.id': '*1', action: 'lookup', table: 'wan', 'routing-mark': 'wan', comment: 'Exitflow iface modem mark: wan' }],
-    nats: [{ '.id': '*2', chain: 'srcnat', action: 'masquerade' },
+    nats: [{ '.id': '*4', chain: 'srcnat', action: 'src-nat', 'src-port': '49154', comment: 'Exitflow iface modem: WireGuard SNAT peer' },
+      { '.id': '*2', chain: 'srcnat', action: 'masquerade' },
       { '.id': '*3', chain: 'srcnat', action: 'src-nat', 'out-interface': 'ether1', 'routing-mark': 'wan',
         'to-addresses': modem.chrAddress, comment: 'Exitflow modem egress: 192.168.1.1' }],
   };
   const runtime = {
-    ensureFibTable: async () => {}, modemTableName: () => 'wan', parseRouteGateway: () => modem,
+    IFACE_MODEM_RULE: 'Exitflow iface modem: ', ensureFibTable: async () => {}, modemTableName: () => 'wan', parseRouteGateway: () => modem,
     interfaceRequests: () => ({ apiFetch: async (...args) => { writes.push(args); } }),
   };
   modemEgress(runtime);

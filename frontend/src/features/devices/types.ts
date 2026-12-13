@@ -52,7 +52,10 @@ export interface ClientPanelSnapshot {
   peers: ClientPeer[];
 }
 
+export type ClientTrafficRow = Record<string, string | number | boolean | undefined>;
+
 export interface ClientPanelBridge {
+  startTraffic?: (ip: string) => (() => Promise<ClientTrafficRow[]>) | null;
   getSnapshot: () => ClientPanelSnapshot;
   onVisibleCount: (count: number) => void;
   setSelection: (ip: string, value: string) => void;

@@ -1,6 +1,7 @@
 import { Icon } from '../../shared/Icon';
 import { Gamepad2, Monitor, Network, Smartphone, Tablet, Tv, type LucideIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ClientTrafficDialog } from './ClientTrafficDialog';
 import { AddClientModal } from './AddClientModal';
 import type { ClientCardData, ClientPanelBridge, ClientPanelSnapshot, ClientPeer } from './types';
 
@@ -262,6 +263,7 @@ function DeviceCard({
   onSelection: (value: string) => void;
   onAction: (action: string, payload: { ip?: string; enabled?: boolean }) => Promise<void>;
 }) {
+  const [trafficOpen, setTrafficOpen] = useState(false);
   const splitLabel = client.gameSplit ? `ترافیک بازی از ${client.routeKey || 'خروجی انتخاب‌شده'} روشن است` : 'ترافیک بازی از خروجی انتخاب‌شده';
   return (
     <article
@@ -292,11 +294,13 @@ function DeviceCard({
       <PeerPicker ip={client.ip} assigned={client.assigned} assignedLabel={client.assignedLabel} assignedMeta={client.assignedMeta} assignedDisabled={client.assignedDisabled} value={selected} peers={peers} busy={busy} onChange={onSelection} />
       <p className="client-change-status" role="status">{status}</p>
       <footer className="relay-actions">
+        {client.gameSplitEnabled && <button type="button" className="relay-icon" title="ترافیک زندهٔ دستگاه" aria-label="ترافیک زندهٔ دستگاه" onClick={() => setTrafficOpen(true)}><Icon name="traffic" /></button>}
         <IconButton action="game-split" icon="game" style="info" label={splitLabel} pressed={client.gameSplit} hidden={!client.gameSplitEnabled} onAction={action => onAction(action, { ip: client.ip, enabled: !client.gameSplit })} />
         <IconButton action="ping" icon="ping" style="info" label="پینگ دستگاه" onAction={action => onAction(action, { ip: client.ip })} />
         <IconButton action="flush" icon="restart" style="warning" label="ریست اتصال‌ها" onAction={action => onAction(action, { ip: client.ip })} />
         <IconButton action="disconnect" icon="power" style="danger" label="قطع Mullvad" onAction={action => onAction(action, { ip: client.ip })} />
       </footer>
+      {trafficOpen && <ClientTrafficDialog ip={client.ip} name={client.name} close={() => setTrafficOpen(false)} />}
     </article>
   );
 }

@@ -108,6 +108,14 @@ window.exitflowClients = {
       onVisibleCount: (count) => { runtime.visibleClientCount = count; },
       setSelection: (ip, value) => window.dispatchEvent(new CustomEvent('exitflow:client-selection', { detail: { ip, value } })),
       addClient: (ip, session) => runtime.applyAddClient(ip, session),
+      startTraffic(ip) {
+          if (!runtime.monitoring || !isIpv4(ip) || !runtime.clientView.get(ip)?.gameSplitEnabled) return null;
+          const router = runtime.deviceRequests.bind(runtime.deviceRequests.capture());
+          return async () => {
+              const rows = await router.apiList('/ip/firewall/connection?.proplist=.id,src-address,src-port,dst-address,dst-port,protocol,tcp-state,seen-reply,orig-bytes,repl-bytes,connection-mark');
+              return rows.filter(row => ipOnly(row['src-address']) === ip || ipOnly(row['dst-address']) === ip);
+          };
+      },
       action: runtime.deviceActions.action
   };
 runtime.upstreamInterfaceTag = 'Exitflow WireGuard uplink';
@@ -124,67 +132,9 @@ runtime.CLIENT_MODEM_PREFIX = 'ef-client-modem:';
 runtime.GAME_SERVER_LIST = 'game-servers';
 runtime.GAME_LAN_LIST = 'game-lan';
 runtime.GAME_LABEL = /xbox|playstation|\bps[45]\b|nintendo|steam\s*deck|بازی|گیم|\bgame\b|\bgaming\b|\bswitch\b/i;
-runtime.GAME_UDP_PORTS = '!53,123';
-runtime.GAME_TCP_PORTS = '!53';
-runtime.GAME_SERVER_PREFIXES = [
-      '134.170.28.0/23',
-      '191.232.80.128/25',
-      '191.232.82.128/25',
-      '191.234.78.0/23',
-      '131.253.28.0/23',
-      '134.170.176.0/22',
-      '157.56.70.0/23',
-      '65.55.42.0/23',
-      '131.253.22.0/23',
-      '191.234.240.0/21',
-      '8.14.212.0/24',
-      '8.45.177.0/24',
-      '173.226.198.0/24',
-      '192.159.184.0/22',
-      '192.159.188.0/22',
-      '192.195.204.0/24',
-      '205.166.76.0/24',
-      '207.108.201.0/24',
-      '20.0.0.0/8',
-      '40.64.0.0/10',
-      '4.208.0.0/12',
-      '13.248.0.0/14',
-      '48.211.0.0/16',
-      '52.5.0.0/16',
-      '52.143.0.0/16',
-      '52.224.0.0/11',
-      '150.171.0.0/16',
-      '2.16.0.0/13',
-      '23.11.0.0/16',
-      '95.100.0.0/15',
-      '184.24.0.0/13',
-      '199.46.0.0/16',
-      '199.232.0.0/16',
-      '204.79.197.0/24',
-      '172.215.188.0/22',
-      '3.40.137.108/32',
-      'ifconfig.me',
-      'xboxlive.com',
-      'user.auth.xboxlive.com',
-      'xsts.auth.xboxlive.com',
-      'title.auth.xboxlive.com',
-      'title.mgt.xboxlive.com',
-      'presence-heartbeat.xboxlive.com',
-      'notify.xboxlive.com',
-      'activity.xboxlive.com',
-      'peoplehub.xboxlive.com',
-      'chat.xboxlive.com',
-      'sessiondirectory.xboxlive.com',
-      'rta.xboxlive.com',
-      'licensing.xboxlive.com',
-      'gls.xboxlive.com',
-      'xccs.xboxlive.com',
-      'sisu.xboxlive.com',
-      'device.auth.xboxlive.com',
-      'login.live.com',
-      'account.live.com',
-      'login.microsoftonline.com'
-  ];
+runtime.GAME_UDP_PORTS = '88,500,3074,3544,4500';
+runtime.GAME_TCP_PORTS = '3074';
+runtime.GAME_SERVER_PREFIXES = [];
 runtime.XBOX_DNS_ZONES = [
       'xboxlive.com',
       'xbox.com',

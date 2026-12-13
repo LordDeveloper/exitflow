@@ -12,7 +12,7 @@ export function createDeviceGamePath(hooks, requests, assignment, peerPath) {
 
   async function ensureGameDns(sourceList, session = null) {
     const router = requests.bind(session);
-    const { apiFetch, apiList } = router;
+    const { apiFetch, apiList, moveItem } = router;
     const { serverList, dnsZones } = hooks.config();
     const notes = [];
     const warnings = [];
@@ -37,7 +37,8 @@ export function createDeviceGamePath(hooks, requests, assignment, peerPath) {
     }
     for (const zone of dnsZones) {
       const comment = 'Exitflow xbox dns ' + zone;
-      if (statics.some(item => !isTrue(item.disabled) && (item.comment === comment || (item.name === zone && item['address-list'] === serverList)))) continue;
+      if (statics.some(item => !isTrue(item.disabled) && item['address-list'] === serverList
+          && item.type === 'FWD' && ((item.name === zone && isTrue(item['match-subdomain'])) || (item.comment === comment && item.regexp)))) continue;
       try {
         await apiFetch('/ip/dns/static', 'PUT', { name: zone, type: 'FWD', 'match-subdomain': 'yes', 'address-list': serverList, comment });
         notes.push('زیردامنه‌های ' + zone + ' به مسیر Xbox اضافه شد');
@@ -45,16 +46,24 @@ export function createDeviceGamePath(hooks, requests, assignment, peerPath) {
         router.assertCurrent();
         if (!/unknown|argument|match-subdomain|no such|not found/i.test(error.message)) { warnings.push(zone + ': ' + error.message); continue; }
         try {
-          await apiFetch('/ip/dns/static', 'PUT', { regexp: '.*' + zone.replace(/\./g, '\\.') + '$', type: 'FWD', 'address-list': serverList, comment });
+          await apiFetch('/ip/dns/static', 'PUT', { regexp: '(^|.*[.])' + zone.replace(/\./g, '\\.') + '$', type: 'FWD', 'address-list': serverList, comment });
           notes.push('زیردامنه‌های ' + zone + ' به مسیر Xbox اضافه شد');
         } catch (fallbackError) { router.assertCurrent(); warnings.push(zone + ': ' + fallbackError.message); }
       }
     }
     const nats = await apiList('/ip/firewall/nat?.proplist=.id,chain,action,protocol,dst-port,src-address-list,comment,disabled');
     for (const protocol of ['udp', 'tcp']) {
-      if (nats.some(item => item.chain === 'dstnat' && item.action === 'redirect' && item.protocol === protocol && item['src-address-list'] === sourceList && item.comment === 'Exitflow game dns' && !isTrue(item.disabled))) continue;
-      await apiFetch('/ip/firewall/nat', 'PUT', { chain: 'dstnat', action: 'redirect', protocol, 'dst-port': '53',
+      const existing = nats.find(item => item.chain === 'dstnat' && item.action === 'redirect'
+        && item.protocol === protocol && item['dst-port'] === '53' && item['src-address-list'] === sourceList
+        && item.comment === 'Exitflow game dns' && !isTrue(item.disabled));
+      if (existing?.['.id']) {
+        await moveItem('/ip/firewall/nat', existing['.id']);
+        continue;
+      }
+      const created = await apiFetch('/ip/firewall/nat', 'PUT', { chain: 'dstnat', action: 'redirect', protocol, 'dst-port': '53',
         'src-address-list': sourceList, 'to-ports': '53', comment: 'Exitflow game dns' });
+      const id = asId(created);
+      if (id) await moveItem('/ip/firewall/nat', id);
       notes.push('درخواست DNS این کنسول از روتر رد می‌شود تا آدرس Xbox یاد گرفته شود');
     }
     const filters = await apiList('/ip/firewall/filter?.proplist=.id,chain,action,protocol,dst-port,src-address-list,comment,disabled');
@@ -69,12 +78,17 @@ export function createDeviceGamePath(hooks, requests, assignment, peerPath) {
   async function ensureGamePath(peerName, session = null) {
     const router = requests.bind(session);
     session = router.session;
-    const { apiFetch, apiList, moveItem } = router;
+    const { apiFetch, apiList, moveItem, deleteById } = router;
     const { lanList, lanPrefixes, serverList, serverPrefixes, udpPorts, tcpPorts } = hooks.config();
     const prepared = await peerPath.ensurePeerDataPath(peerName, session);
     const notes = [...prepared.notes];
     const warnings = [...prepared.warnings];
     const lanAdded = await assignment.ensureAddressPrefixes(lanList, lanPrefixes, 'Exitflow game lan', session);
+    const previousServers = await apiList('/ip/firewall/address-list?list=' + encodeURIComponent(serverList));
+    for (const row of previousServers) {
+      if (row.list === serverList && row.comment === 'Exitflow game server' && row['.id'] && !isTrue(row.dynamic)
+          && !serverPrefixes.includes(row.address)) await deleteById('/ip/firewall/address-list', row['.id']);
+    }
     const serverAdded = await assignment.ensureAddressPrefixes(serverList, serverPrefixes, 'Exitflow game server', session);
     if (lanAdded || serverAdded) notes.push('فهرست آدرس سرورهای بازی به‌روز شد');
     const sourceList = hooks.gameListName(peerName);

@@ -13,6 +13,7 @@ BANNER = (
 
 MENU = (
     ("1", "Manage Nodes", "Manage WireGuard nodes and their peers", "normal"),
+    ("p", "Ping", "Install or run the Mullvad relay latency tool", "normal"),
     ("7", "Update ExitFlow", "Download and verify the latest release", "normal"),
     ("8", "Reset all nodes", "Remove all nodes; keep management settings", "danger"),
     ("9", "Uninstall ExitFlow", "Remove nodes, management services and installed files", "danger"),

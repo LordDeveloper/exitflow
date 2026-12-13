@@ -111,6 +111,29 @@ If the agent was installed from a release that predates the Update menu, run the
 
 See [docs/SERVER_AGENT.md](docs/SERVER_AGENT.md) for the full agent installation, exit management, and troubleshooting guide.
 
+## Install and Use Mullvad Ping
+
+Mullvad Ping measures ICMP latency from the machine where it runs and ranks active Mullvad WireGuard relays. Release binaries for Linux and Windows x86-64 include the relay catalog.
+
+On an ExitFlow server, run `sudo exitflow`, choose **Ping**, then choose **Install or update Mullvad Ping**. Choose **Run Mullvad Ping** to test relays. Press Enter at the country and city prompts to include all locations.
+
+On Debian or Ubuntu x86-64, you can also install it directly:
+
+```bash
+sudo apt install iputils-ping
+curl -fL -o mullvad-ping https://github.com/LordDeveloper/exitflow/releases/latest/download/mullvad-ping-linux-amd64
+sudo install -m 755 mullvad-ping /usr/local/bin/mullvad-ping
+mullvad-ping --country de --city Frankfurt --top 10
+```
+
+On Windows x86-64, download the Ping executable from [Downloads](#downloads). Open PowerShell in its folder and run:
+
+```powershell
+.\mullvad-ping-windows-amd64.exe --country de --top 10
+```
+
+Omit the filters to test all relays. Use `--help` to see additional options, including `--count` and `--json-out`.
+
 ## Update the Desktop App
 
 In the desktop app, select **User menu → Update** to check for a newer release. Compatible releases download changed dashboard files and reload the app. Releases that change the desktop components require the full installer; close ExitFlow and run the new installer. App data is stored separately from the installed executable.

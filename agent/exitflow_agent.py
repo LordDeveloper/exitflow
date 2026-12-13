@@ -2288,6 +2288,61 @@ def manage_nodes():
             menu_error(exc)
 
 
+PING_BINARY = Path("/usr/local/bin/mullvad-ping")
+
+
+def install_ping():
+    if platform.machine() != "x86_64":
+        raise AgentError("Mullvad Ping is available for Linux x86-64.")
+    asset = "mullvad-ping-linux-amd64"
+    print("Downloading Mullvad Ping…", flush=True)
+    try:
+        release = json.loads(read_url(LATEST, 1024 * 1024))
+        tag = release["tag_name"]
+        if not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", tag):
+            raise ValueError
+        metadata = next(entry for entry in release["assets"] if entry["name"] == asset)
+        binary = read_url(f"{RELEASES}/{tag}/{asset}", 64 * 1024 * 1024)
+        if metadata["size"] != len(binary) or metadata.get("digest") != "sha256:" + digest(binary):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, OSError, StopIteration):
+        raise AgentError("Could not download and verify Mullvad Ping from the latest GitHub release.") from None
+    with tempfile.TemporaryDirectory(prefix=".mullvad-ping-", dir=PING_BINARY.parent) as temp:
+        staged = Path(temp) / PING_BINARY.name
+        staged.write_bytes(binary)
+        staged.chmod(0o755)
+        staged.replace(PING_BINARY)
+    print(f"Installed {PING_BINARY}.")
+
+
+def ping_menu():
+    while True:
+        print("\n[1] Install or update Mullvad Ping  [2] Run Mullvad Ping  [q] Back")
+        try:
+            choice = input("> ").strip().lower()
+            if choice in {"q", ""}:
+                return
+            if choice == "1":
+                install_ping()
+            elif choice == "2":
+                if not PING_BINARY.is_file():
+                    print("Select Install or update Mullvad Ping first.")
+                    continue
+                if not shutil.which("ping", path=PATH):
+                    raise AgentError("Install the iputils-ping package, then run Mullvad Ping again.")
+                args = [str(PING_BINARY)]
+                for option, label in (("--country", "Country"), ("--city", "City")):
+                    value = input(f"{label} (Enter for all): ").strip()
+                    if value:
+                        args.append(f"{option}={value}")
+                result = subprocess.run(args, env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}, check=False)
+                if result.returncode:
+                    print(f"Mullvad Ping exited with status {result.returncode}.")
+        except KeyboardInterrupt:
+            print("\nMullvad Ping cancelled.")
+            return
+
+
 def tui():
     selected = "1"
     while True:
@@ -2314,6 +2369,9 @@ def tui():
         try:
             if interactive:
                 print("\nExitFlow / " + next((row[1] for row in terminal.MENU if row[0] == choice), "Menu"))
+            if choice == "p":
+                ping_menu()
+                continue
             if choice == "s":
                 service_menu(info)
                 continue

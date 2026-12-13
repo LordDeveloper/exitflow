@@ -196,7 +196,6 @@ export function createClientCollector(hooks, requests, samples) {
       macsByPort.get(port).add(mac);
     }
     for (const row of clientRows) {
-      const hasConnections = Boolean(totals.get(row.ip)?.count);
       row.offline = !row.connected;
       row.here = row.connected && sessionIps.has(row.ip);
       const port = portOf(row);
@@ -206,13 +205,12 @@ export function createClientCollector(hooks, requests, samples) {
       });
       if (!row.host) row.host = discoveredNames.get(macKey(row.mac)) || (row.here ? 'همین کامپیوتر' : 'دستگاه ' + row.ip);
       const place = port ? ' · ' + port : '';
-      const connTag = hasConnections ? ' · ' + (totals.get(row.ip)?.count || 0) + ' کانکشن ثبت‌شده' : ' · بدون کانکشن';
       const modem = modemForClient(row.ip, row.dhcpServer);
       const onSharedDhcp = row.dhcpServer === lanName || sharedLan?.contains(row.ip);
       row.modem = modem ? modemDisplayName(modem) : onSharedDhcp ? sharedEgress ? 'مشترک · ' + modemDisplayName(sharedEgress) : 'DHCP مشترک' : '';
       const linkLabel = row.linkType === 'wired' ? 'سیمی' : row.linkType === 'wireless' ? 'بی‌سیم' : '';
-      row.kind = [row.here ? 'همین دستگاه' : '', linkLabel, row.source === 'dhcp' ? 'DHCP' : '',
-        !row.here && !linkLabel && row.source !== 'dhcp' ? 'شبکه' : ''].filter(Boolean).join(' · ') + place + connTag;
+      row.kind = [linkLabel, row.source === 'dhcp' ? 'DHCP' : '',
+        !row.here && !linkLabel && row.source !== 'dhcp' ? 'شبکه' : ''].filter(Boolean).join(' · ') + place;
     }
     clientRows.sort((a, b) => Number(b.here) - Number(a.here) || Number(b.connected) - Number(a.connected) || (totals.get(b.ip)?.count || 0) - (totals.get(a.ip)?.count || 0) || a.host.localeCompare(b.host, 'fa'));
     state.latestClientRows = clientRows;

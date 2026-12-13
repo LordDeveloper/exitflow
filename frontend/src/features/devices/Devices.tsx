@@ -276,6 +276,7 @@ function DeviceCard({
         <DeviceIcon host={client.name + " " + client.host} />
         <div>
           <button type="button" className="client-name" title="برای تغییر نام دو بار کلیک کنید" aria-label={`تغییر نام ${client.name}`} onClick={(event) => { if (event.detail === 0) onAction('rename', { ip: client.ip }); }} onDoubleClick={() => onAction('rename', { ip: client.ip })}>{client.name}</button>
+          {client.here && <span className="badge">دستگاه فعلی</span>}
           <span className="muted">{client.kind}</span>
           <span className={`badge badge-${client.badge.kind === 'warning' ? 'warn' : client.badge.kind}`}>
             {client.badge.label}{client.badge.address && <> · <bdi dir="ltr">{client.badge.address}</bdi></>}

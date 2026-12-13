@@ -152,19 +152,30 @@ jobs:
           Move-Item dist/exitflow-backend native/Exitflow/backend
           Move-Item native/Exitflow dist/Exitflow
           Copy-Item .ci/webview2.exe packaging/MicrosoftEdgeWebview2Setup.exe
-          choco install innosetup --version=6.7.1 --force -y --no-progress --allow-downgrade
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler was not installed' }
-          $installedInno = choco list --local-only --exact innosetup --limit-output
-          if ($installedInno -notmatch '(?m)^innosetup\|6\.7\.1$') { throw "Unexpected Inno Setup package: $installedInno" }
+          $expected = [version]'6.7.1'
+          function Test-InnoCompiler {
+            if (-not (Test-Path $iscc)) { return $false }
+            $info = (Get-Item $iscc).VersionInfo
+            return ($info.FileMajorPart -eq $expected.Major -and
+                    $info.FileMinorPart -eq $expected.Minor -and
+                    $info.FileBuildPart -eq $expected.Build)
+          }
+          if (-not (Test-InnoCompiler)) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              choco install innosetup --version=6.7.1 --force -y --no-progress --allow-downgrade
+              if ($LASTEXITCODE -eq 0 -and (Test-InnoCompiler)) { break }
+              if ($attempt -eq 3) { throw 'Could not install and verify Inno Setup 6.7.1.' }
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
           & $iscc "/DAppVersion=$env:EXITFLOW_VERSION" packaging/exitflow.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = Join-Path $env:RUNNER_TEMP Exitflow
           $setup = Start-Process release-assets/Exitflow-Windows-x64-Setup.exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $dir)) -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { exit $setup.ExitCode }
+          if ($setup.ExitCode -ne 0) { throw "Exitflow Windows installer exited with $($setup.ExitCode)." }
           $app = Start-Process "$dir/Exitflow.exe" -ArgumentList '--smoke-test' -Wait -PassThru
-          exit $app.ExitCode
+          if ($app.ExitCode -ne 0) { throw "Installed Exitflow smoke test exited with $($app.ExitCode)." }
       - name: Seal freshly validated installer
         shell: bash
         run: |

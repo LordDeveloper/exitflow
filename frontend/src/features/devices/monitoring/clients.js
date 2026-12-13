@@ -69,7 +69,7 @@ export function createClientCollector(hooks, requests, samples) {
       try { return await action(); }
       catch { request.assertCurrent(); return fallback; }
     };
-    const [leases, connections, arpRows, routerAddrs, routesReady, lanRules, modems, , interfaces, bridgeHosts, wifi, wireless, capsman, neighbors] = await Promise.all([
+    const [leases, connections, arpRows, routerAddrs, routesReady, lanRules, modems, , interfaces, bridgeHosts, wifi, wireless, capsman, neighbors, dnsNames] = await Promise.all([
       readClientDhcpLeases(session),
       request.apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address,reply-dst-address,dstnat,orig-bytes,repl-bytes'),
       optional(() => request.apiList('/ip/arp?.proplist=address,mac-address,interface,status,comment'), []),
@@ -83,6 +83,7 @@ export function createClientCollector(hooks, requests, samples) {
       ...['/interface/wifi/registration-table', '/interface/wireless/registration-table', '/caps-man/registration-table']
         .map(path => optional(() => request.apiList(path + '?.proplist=mac-address,radio-name'), [])),
       optional(() => request.apiList('/ip/neighbor?.proplist=mac-address,identity,board'), []),
+      optional(() => request.apiList('/ip/dns/static?.proplist=name,address,type,disabled'), []),
     ]);
     request.assertCurrent();
     if (routesReady === false || loading !== loadId) return false;
@@ -177,6 +178,14 @@ export function createClientCollector(hooks, requests, samples) {
       const name = cleanHost(hint.identity || hint['radio-name'] || hint.board || '');
       if (mac && name) discoveredNames.set(mac, name);
     }
+    const namesByIp = new Map(dnsNames.filter(row => !isTrue(row.disabled) && isIpv4(row.address)
+      && (!row.type || row.type === 'A') && row.name && !row.name.includes('*'))
+      .map(row => [row.address, cleanHost(row.name)]));
+    for (const lease of leases) {
+      const mac = macKey(lease['mac-address']);
+      const name = cleanHost(lease['host-name'] || lease.comment || '');
+      if (mac && name && (lease.status === 'bound' || !discoveredNames.has(mac))) discoveredNames.set(mac, name);
+    }
     const wirelessMacs = new Set([...wifi, ...wireless, ...capsman].map(row => macKey(row['mac-address'])).filter(Boolean));
     const portOf = row => portByMac.get(String(row.mac || '').toLowerCase()) || row.iface;
     const macsByPort = new Map();
@@ -203,7 +212,7 @@ export function createClientCollector(hooks, requests, samples) {
         registeredWireless: wirelessMacs.has(macKey(row.mac)),
         sharedPort: (macsByPort.get(port)?.size || 0) > 1,
       });
-      if (!row.host) row.host = discoveredNames.get(macKey(row.mac)) || (row.here ? 'همین کامپیوتر' : 'دستگاه ' + row.ip);
+      if (!row.host) row.host = discoveredNames.get(macKey(row.mac)) || namesByIp.get(row.ip) || (row.here ? 'همین کامپیوتر' : 'دستگاه ' + row.ip);
       const place = port ? ' · ' + port : '';
       const modem = modemForClient(row.ip, row.dhcpServer);
       const onSharedDhcp = row.dhcpServer === lanName || sharedLan?.contains(row.ip);

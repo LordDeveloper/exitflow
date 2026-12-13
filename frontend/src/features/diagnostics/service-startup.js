@@ -44,8 +44,7 @@ window.exitflowDiagnostics = {
                   });
                   candidates.sort((a, b) => Number(b.iface === observed) - Number(a.iface === observed) || b.prefix - a.prefix);
                   const source = candidates[0];
-                  if (!source) throw new Error('آدرس محلی روتر در شبکهٔ این کلاینت پیدا نشد.');
-                  return { interface: source.iface, 'src-address': source.host };
+                  return source ? { interface: source.iface, 'src-address': source.host } : {};
               },
               handshake: runtime.handshakeInfo,
               beginMutation() {

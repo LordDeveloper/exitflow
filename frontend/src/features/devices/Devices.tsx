@@ -38,9 +38,9 @@ function useClientSnapshot() {
 
 function DeviceIcon({ host }: { host: string }) {
   const patterns: [RegExp, string, LucideIcon][] = [
-    [/iphone|android|galaxy|samsung|pixel|xiaomi|redmi|huawei|s\d{2}[- ]?ultra/i, 'گوشی، بر اساس نام دستگاه', Smartphone],
+    [/iphone|android|galaxy|samsung|pixel|xiaomi|redmi|huawei|honor|oneplus|motorola|oppo|vivo|poco|sm-[a-z]\d{3}|s\d{2}[- ]?ultra/i, 'گوشی، بر اساس نام دستگاه', Smartphone],
     [/ipad|tablet/i, 'تبلت، بر اساس نام دستگاه', Tablet],
-    [/xbox|playstation|ps[45]|nintendo/i, 'کنسول بازی، بر اساس نام دستگاه', Gamepad2],
+    [/xbox|playstation|ps[-_ ]?[345]|nintendo|steam[-_ ]?deck/i, 'کنسول بازی، بر اساس نام دستگاه', Gamepad2],
     [/macbook|laptop|desktop|windows|thinkpad|imac/i, 'رایانه، بر اساس نام دستگاه', Monitor],
     [/smart.?tv|bravia|chromecast/i, 'تلویزیون، بر اساس نام دستگاه', Tv],
   ];

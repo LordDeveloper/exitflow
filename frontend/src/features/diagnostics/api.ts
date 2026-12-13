@@ -70,9 +70,20 @@ export async function list(session: DiagnosticSession, signal: AbortSignal, path
   }
 }
 export async function clientPing(session: DiagnosticSession, signal: AbortSignal, ip: string) {
-  const addresses = await list(session, signal, '/ip/address?.proplist=address,interface,disabled,invalid');
-  const path = session.clientPingPath(addresses, ip);
-  const payload = { address: ip, count: '1', ...path };
-  const result = await request(session, signal, '/ping', payload, 5000);
+  const payload = { address: ip, count: '1' };
+  let path: ReturnType<DiagnosticSession['clientPingPath']> = {};
+  try {
+    const addresses = await list(session, signal, '/ip/address?.proplist=address,interface,disabled,invalid');
+    path = session.clientPingPath(addresses, ip);
+  } catch { assertCurrent(session, signal); }
+  let result: RouterRow[] | undefined;
+  if (path.interface || path['src-address']) {
+    try {
+      result = await request(session, signal, '/ping', { ...payload, ...path }, 5000);
+    } catch { assertCurrent(session, signal); }
+  }
+  if (!result || !pingSummary(result).received) {
+    result = await request(session, signal, '/ping', payload, 12000);
+  }
   return { rows: result, description: `پینگ مستقیم از روتر به ${ip}`, destination: ip, summary: pingSummary(result) };
 }

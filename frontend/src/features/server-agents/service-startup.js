@@ -5,8 +5,10 @@ export function initializeServerregistry(runtime) {
 runtime.serverRegistry = createServerRegistry({ localDashboard: runtime.localDashboard, showTab: runtime.showTab });
 runtime.uplinkDisplayName = name => {
     const row = runtime.interfaceRows?.find(iface => iface.name === name);
-    const metadata = interfaceMetadata(row);
-    return runtime.serverRegistry.peerName(metadata) || name;
+    const model = runtime.wgCatalog?.find(iface => iface.name === name);
+    const metadata = model?.metadata || interfaceMetadata(row);
+    const publicIp = runtime.interfacePublicIps?.get(name);
+    return runtime.serverRegistry.peerName(metadata, publicIp) || name;
 };
 let labelsLoaded = false;
 window.addEventListener('exitflow:session-state', () => {
@@ -18,7 +20,10 @@ window.addEventListener('exitflow:session-state', () => {
     labelsLoaded = true;
     const registry = runtime.serverRegistry;
     void registry.read().then(() => Promise.allSettled(registry.getServers()
-        .map(server => registry.bridge.cachedInventory(server.id)))).catch(() => { labelsLoaded = false; });
+        .map(async server => {
+            const cached = await registry.bridge.cachedInventory(server.id).catch(() => null);
+            if (!cached && runtime.monitoring) await registry.inventory(server.id);
+        }))).catch(() => { labelsLoaded = false; });
 });
 window.addEventListener('exitflow:peer-labels', () => {
     runtime.renderClientCards?.();

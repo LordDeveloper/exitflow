@@ -1,3 +1,5 @@
+import { clientPing } from '../frontend/src/features/diagnostics/api.ts';
+import { initializeServerregistry } from '../frontend/src/features/server-agents/service-startup.js';
 import { createRelayState } from '../frontend/src/features/relays/state.js';
 import { createLeases } from '../frontend/src/features/network/leases.js';
 import { createRouting } from '../frontend/src/features/network/routing.js';
@@ -130,7 +132,10 @@ test('client and Mullvad pickers use the registered Peer name and preserve its i
     const metadata = { serverExit: { id, parent_id: parent, serverId: '1' } };
     const f = fixture();
     f.runtime.isExitIfaceName = name => name === id;
-    f.runtime.uplinkDisplayName = name => registry.peerName(metadata) || name;
+    initializeServerregistry(f.runtime);
+    f.runtime.serverRegistry = registry;
+    f.runtime.interfaceRows = [];
+    f.runtime.wgCatalog = [{ name: id, metadata }];
     modemSelection(f.runtime);
     routingModel(f.runtime);
     assert.equal(f.runtime.peerLabel({ name: id }), 'Office');
@@ -146,8 +151,8 @@ test('client and Mullvad pickers use the registered Peer name and preserve its i
     assert.equal(relay.snapshot().uplinkLabels[id], 'New office');
     renamed = '   ';
     await registry.inventory('1');
-    assert.equal(f.runtime.peerLabel({ name: id }), 'Server A · 203.0.113.9');
-    assert.equal(f.runtime.clientRouteLabel(id), 'Server A · 203.0.113.9');
+    assert.equal(f.runtime.peerLabel({ name: id }), 'Server A 203.0.113.9');
+    assert.equal(f.runtime.clientRouteLabel(id), 'Server A 203.0.113.9');
   } finally {
     if (priorWindow === undefined) delete globalThis.window;
     else globalThis.window = priorWindow;
@@ -1614,4 +1619,26 @@ test('Mullvad relay sockets inherit the selected uplink and preserve explicit ov
   assert.equal(store.plan(rows, 'selected').wanted.get('mv-wg-default').uplink, 'override');
   store.state.uplinks = ['selected'];
   assert.equal(store.plan(rows, 'selected').wanted.get('mv-wg-default').uplink, 'selected');
+});
+
+test('client ping uses the router route first and reports ARP separately from ICMP', async () => {
+  const calls = [];
+  let directlyReachable = true;
+  const session = {
+    isCurrent: () => true,
+    clientPingPath: () => ({ interface: 'bridge', 'src-address': '10.48.0.1' }),
+    request: async (path, body) => {
+      calls.push([path, body]);
+      if (path !== '/ping') return [];
+      return [{ sent: '1', received: directlyReachable || body['arp-ping'] ? '1' : '0' }];
+    },
+  };
+  const signal = new AbortController().signal;
+  assert.equal((await clientPing(session, signal, '10.48.0.2')).summary.received, 1);
+  assert.deepEqual(calls, [['/ping', { address: '10.48.0.2', count: '1' }]]);
+  directlyReachable = false;
+  const result = await clientPing(session, signal, '10.48.0.2');
+  assert.equal(result.summary.received, 0);
+  assert.equal(result.arpReachable, true);
+  assert.equal(calls.at(-1)[1].interface, 'bridge');
 });

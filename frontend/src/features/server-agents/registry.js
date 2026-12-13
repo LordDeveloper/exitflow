@@ -1,7 +1,7 @@
 import { matchesAgentPeer } from './peer-link.js';
 
 export function defaultPeerName(serverName, address) {
-    return [serverName, address].map(value => String(value || '').trim()).filter(Boolean).join(' · ');
+    return [serverName, address].map(value => String(value || '').trim()).filter(Boolean).join(' ');
 }
 
 export function createServerRegistry({ localDashboard, showTab, requestTimeout = 80000 }) {
@@ -21,20 +21,21 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
         peerInventories.set(id, next);
         window.dispatchEvent(new Event('exitflow:peer-labels'));
     }
-    function peerName(metadata) {
+    function peerName(metadata, publicIp) {
+        const address = metadata?.peerAddress || (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(publicIp || '') ? publicIp : '');
         const peerId = metadata?.serverPeerId || metadata?.serverExit?.id;
         if (!peerId) return '';
         const matches = [];
         for (const server of servers) {
             const peer = peerInventories.get(String(server.id))?.get(peerId);
             if (peer && matchesAgentPeer(metadata, server, peer.parentId, peerId)) {
-                matches.push(peer.label || defaultPeerName(server.label || server.host, peer.address || metadata.peerAddress));
+                matches.push(peer.label || defaultPeerName(server.label || server.host, peer.address || address));
             }
         }
         if (matches.length === 1 && matches[0]) return matches[0];
         const server = servers.find(row => String(row.id) === String(metadata?.serverExit?.serverId));
         return String(metadata?.peerLabel || '').trim()
-            || defaultPeerName(server?.label || metadata?.peerServerName || metadata?.serverExit?.host, metadata?.peerAddress);
+            || defaultPeerName(server?.label || metadata?.peerServerName || metadata?.serverExit?.host, address);
     }
     async function dashboard(data) {
         let timer;

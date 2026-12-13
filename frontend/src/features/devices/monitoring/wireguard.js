@@ -1,4 +1,4 @@
-import { isNodeOnlyPeer, isServerNodeInterface } from '../../server-agents/routing.js';
+import { interfaceMetadata, isNodeOnlyPeer, isServerNodeInterface } from '../../server-agents/routing.js';
 
 export function createWireguardCollector(hooks, requests, samples) {
   const { state, isTrue, ipOnly, isIpv4, isManagedWireguardInterface, isExitIfaceName,
@@ -96,6 +96,7 @@ export function createWireguardCollector(hooks, requests, samples) {
       const comment = String(iface.comment || item.comment || '').trim();
       return {
         name: item.name,
+        metadata: interfaceMetadata(item) || interfaceMetadata(iface),
         comment: comment ? describePeer(item.name, comment) : isExitIfaceName(item.name) ? 'تونل خروجی · ' + item.name : String(item.name).startsWith('mv-wg-') ? describePeer(item.name, '') : 'اینترفیس WireGuard',
         disabled, health, stats,
         mangleBytes: (mangleByPeer.get(item.name) || 0) + (isExitIfaceName(item.name) ? upstreamMangleBytes : 0),

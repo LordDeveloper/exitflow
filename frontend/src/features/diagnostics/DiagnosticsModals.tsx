@@ -34,7 +34,7 @@ function PingDialog({ request, session, onClose }: { request: Extract<Diagnostic
       const response = await pingMutation.mutateAsync(controller.signal);
       assertCurrent(session, controller.signal);
       setResult(response);
-      setStatus(`${response.description} · دریافت شده: ${response.summary.received} از ${response.summary.sent} بسته · میانگین: ${response.summary.avg}${response.summary.received ? '' : ' · Timeout'}`);
+      setStatus(`${response.description} · دریافت شده: ${response.summary.received} از ${response.summary.sent} بسته · میانگین: ${response.summary.avg}${response.summary.received ? '' : response.arpReachable ? ' · دستگاه به ARP پاسخ داد، بدون پاسخ ICMP' : ' · Timeout'}`);
     } catch (failure) {
       if (!controller.signal.aborted) { setError(true); setStatus(message(failure)); }
     } finally {

@@ -71,19 +71,33 @@ export async function list(session: DiagnosticSession, signal: AbortSignal, path
 }
 export async function clientPing(session: DiagnosticSession, signal: AbortSignal, ip: string) {
   const payload = { address: ip, count: '1' };
-  let path: ReturnType<DiagnosticSession['clientPingPath']> = {};
+  let result: RouterRow[] = [];
+  let failure: unknown;
+  let arpReachable = false;
   try {
-    const addresses = await list(session, signal, '/ip/address?.proplist=address,interface,disabled,invalid');
-    path = session.clientPingPath(addresses, ip);
-  } catch { assertCurrent(session, signal); }
-  let result: RouterRow[] | undefined;
-  if (path.interface || path['src-address']) {
+    result = await request(session, signal, '/ping', payload, 5000);
+  } catch (error) {
+    assertCurrent(session, signal);
+    failure = error;
+  }
+  if (!pingSummary(result).received) {
     try {
-      result = await request(session, signal, '/ping', { ...payload, ...path }, 5000);
+      const addresses = await list(session, signal, '/ip/address?.proplist=address,interface,disabled,invalid');
+      const path = session.clientPingPath(addresses, ip);
+      if (path.interface) {
+        try {
+          result = await request(session, signal, '/ping', { ...payload, ...path }, 5000);
+          failure = undefined;
+        } catch { assertCurrent(session, signal); }
+        if (!pingSummary(result).received) {
+          const arp = await request(session, signal, '/ping', { ...payload, interface: path.interface, 'arp-ping': 'yes' }, 2500);
+          arpReachable = pingSummary(arp).received > 0;
+        }
+      }
     } catch { assertCurrent(session, signal); }
   }
-  if (!result || !pingSummary(result).received) {
-    result = await request(session, signal, '/ping', payload, 12000);
-  }
-  return { rows: result, description: `پینگ مستقیم از روتر به ${ip}`, destination: ip, summary: pingSummary(result) };
+  if (failure && !arpReachable) throw failure;
+  const summary = pingSummary(result);
+  return { rows: result, description: `پینگ مستقیم از روتر به ${ip}`, destination: ip,
+    summary: { ...summary, sent: summary.sent || 1 }, arpReachable };
 }

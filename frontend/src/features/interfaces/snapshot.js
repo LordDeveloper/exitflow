@@ -7,7 +7,7 @@ runtime.renderInterfaceCards = function renderInterfaceCards(interfaces) {
     runtime.interfaceRows = interfaces.map(row => ({ ...row }));
     runtime.updateInterfaceCardStats();
     if (runtime.renderClientCards) runtime.renderClientCards();
-    else runtime.refreshModemCards?.();
+    else runtime.paintModemSpeeds?.();
 };
 
 runtime.interfacePingRecord = function interfacePingRecord(name) {

@@ -1,6 +1,21 @@
 import { isTrue } from '../../shared/router/utilities.js';
 import { isServerNodeInterface } from '../server-agents/routing.js';
 
+export function modemTrafficStatus(rates, down) {
+    if (down) return 'unreachable';
+    if (!Number.isFinite(rates?.rxSpeed) || !Number.isFinite(rates?.txSpeed)) return 'sampling';
+    if (rates.rxSpeed > 0) return 'online';
+    return rates.txSpeed > 0 ? 'upload-only' : 'idle';
+}
+
+export function stabilizeModemStatus(previous, candidate, now) {
+    const status = previous?.status ?? 'sampling';
+    if (candidate === 'sampling' || candidate === status) return { status };
+    const since = previous?.candidate === candidate ? previous.since : now;
+    if (now - since >= 15_000) return { status: candidate };
+    return { status, candidate, since };
+}
+
 export function modemAttachments(runtime, modems, defaultModem, dhcpModem, lan) {
     const groups = new Map(modems.map(modem => [runtime.modemKey(modem), { clients: [], interfaces: [] }]));
     const fallback = defaultModem ? runtime.modemKey(defaultModem) : '';

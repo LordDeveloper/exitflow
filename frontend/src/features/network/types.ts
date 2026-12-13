@@ -18,6 +18,10 @@ export interface ModemCardData {
   enabled: boolean;
   selected: boolean;
   dhcpEgress: boolean;
+  download: string;
+  upload: string;
+  rateNote: string;
+  trafficStatus: 'online' | 'upload-only' | 'idle' | 'unreachable' | 'sampling';
   clients: { ip: string; name: string }[];
   interfaces: string[];
 }

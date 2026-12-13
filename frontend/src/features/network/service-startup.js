@@ -16,6 +16,12 @@ runtime.networkService = createNetworkService({
           set chrDhcpBusy(value) { runtime.chrDhcpBusy = value; },
           get modemNameRows() { return runtime.modemNameRows; },
           set modemNameRows(value) { runtime.modemNameRows = value; },
+          get modemPortRates() { return runtime.modemPortRates; },
+          set modemPortRates(value) { runtime.modemPortRates = value; },
+          get modemConnectionRates() { return runtime.modemConnectionRates; },
+          set modemConnectionRates(value) { runtime.modemConnectionRates = value; },
+          get modemConnectionSample() { return runtime.modemConnectionSample; },
+          set modemConnectionSample(value) { runtime.modemConnectionSample = value; },
           get monitoring() { return runtime.monitoring; },
           get clientConnectionGeneration() { return runtime.clientConnectionGeneration; },
           get ifaceModems() { return runtime.ifaceModems; },
@@ -46,14 +52,6 @@ runtime.networkService = createNetworkService({
           ensureClientModemPath: (...args) => runtime.ensureClientModemPath(...args),
           readUplinks: (...args) => runtime.readUplinks(...args),
           modemByKey: (...args) => runtime.modemByKey(...args),
-          clearDeletedModemPolicy: async (key, session) => {
-              const policy = await runtime.readIfaceModemPolicy(session);
-              for (const [name, choice] of policy.byIface) {
-                  if (runtime.selectedModemKey(choice) === key)
-                      await runtime.writeIfaceModemEntry('iface', name, '', session);
-              }
-              if (policy.fallback === key) await runtime.writeIfaceModemEntry('default', '', '', session);
-          },
           readIfaceModemPolicy: (...args) => runtime.readIfaceModemPolicy(...args),
           ensureModemEgress: (...args) => runtime.ensureModemEgress(...args),
           ensureRouterDefaultViaModem: (...args) => runtime.ensureRouterDefaultViaModem(...args),

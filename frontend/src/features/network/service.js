@@ -15,8 +15,8 @@ const localCalls = new Set([
   'isDashboardAddress', 'dashboardHost', 'isRouterDisconnect', 'moveAccessPortSource', 'releaseClientPortSource',
   'poolOutsideModems', 'serverOutsideModems', 'pickFreshChrAddress', 'dhcpResetSource', 'stickyLeaseSource',
   'pinLanLeasesSource', 'leaseIdOrder', 'hostInterfaces', 'clientInterfaces', 'pingAnswered', 'staticModemAddress',
-  'pickProbeAddress', 'sameCidrAddress', 'protectsDashboard', 'networkLanPreview',
-  'refreshModemCards', 'showDhcpToast', 'setChrDhcpStatus', 'setNetworkStatus', 'getNetworkSnapshot',
+  'pickProbeAddress', 'sameCidrAddress', 'protectsDashboard', 'networkLanPreview', 'sampleModemConnections',
+  'paintModemSpeeds', 'showDhcpToast', 'setChrDhcpStatus', 'setNetworkStatus', 'getNetworkSnapshot', 'modemTraffic',
   'publishNetwork', 'renderChrDhcp',
 ]);
 
@@ -27,7 +27,7 @@ export function createNetworkService({ live, captureConnection, request, hooks }
     networkGeneration: live.clientConnectionGeneration, networkLanSnapshot: null,
     activeModemPingSources: new Set(),
   };
-  for (const name of ['chrDhcpState', 'chrDhcpBusy', 'modemNameRows']) {
+  for (const name of ['chrDhcpState', 'chrDhcpBusy', 'modemNameRows', 'modemPortRates', 'modemConnectionRates', 'modemConnectionSample']) {
     Object.defineProperty(store, name, { get: () => live[name], set: value => { live[name] = value; } });
   }
 

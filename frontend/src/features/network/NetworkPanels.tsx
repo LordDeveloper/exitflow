@@ -63,6 +63,14 @@ export function ChrDhcpPanel() {
   </section>;
 }
 
+const modemStatusLabels = {
+  online: 'اینترنت در حال استفاده',
+  'upload-only': 'بدون اینترنت',
+  unreachable: 'عدم دسترسی',
+  idle: 'بدون ترافیک',
+  sampling: 'در انتظار نمونه',
+};
+
 export function ModemsPanel() {
   const snapshot = useNetwork();
   const [open, setOpen] = useState(false);
@@ -104,9 +112,13 @@ export function ModemsPanel() {
         const name = window.prompt('نام مودم. برای بازگشت به نام پیش‌فرض، خالی بگذارید.', modem.name);
         if (name !== null) void window.exitflowNetwork?.action('rename', snapshot.session, { key: modem.key, name });
       }}>{modem.name}</button></div><div className="card-header-badges">
+        <span className="badge" data-traffic-status={modem.trafficStatus}
+          title={modem.trafficStatus === 'upload-only' ? 'به مدت ۱۵ ثانیه فقط آپلود ثبت شده است.' : undefined}>
+          {modem.enabled ? modemStatusLabels[modem.trafficStatus] : 'غیرفعال'}</span>
         {modem.selected && <span className="badge">مودم پیش‌فرض</span>}
       </div></header>
       <div className="relay-meta" dir="ltr">{modem.subnet}</div><div className="relay-metrics">{[[modem.port, 'پورت مودم'], [modem.gateway, 'گیت‌وی'], [modem.address, 'آدرس CHR'], [modem.dhcpEgress ? 'فعال' : '—', 'خروجی DHCP']].map(([value, label]) => <div key={label}><strong dir="ltr">{value}</strong><span>{label}</span></div>)}</div>
+      <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دانلود</span><strong>{modem.download}</strong></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> آپلود</span><strong>{modem.upload}</strong></div><small className="modem-rate-note" hidden={!modem.rateNote}>{modem.rateNote}</small></div>
       <div className="relay-metrics modem-attachments">
         <div><strong>{modem.clients.length}</strong><span>کلاینت‌های متصل</span></div>
         <div><strong>{modem.interfaces.length}</strong><span>اینترفیس‌های متصل</span></div>

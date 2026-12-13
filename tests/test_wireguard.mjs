@@ -15,7 +15,7 @@ import { register as modemSelection } from '../frontend/src/features/interfaces/
 import { register as modemActions } from '../frontend/src/features/interfaces/modem-actions.js';
 import { createTrafficSamples } from '../frontend/src/features/devices/monitoring/traffic.js';
 import { clientLinkType, createClientCollector } from '../frontend/src/features/devices/monitoring/clients.js';
-import { modemAttachments } from '../frontend/src/features/network/modem-status.js';
+import { modemAttachments, stabilizeModemStatus } from '../frontend/src/features/network/modem-status.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createInterfaceRequests } from '../frontend/src/features/interfaces/requests.js';
@@ -68,7 +68,7 @@ test('client inventory includes idle reachable devices and rejects stale lease a
   const hooks = { state, ipOnly, isTrue, isIpv4: address => /^\d+\.\d+\.\d+\.\d+$/.test(address),
     isPrivateLan: address => address.startsWith('10.'), cleanHost: text => text, isExitIfaceName: () => false,
     endpointParts: () => ({}), modemForClient: () => null, readIfaceModems: async () => undefined,
-    readModemNames: async () => undefined, lanConfig: () => ({}),
+    readModemNames: async () => undefined, sampleModemConnections() {}, lanConfig: () => ({}),
     dashboardPorts: () => new Set(), summarizePing: data => data, renderClientCards() {}, updateSummaryStatus() {},
   };
   const requests = { bind: () => ({
@@ -1578,4 +1578,13 @@ test('removing a modem on shared Ethernet preserves the surviving DHCP SNAT and 
     allAddresses: [], routes: [] }, removed);
   assert.deepEqual(deleted, [removed.gateway, '*owned', '*disabled', '*table']);
   assert.deepEqual(actions, [removed.gateway, [refreshed, { retiredSource: removed.chrAddress }]]);
+});
+
+test('modem status needs 15 seconds of consistent observations', () => {
+  const online = { status: 'online' };
+  const upload = stabilizeModemStatus(online, 'upload-only', 1000);
+  assert.equal(stabilizeModemStatus(upload, 'upload-only', 15999).status, 'online');
+  assert.equal(stabilizeModemStatus(upload, 'upload-only', 16000).status, 'upload-only');
+  assert.deepEqual(stabilizeModemStatus(upload, 'online', 5000), online);
+  assert.deepEqual(stabilizeModemStatus(upload, 'sampling', 17000), online);
 });

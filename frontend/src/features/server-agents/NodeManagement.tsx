@@ -498,8 +498,6 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, se
             || (snapshot.connected ? 'خروجی متصل نیست' : 'وضعیت CHR نامشخص')}
         </span>
         {showNode && <span className="badge peer-node-badge" title={node.server.label}>نود · {label(node)}</span>}
-        {showNode && ((card?.clientCount ?? 0) > 0 || (card?.mullvadCount ?? 0) > 0)
-          && <span className="badge" data-peer-state="online">در حال استفاده</span>}
       </div>
     </header>
     <div className="relay-metrics">

@@ -76,6 +76,7 @@ export function createTrafficSamples({ ipOnly, isIpv4, isPrivateLan, isTrue, gap
     const usable = dt > 0 && dt <= gapMax;
     const stats = new Map();
     const next = new Map();
+    const portRates = new Map();
     for (const row of rows) {
       if (!row.name || row['rx-byte'] == null || row['tx-byte'] == null) continue;
       const rx = Number(row['rx-byte']);
@@ -84,12 +85,13 @@ export function createTrafficSamples({ ipOnly, isIpv4, isPrivateLan, isTrue, gap
       const previous = previousInterfaces.get(row.name);
       const rxSpeed = usable && previous ? Math.max(0, (rx - previous.rx) / dt) : 0;
       const txSpeed = usable && previous ? Math.max(0, (tx - previous.tx) / dt) : 0;
+      if (usable && previous && rx >= previous.rx && tx >= previous.tx) portRates.set(row.name, { rxSpeed, txSpeed, at: now });
       next.set(row.name, { rx, tx });
       stats.set(row.name, { rx, tx, rxSpeed, txSpeed, running: isTrue(row.running) });
     }
     const advanced = now > previousTimestamp;
     if (advanced) { previousInterfaces = next; previousTimestamp = now; }
-    return { stats };
+    return { stats, portRates, advanced };
   }
 
   function reset() {

@@ -21,6 +21,7 @@ export function createMonitoringService(hooks, requests) {
 
   function resetSpeedWindow() {
     samples.reset();
+    hooks.resetModemSamples();
   }
 
   async function poll() {

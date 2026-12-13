@@ -32,7 +32,8 @@ async function modemCards() {
     modems: Array.from({ length: 5 }, (_, index) => ({
       key: String(index), name: 'Modem ' + index, gateway: '192.168.1.1', address: '192.168.1.2',
       port: 'ether' + index, subnet: '192.168.1.0/24', down: index === 4, enabled: index !== 4, selected: index === 0, dhcpEgress: false,
-      seen: true,
+      seen: true, download: '5 B/s', upload: '2 B/s', rateNote: '',
+      trafficStatus: index === 0 ? 'online' : 'upload-only',
       clients: index === 0 ? [{ ip: '10.0.0.2', name: 'Desktop client' }] : [],
       interfaces: index === 0 ? ['exit-peer'] : [],
     })),
@@ -45,7 +46,8 @@ async function modemCards() {
   try {
     await act(async () => root.render(<ModemsPanel />));
     const cards = [...container.querySelectorAll('.client-card')];
-    check(cards.length === 5 && !container.querySelector('[data-traffic-status], .relay-traffic'), 'Modem traffic sampling UI removed');
+    check(cards.length === 5 && cards[0]?.querySelector('[data-traffic-status=online]')
+      && cards[1]?.textContent?.includes('بدون اینترنت') && cards[0]?.textContent?.includes('5 B/s'), 'Modem traffic and status are shown');
     const enable = cards[4]?.querySelector<HTMLButtonElement>('button[aria-label="فعال کردن مودم"]');
     check(enable?.getAttribute('aria-pressed') === 'false', 'Disabled modem has an unpressed power toggle');
     await act(async () => enable?.click());
@@ -54,7 +56,7 @@ async function modemCards() {
     check([...modem.querySelectorAll('.modem-attachments strong')].map(item => item.textContent).join(',') === '1,1'
       && !modem.textContent?.includes('Desktop client') && !modem.textContent?.includes('exit-peer'),
       'Modem cards show counts without names');
-    results.push('Modem cards show attachment counts without traffic status');
+    results.push('Modem cards show traffic status and attachment counts');
   } finally {
     await act(async () => root.render(null));
     window.exitflowNetwork = previous;

@@ -1,3 +1,4 @@
+import { syncEndpointRoutes } from './endpoint-routes.js';
 import { isTrue, isIpv4, ipOnly, normPrefix } from '../../shared/router/utilities.js';
 import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
@@ -141,6 +142,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
             await deleteById('/ip/firewall/filter', row['.id']);
         }
         await deleteById(runtime.wireguardPath, iface['.id']);
+        await syncEndpointRoutes(runtime, session, [], null, true);
         if (refresh) void runtime.refreshAll().catch(error => runtime.setPollStatus(error.message));
         return true;
     } finally {

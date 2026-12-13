@@ -1,3 +1,4 @@
+import { syncEndpointRoutes } from './endpoint-routes.js';
 import { isTrue, markOf, assertId } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
@@ -7,6 +8,7 @@ runtime.reconcileIfaceModems = async function reconcileIfaceModems(interfaces, {
     const { apiFetch, apiList, deleteById } = runtime.interfaceRequests(session);
     const fallback = runtime.modemByKey(modems, policy.fallback);
     if (!repairModem && updateDefault && fallback && !fallback.disabled) await runtime.ensureRouterDefaultViaModem(fallback, {}, session);
+    await syncEndpointRoutes(runtime, session, modems, policy);
     const uplinks = interfaces.filter(iface => !/^mv-wg-/i.test(iface.name));
     const targeted = repairModem || targetName;
     const names = new Set(uplinks.map(iface => iface.name));

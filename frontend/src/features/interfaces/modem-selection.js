@@ -1,3 +1,4 @@
+import { syncEndpointRoutes } from './endpoint-routes.js';
 import { isIpv4, isTrue } from '../../shared/router/utilities.js';
 
 export function defaultIfaceModem(modems, saved) {
@@ -110,6 +111,13 @@ runtime.monitorSmartIfaceModems = async function monitorSmartIfaceModems(now = D
     if (!runtime.monitoring || !runtime.isLive || runtime.smartModemMonitorBusy || runtime.interfaceBusy || runtime.relayBusy || runtime.chrDhcpBusy || runtime.interfacePingAllBusy) return;
     runtime.assertInterfaceSession(session);
     const router = runtime.getBaseUrl();
+    if (runtime.ifaceModems?.length && runtime.wgCatalog?.length &&
+        (runtime.endpointCheckRouter !== router || now >= (runtime.nextEndpointCheck || 0))) {
+        runtime.endpointCheckRouter = router;
+        runtime.nextEndpointCheck = now + 60000;
+        await syncEndpointRoutes(runtime, session, runtime.ifaceModems, runtime.ifaceModemPolicy);
+        runtime.assertInterfaceSession(session);
+    }
     const interfaces = new Map([...runtime.interfaceRows, ...runtime.wgCatalog].map(iface => [iface.name, iface]));
     for (const { name, disabled } of interfaces.values()) {
         const previous = runtime.ifaceModemPolicy.byIface.get(name) || '';

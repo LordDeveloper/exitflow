@@ -1539,3 +1539,37 @@ test('shared-port modem sampling counts incoming WireGuard RX from the original 
   assert.deepEqual(runtime.modemTraffic(modem, live.ifaceModems).rates, { rxSpeed: 60, txSpeed: 20 });
   assert.deepEqual(runtime.modemTraffic(secondary, live.ifaceModems).rates, { rxSpeed: 80, txSpeed: 30 });
 });
+
+test('main bootstrap is shared, migrates on reconciliation and respects an existing main route', async () => {
+  const { syncEndpointRoutes } = await import('../frontend/src/features/interfaces/endpoint-routes.js');
+  const ip = '5.160.110.154';
+  const peers = ['a', 'b'].map(iface => ({ interface: iface, 'endpoint-address': ip }));
+  const modems = [1, 2].map(n => ({ iface: 'ether1', gateway: '192.168.' + n + '.1', chrAddress: '192.168.' + n + '.254' }));
+  const routes = [];
+  const runtime = {
+    resolvedIfaceModem: name => ({ modem: modems[name === 'a' ? 0 : 1] }),
+    prefixContainsIp: prefix => prefix === '0.0.0.0/0',
+    interfaceRequests: () => ({
+      apiList: async path => path.startsWith('/interface/') ? peers : routes,
+      apiFetch: async (path, method, fields) => {
+        if (method === 'PUT') routes.push({ ...fields, '.id': '*1', active: 'true' });
+        else Object.assign(routes.find(row => path.endsWith(row['.id'])), fields);
+      },
+      deleteById: async (_, id) => routes.splice(routes.findIndex(row => row['.id'] === id), 1),
+    }),
+  };
+  const sync = () => syncEndpointRoutes(runtime, {}, modems, {});
+  await sync();
+  assert.equal(routes.length, 1);
+  assert.equal(routes[0]['dst-address'], ip + '/32');
+  const originalGateway = routes[0].gateway;
+  peers.pop();
+  await sync();
+  assert.equal(routes[0].gateway, originalGateway);
+  routes[0].active = 'false';
+  await sync();
+  assert.notEqual(routes[0].gateway, originalGateway);
+  routes.push({ '.id': '*2', 'routing-table': 'main', 'dst-address': '0.0.0.0/0', active: 'true' });
+  await sync();
+  assert.deepEqual(routes.map(row => row['.id']), ['*2']);
+});

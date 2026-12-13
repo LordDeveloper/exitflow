@@ -223,7 +223,7 @@ class OptimizationLifecycleTests(unittest.TestCase):
     def test_upgrade_stop_bootstraps_script_before_cleanup(self):
         self.assertFalse((self.root / "scripts/wg-optimize.sh").exists())
         with patch.object(agent.sys, "argv", ["exitflow", "down", self.node["id"]]), \
-                patch.object(agent, "require_root"), patch.object(agent, "down") as down:
+                patch.object(agent, "require_root"), patch.object(agent, "down", return_value=None) as down:
             self.assertEqual(agent.main(), 0)
         down.assert_called_once_with(self.node)
         self.assertIn("TCPMSS", (self.root / "scripts/wg-optimize.sh").read_text())

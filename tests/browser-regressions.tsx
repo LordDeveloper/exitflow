@@ -406,7 +406,7 @@ async function agentNodeLifecycle() {
     await act(async () => root.render(<NodeManagement />));
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
     const openNodeEditor = async () => {
-      await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="edit"]')!.click());
+      await act(async () => container.querySelector<HTMLButtonElement>('.node-actions button[aria-label^="ویرایش"]')!.click());
       return container.querySelector<HTMLDialogElement>('[aria-labelledby="nodeEditTitle"]')!;
     };
     let nodeEditor = await openNodeEditor();

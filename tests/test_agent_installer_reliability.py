@@ -1,6 +1,5 @@
-"""Targeted installer, state lock, and provisioning regressions for Linux CI."""
+"""Targeted installer and provisioning regressions for Linux CI."""
 
-from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess
@@ -17,9 +16,11 @@ if sys.platform == "linux":
 class InstallerTests(unittest.TestCase):
     def test_apt_has_bounded_network_and_lock_policy_without_auto_service_restart(self):
         result = subprocess.CompletedProcess([], 0, "", "")
-        with patch.object(agent.execution, "run", return_value=result) as run:
+        with patch.object(agent.execution, "run", return_value=result) as run, \
+                patch.object(agent.os, "getpriority", return_value=0):
             agent.command("apt-get", "update", live=True, timeout=600)
         args, kwargs = run.call_args.args[0], run.call_args.kwargs
+        self.assertEqual(args[:4], ("/usr/bin/nice", "-n", "10", "apt-get"))
         for option in ("Acquire::Retries=1", "Acquire::http::Timeout=30", "Acquire::https::Timeout=30",
                        "DPkg::Lock::Timeout=60", "Dpkg::Use-Pty=0"):
             self.assertIn(option, args)
@@ -39,39 +40,24 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(command.call_count, 1)
         self.assertEqual(command.call_args.args[-3:], ("openssl", "ppp", "cmake"))
 
-    def test_existing_packages_and_accel_skip_apt_build_and_state_lock_over_commands(self):
+    def test_existing_packages_and_accel_skip_apt_and_build(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             units = root / "units"
             units.mkdir()
             binary = root / "exitflow"
             binary.write_bytes(b"existing")
-            depth = 0
-
-            @contextmanager
-            def locked(*args, **kwargs):
-                nonlocal depth
-                depth += 1
-                try:
-                    yield
-                finally:
-                    depth -= 1
-
             def command(*args, **kwargs):
-                self.assertEqual(depth, 0, args)
                 return subprocess.CompletedProcess(args, 0, "")
-
-            def configure_http():
-                self.assertEqual(depth, 0)
 
             with patch.object(agent, "ROOT", root), patch.object(agent, "SYSTEMD_DIR", units), \
                     patch.object(agent, "BINARY", binary), patch.object(agent.sys, "executable", str(binary)), \
                     patch.object(agent, "SYSCTL", root / "forwarding.conf"), \
-                    patch.object(agent, "migrate_configuration"), patch.object(agent, "locked", side_effect=locked), \
+                    patch.object(agent, "migrate_configuration"), \
                     patch.object(agent, "missing_packages", return_value=[]) as packages, \
                     patch.object(agent, "accel_binary", return_value=root / "accel-pppd"), \
                     patch.object(agent, "setup_accel") as build, \
-                    patch.object(agent, "configure_http", side_effect=configure_http), \
+                    patch.object(agent, "configure_http"), \
                     patch.object(agent, "command", side_effect=command) as commands, \
                     patch.object(agent, "print_link"), patch.object(Path, "exists", autospec=True,
                         side_effect=lambda path: True if path == Path("/dev/ppp") else original_exists(path)):
@@ -142,20 +128,6 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual((agent.node_dir(pending) / "client.conf").read_text(), original)
         self.assertFalse(any(call.args[:2] in {("wg", "genkey"), ("wg", "genpsk")}
                              for call in self.command.call_args_list))
-
-    def test_metadata_access_releases_state_lock_before_systemctl_callback(self):
-        node = {"id": "ef12345678", "protocol": "wireguard", "activation_pending": True}
-        agent.save_node(node)
-
-        def service(*args):
-            with agent.locking.acquire(self.root / "lock", timeout=0):
-                pass
-            return subprocess.CompletedProcess([], 0)
-
-        with agent.locked(self.root / "operation.lock"):
-            self.assertEqual(agent.read_node("ef12345678")["id"], "ef12345678")
-            with patch.object(agent, "service", side_effect=service):
-                agent.activate_node(node)
 
     def test_pending_peer_retry_rebuilds_parent_configuration_before_activation(self):
         parent = {"id": "ef00000001", "kind": "interface", "protocol": "wireguard",

@@ -261,9 +261,13 @@ class OptimizationLifecycleTests(unittest.TestCase):
         order = []
         with patch.object(agent, "command", side_effect=lambda *args, **kw: (
                 order.append(args), subprocess.CompletedProcess([], 1 if "-C" in args else 0))[1]), \
-                patch.object(agent, "optimize_wireguard", side_effect=lambda *args: order.append(args)):
+                patch.object(agent, "optimize_wireguard", side_effect=lambda *args: order.append(args)) as optimize:
             agent.firewall(peer, True)
-        self.assertEqual(order[-1], (self.node, True))
+            optimize.assert_not_called()
+            parent = {**self.node, "block_quic": True}
+            agent.save_node(parent)
+            agent.firewall(peer, True)
+        self.assertEqual(order[-1], (parent, True))
 
     def test_install_and_service_restart_replace_bundled_asset_securely(self):
         units = self.root / "units"
@@ -272,6 +276,9 @@ class OptimizationLifecycleTests(unittest.TestCase):
             agent.configure_exit_units()
         script = self.root / "optimize.sh"
         self.assertEqual(script.stat().st_mode & 0o777, 0o755)
+        with patch.object(agent, "write", wraps=agent.write) as write:
+            agent.install_optimization_script()
+            write.assert_not_called()
         script.write_text("outdated")
         # A service restart executes serve and refreshes the bundle before HTTP setup.
         with patch.object(agent, "load_config", side_effect=agent.AgentError("stop after asset install")):
@@ -286,53 +293,52 @@ class OptimizationLifecycleTests(unittest.TestCase):
 
 
 FAKE_IPTABLES = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, shlex, sys
 from pathlib import Path
-args = sys.argv[1:]
-assert args[:2] == ['-w', '5'], args
-path = Path(os.environ['FAKE_STATE'])
+
+path = Path(os.environ["FAKE_STATE"])
 data = json.loads(path.read_text())
-with open(os.environ['FAKE_LOG'], 'a') as log:
-    log.write(json.dumps(args) + '\n')
-needle = os.environ.get('FAKE_FAIL', '')
-if needle and needle in ' '.join(args) and not data.get('failed'):
-    data['failed'] = True
-    path.write_text(json.dumps(data))
-    sys.exit(2)
-args = args[2:]
-assert args[0] == '-t'
-table = data['tables'][args[1]]
-op, name, *rule = args[2:]
-rc = 0
-if op == '-S':
-    rc = 0 if name in table else 1
-    if not rc:
-        print('-N ' + name)
-        for row in table[name]: print(' '.join(['-A', name, *(json.dumps(arg) if ' ' in arg else arg for arg in row)]))
-elif op == '-N':
-    if name in table: rc = 1
-    else: table[name] = []
-elif op in ('-A', '-I'):
-    if name not in table: rc = 1
-    elif '-j' in rule and rule[rule.index('-j') + 1].startswith('EF') and rule[rule.index('-j') + 1] not in table:
-        rc = 1
-    elif op == '-A': table[name].append(rule)
-    else: table[name].insert(0, rule)
-elif op == '-C':
-    rc = 0 if rule in table.get(name, []) else 1
-elif op == '-D':
-    if rule not in table.get(name, []): rc = 1
-    else: table[name].remove(rule)
-elif op == '-F':
-    if name not in table: rc = 1
-    else: table[name] = []
-elif op == '-X':
-    if name not in table or table[name] or any('-j' in row and row[row.index('-j')+1] == name for rows in table.values() for row in rows):
-        rc = 1
-    else: del table[name]
-else: raise AssertionError(args)
+if Path(sys.argv[0]).name == "iptables":
+    assert sys.argv[1:3] == ["-w", "5"]
+    _, table, operation = sys.argv[3:]
+    assert operation == "-S"
+    for name, rows in data["tables"][table].items():
+        if name != "FORWARD":
+            print("-N", name)
+        for row in rows:
+            print(" ".join(["-A", name, *(json.dumps(arg) if " " in arg else arg for arg in row)]))
+    sys.exit(0)
+
+assert sys.argv[1:] == ["--wait", "5", "--noflush"]
+header, *commands, commit = sys.stdin.read().splitlines()
+assert commit == "COMMIT"
+table = data["tables"][header.removeprefix("*")]
+with open(os.environ["FAKE_LOG"], "a") as log:
+    for command in commands:
+        log.write(json.dumps(shlex.split(command)) + '\n')
+        if (needle := os.environ.get("FAKE_FAIL")) and needle in command:
+            sys.exit(2)
+        op, name, *rule = shlex.split(command)
+        if op == "-D":
+            if rule not in table.get(name, []):
+                sys.exit(1)
+            table[name].remove(rule)
+        elif op == "-X":
+            if name not in table or table[name] or any(row[-2:] == ["-j", name] for rows in table.values() for row in rows):
+                sys.exit(1)
+            del table[name]
+        elif op == "-N":
+            if name in table:
+                sys.exit(1)
+            table[name] = []
+        elif op == "-A":
+            table[name].append(rule)
+        elif op == "-I":
+            assert rule[0] == "1"
+            table[name].insert(0, rule[1:])
+        else:
+            raise AssertionError(command)
 path.write_text(json.dumps(data))
-sys.exit(rc)
 '''
 
 
@@ -346,6 +352,7 @@ class OptimizationBashTests(unittest.TestCase):
         fake = self.root / "iptables"
         fake.write_text(FAKE_IPTABLES)
         fake.chmod(0o755)
+        (self.root / "iptables-restore").symlink_to(fake)
         self.state = self.root / "state.json"
         self.log = self.root / "commands.jsonl"
         self.base = {"tables": {table: {"FORWARD": [["-j", "ACCEPT"]]} for table in ("mangle", "filter")}}
@@ -370,13 +377,13 @@ class OptimizationBashTests(unittest.TestCase):
             self.assertEqual(len(tables["mangle"]), 2)
             self.assertEqual(len(tables["filter"]), 2)
             mss = self.active_rules(tables, "mangle")
-            self.assertEqual(mss, [[[direction, "ef12345678", "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN",
+            self.assertEqual(mss, [[[direction, "ef12345678", "-p", "tcp", "-m", "tcp", "--tcp-flags", "SYN,RST", "SYN",
                                      "-j", "TCPMSS", "--set-mss", "1240"] for direction in ("-i", "-o")]])
-            self.assertEqual(self.active_rules(tables, "filter"), [[["-i", "ef12345678", "-p", "udp", "--dport", "443",
+            self.assertEqual(self.active_rules(tables, "filter"), [[["-i", "ef12345678", "-p", "udp", "-m", "udp", "--dport", "443",
                              "-j", "REJECT", "--reject-with", "icmp-port-unreachable"]]])
             self.assertIn("--comment", tables["filter"]["FORWARD"][0])
             if iteration:
-                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
                 self.assertFalse(any(op in args for args in calls for op in ('-I', '-A', '-D', '-N', '-F', '-X')))
         for _ in range(2):
             self.assertEqual(self.run_script("down"), self.base["tables"])
@@ -396,18 +403,23 @@ class OptimizationBashTests(unittest.TestCase):
         self.assertEqual(self.active_rules(tables, "mangle")[0][0][-1], "1360")
         self.assertEqual(self.run_script("down", iface="efabcdef01"), self.base["tables"])
 
-    def test_failed_staging_insertion_and_detachment_restore_prior_rules(self):
-        for needle in ("-A EFfef12345678b", "-I FORWARD -m comment --comment ExitFlow WG optimization ef12345678 -j EFfef12345678b",
-                       "-D FORWARD -m comment --comment ExitFlow WG optimization ef12345678 -j EFfef12345678a"):
+    def test_failed_table_commit_preserves_previous_rules(self):
+        for needle in ("-A EFmef12345678b", "-I FORWARD 1", "-D FORWARD", "-X EFmef12345678a"):
             with self.subTest(failure=needle):
                 self.state.write_text(json.dumps(self.base))
                 before = self.run_script()
-                after = self.run_script(value="1360", quic="true", fail=needle, ok=False)
+                after = self.run_script(value="1360", fail=needle, ok=False)
                 self.assertEqual(before, after)
+                after = self.run_script(value="1360")
+                self.assertEqual(self.active_rules(after, "mangle")[0][0][-1], "1360")
 
-    def test_failed_initial_apply_leaves_no_owned_rules(self):
-        tables = self.run_script(fail="-A EFfef12345678a", ok=False)
-        self.assertEqual(tables, self.base["tables"])
+    def test_filter_failure_leaves_filter_intact_and_retry_repairs_both_tables(self):
+        before = self.run_script()
+        after = self.run_script(value="1360", quic="false", fail="-X EFfef12345678a", ok=False)
+        self.assertEqual(before["filter"], after["filter"])
+        after = self.run_script(value="1360", quic="false")
+        self.assertEqual(self.active_rules(after, "mangle")[0][0][-1], "1360")
+        self.assertEqual(self.active_rules(after, "filter"), [[]])
 
     def test_deletion_failure_can_be_retried(self):
         self.run_script()
@@ -445,10 +457,9 @@ class OptimizationBashTests(unittest.TestCase):
                 stale = "b" if head == "a" else "a"
                 # Fail after stale cleanup, while staging the replacement in filter.
                 tables = self.run_script(value="1360", fail="-A EFfef12345678" + stale, ok=False)
-                for table, chains in tables.items():
-                    name = "EF" + table[0] + "ef12345678" + head
-                    self.assertEqual(chains[name], live[table])
-                    self.assertEqual(chains["FORWARD"][0][-1], name)
+                name = "EFfef12345678" + head
+                self.assertEqual(tables["filter"][name], live["filter"])
+                self.assertEqual(tables["filter"]["FORWARD"][0][-1], name)
                 tables = self.run_script(value="1360")
                 for table, chains in tables.items():
                     self.assertEqual(len(chains), 2)
@@ -474,7 +485,7 @@ class OptimizationBashTests(unittest.TestCase):
                     self.assertEqual(len(self.active_rules(tables, table)), 1)
                 self.log.write_text("")
                 self.assertEqual(self.run_script(), tables)
-                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
                 self.assertFalse(any(op in args for args in calls for op in ("-I", "-A", "-D", "-N", "-F", "-X")))
 
     def test_invalid_arguments_cannot_reach_iptables(self):

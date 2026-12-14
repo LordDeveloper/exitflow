@@ -23,13 +23,12 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from agent import execution, http_service, locking, release_metadata, service_manager, state, terminal, wg_optimization
+from agent import execution, http_service, release_metadata, service_manager, state, terminal, wg_optimization
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import tempfile
 
 ROOT = Path("/etc/exitflow")
-INSTALL_LOCK = Path("/run/lock/exitflow-install.lock")
 LEGACY_ROOT = Path("/etc/exitflow-agent")
 BINARY = Path("/usr/local/sbin/exitflow")
 LEGACY_BINARY = BINARY.with_name("exitflow-agent")
@@ -53,12 +52,13 @@ class ExitConflict(AgentError, http_service.InterfaceConflict):
     pass
 
 
-def command(*args, data=None, check=True, live=False, timeout=90):
+def command(*args, data=None, check=True, live=False, timeout=90, low_priority=False):
     env = {**os.environ, "PATH": PATH, "LC_ALL": "C"}
     name = Path(args[0]).name
     if timeout == 90:
         timeout = 10 if name in {"ip", "ss", "wg", "systemd-notify"} else 60 if name == "systemctl" else 90
-    if args[0] == "apt-get":
+    if name == "apt-get":
+        low_priority = True
         env.update(DEBIAN_FRONTEND="noninteractive", DEBIAN_PRIORITY="critical",
                    APT_LISTCHANGES_FRONTEND="none", NEEDRESTART_MODE="l")
         args = (args[0], "-o", "Acquire::Retries=1", "-o", "Acquire::http::Timeout=30",
@@ -68,6 +68,8 @@ def command(*args, data=None, check=True, live=False, timeout=90):
         env.pop("LD_LIBRARY_PATH", None)
         if "LD_LIBRARY_PATH_ORIG" in env:
             env["LD_LIBRARY_PATH"] = env.pop("LD_LIBRARY_PATH_ORIG")
+    if low_priority and (adjustment := 10 - os.getpriority(os.PRIO_PROCESS, 0)) > 0:
+        args = ("/usr/bin/nice", "-n", str(adjustment), *args)
     try:
         result = execution.run(args, data=data, live=live, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -99,15 +101,6 @@ def write(path, content, mode=0o600):
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
-
-
-@contextmanager
-def locked(path=None, progress=False):
-    try:
-        with locking.acquire(path if path is not None else ROOT / "lock", progress=progress):
-            yield
-    except locking.LockTimeout as exc:
-        raise AgentError(str(exc)) from None
 
 
 def network(name):
@@ -1128,8 +1121,10 @@ def firewall(node, add):
     if failed:
         raise AgentError("Could not remove all ExitFlow firewall rules.")
     if add and wireguard_peer:
-        # Peer ACCEPT rules are inserted first; keep the parent's QUIC rejection ahead of them.
-        optimize_wireguard(parent_for(node), True)
+        parent = parent_for(node)
+        # A peer ACCEPT can precede the parent's filter jump. MSS lives in another table.
+        if optimization_settings(parent)["block_quic"]:
+            optimize_wireguard(parent, True)
 
 
 def up(node):
@@ -1663,9 +1658,9 @@ def setup_accel():
             raise AgentError("Unexpected ACCEL-PPP source revision.")
         command("cmake", "-S", source, "-B", build, "-DCMAKE_INSTALL_PREFIX=" + str(prefix),
                 "-DCMAKE_INSTALL_SYSCONFDIR=" + str(prefix / "etc"), "-DBUILD_TESTING=OFF",
-                "-DRADIUS=OFF", "-DCMAKE_BUILD_TYPE=Release", live=True, timeout=180)
-        command("cmake", "--build", build, "--parallel", "2", live=True, timeout=900)
-        command("cmake", "--install", build, live=True, timeout=120)
+                "-DRADIUS=OFF", "-DCMAKE_BUILD_TYPE=Release", live=True, timeout=180, low_priority=True)
+        command("cmake", "--build", build, "--parallel", "1", live=True, timeout=1800, low_priority=True)
+        command("cmake", "--install", build, live=True, timeout=120, low_priority=True)
         if not accel_binary():
             raise AgentError("ACCEL-PPP did not install its daemon.")
 
@@ -1826,42 +1821,41 @@ def reconcile_wireguard_egress(addresses=None):
     if addresses is None:
         addresses = inventory()
     hosts = {row["address"]: row for row in addresses}
-    with locked(ROOT / "operation.lock"):
-        current_nodes = nodes()
-        parents = [node for node in current_nodes if wg_optimization.supported(node)]
-        parent_statuses = service_manager.exit_statuses(command, [node["id"] for node in parents]) if parents else {}
-        for parent in parents:
-            status = parent_statuses.get(parent["id"], {})
-            if status.get("transitioning"):
-                continue
-            try:
-                optimize_wireguard(parent, bool(status.get("active")))
-            except (AgentError, OSError, ValueError) as error:
-                print(f"WireGuard optimization reconciliation failed for {parent['id']}: {error}", file=sys.stderr, flush=True)
-        peers = [node for node in current_nodes if node["protocol"] == "wireguard" and node.get("kind") == "peer"
-                 and not node.get("peer_suspended") and not node.get("activation_pending")
-                 and node["address"] in hosts]
-        statuses = service_manager.exit_statuses(command, [peer["id"] for peer in peers])
-        paths = {}
-        for peer in peers:
-            status = statuses.get(peer["id"], {})
-            if not status.get("enabled") or status.get("transitioning"):
-                continue
-            try:
-                address = peer["address"]
-                if address not in paths:
-                    paths[address] = wireguard_peer_egress(address, hosts[address])
-                current = paths[address]
-                marker = node_dir(peer) / "policy-owned"
-                saved = marker.read_text().strip() if marker.is_file() else ""
-                installed = json.loads(saved) if saved.startswith("{") else {
-                    key: peer[key] for key in ("interface", "gateway")
-                }
-                if not status.get("active") or not saved or installed != current:
-                    # Restart this peer's routing unit without replacing its keys or touching the parent tunnel.
-                    service(peer, "restart")
-            except (AgentError, OSError, ValueError) as error:
-                print(f"WireGuard egress reconciliation failed for {peer['id']}: {error}", file=sys.stderr, flush=True)
+    current_nodes = nodes()
+    parents = [node for node in current_nodes if wg_optimization.supported(node)]
+    parent_statuses = service_manager.exit_statuses(command, [node["id"] for node in parents]) if parents else {}
+    for parent in parents:
+        status = parent_statuses.get(parent["id"], {})
+        if status.get("transitioning"):
+            continue
+        try:
+            optimize_wireguard(parent, bool(status.get("active")))
+        except (AgentError, OSError, ValueError) as error:
+            print(f"WireGuard optimization reconciliation failed for {parent['id']}: {error}", file=sys.stderr, flush=True)
+    peers = [node for node in current_nodes if node["protocol"] == "wireguard" and node.get("kind") == "peer"
+             and not node.get("peer_suspended") and not node.get("activation_pending")
+             and node["address"] in hosts]
+    statuses = service_manager.exit_statuses(command, [peer["id"] for peer in peers])
+    paths = {}
+    for peer in peers:
+        status = statuses.get(peer["id"], {})
+        if not status.get("enabled") or status.get("transitioning"):
+            continue
+        try:
+            address = peer["address"]
+            if address not in paths:
+                paths[address] = wireguard_peer_egress(address, hosts[address])
+            current = paths[address]
+            marker = node_dir(peer) / "policy-owned"
+            saved = marker.read_text().strip() if marker.is_file() else ""
+            installed = json.loads(saved) if saved.startswith("{") else {
+                key: peer[key] for key in ("interface", "gateway")
+            }
+            if not status.get("active") or not saved or installed != current:
+                # Restart this peer's routing unit without replacing its keys or touching the parent tunnel.
+                service(peer, "restart")
+        except (AgentError, OSError, ValueError) as error:
+            print(f"WireGuard egress reconciliation failed for {peer['id']}: {error}", file=sys.stderr, flush=True)
 
 
 def wireguard_network_event(line):
@@ -1911,12 +1905,6 @@ def serve_http():
     with peer_database():
         pass
 
-    def operation(request):
-        if request.get("action") in {"list", "get", "export"}:
-            return operate(request)
-        with locked(ROOT / "operation.lock"):
-            return operate(request)
-
     def ready():
         port = int(config["PORT"])
         write(ROOT / "https-port", str(port))
@@ -1924,7 +1912,7 @@ def serve_http():
         command("systemd-notify", "--ready")
 
     update = start_agent_update if BINARY.is_file() and Path(sys.executable).resolve() == BINARY else None
-    asyncio.run(http_service.run(config, ROOT / "https.pem", ROOT / "https.key", operation, AgentError, ready,
+    asyncio.run(http_service.run(config, ROOT / "https.pem", ROOT / "https.key", operate, AgentError, ready,
                                  version=agent_version(), start_update=update, monitor=watch_wireguard_network))
 
 
@@ -1981,44 +1969,42 @@ def cleanup_installation(uninstall=False):
                 raise AgentError(f"Service {name} is not owned by the ExitFlow installer.")
             units.append(path)
             binaries.update(owned)
-    # Stop management before taking its request lock, so shutdown cannot wait on this process.
     if uninstall and (SYSTEMD_DIR / "exitflow-agent.service") in units:
         command("systemctl", "disable", "--now", "exitflow-agent.service")
-    with locked(ROOT / "operation.lock"):
-        current = nodes()
-        if current and (SYSTEMD_DIR / "exitflow-exit@.service") not in units:
-            raise AgentError("The ExitFlow exit service template is missing. Restore it before cleanup.")
-        for node in current:
-            if not isinstance(node.get("id"), str) or not state.NODE_ID.fullmatch(node["id"]):
-                raise AgentError("Invalid stored exit ID. Resolve peer metadata before cleanup.")
-            if node_dir(node).is_symlink():
-                raise AgentError("Refusing to remove a symlinked exit directory.")
-        known = {node["id"] for node in current}
-        if any(path.name not in known for path in (ROOT / "exits").glob("*") if state.NODE_ID.fullmatch(path.name)):
-            raise AgentError("An exit directory has no peer metadata. Restore its metadata before cleanup.")
-        for node in sorted(current, key=is_sstp_group):
-            # Reuse the individual removal path, including ownership-scoped network cleanup.
-            # Keep metadata and installation files if stopping or cleanup fails, allowing a retry.
-            operate({"action": "remove", "id": node["id"]})
-        if not uninstall:
-            return
-        stop_http()
-        for unit in units:
-            unit.unlink()
-        command("systemctl", "daemon-reload")
-        if SYSCTL.is_file() and not SYSCTL.is_symlink() and SYSCTL.read_text() == "net.ipv4.ip_forward = 1\n":
-            SYSCTL.unlink()
-        # Only the revision installed by setup_accel belongs to this installer.
-        accel = ACCEL / ACCEL_COMMIT[:12]
-        if accel.is_symlink():
-            accel.unlink()
-        elif accel.exists():
-            shutil.rmtree(accel)
-        if LEGACY_ROOT.is_symlink():
-            LEGACY_ROOT.unlink()
-        for binary in binaries:
-            binary.unlink(missing_ok=True)
-        shutil.rmtree(ROOT)
+    current = nodes()
+    if current and (SYSTEMD_DIR / "exitflow-exit@.service") not in units:
+        raise AgentError("The ExitFlow exit service template is missing. Restore it before cleanup.")
+    for node in current:
+        if not isinstance(node.get("id"), str) or not state.NODE_ID.fullmatch(node["id"]):
+            raise AgentError("Invalid stored exit ID. Resolve peer metadata before cleanup.")
+        if node_dir(node).is_symlink():
+            raise AgentError("Refusing to remove a symlinked exit directory.")
+    known = {node["id"] for node in current}
+    if any(path.name not in known for path in (ROOT / "exits").glob("*") if state.NODE_ID.fullmatch(path.name)):
+        raise AgentError("An exit directory has no peer metadata. Restore its metadata before cleanup.")
+    for node in sorted(current, key=is_sstp_group):
+        # Reuse the individual removal path, including ownership-scoped network cleanup.
+        # Keep metadata and installation files if stopping or cleanup fails, allowing a retry.
+        operate({"action": "remove", "id": node["id"]})
+    if not uninstall:
+        return
+    stop_http()
+    for unit in units:
+        unit.unlink()
+    command("systemctl", "daemon-reload")
+    if SYSCTL.is_file() and not SYSCTL.is_symlink() and SYSCTL.read_text() == "net.ipv4.ip_forward = 1\n":
+        SYSCTL.unlink()
+    # Only the revision installed by setup_accel belongs to this installer.
+    accel = ACCEL / ACCEL_COMMIT[:12]
+    if accel.is_symlink():
+        accel.unlink()
+    elif accel.exists():
+        shutil.rmtree(accel)
+    if LEGACY_ROOT.is_symlink():
+        LEGACY_ROOT.unlink()
+    for binary in binaries:
+        binary.unlink(missing_ok=True)
+    shutil.rmtree(ROOT)
 
 
 def wizard(wireguard_only=False):
@@ -2028,8 +2014,7 @@ def wizard(wireguard_only=False):
         raise AgentError("Installation requires a systemd host.")
     if not Path("/usr/bin/apt-get").exists():
         raise AgentError("This installer supports Debian and Ubuntu hosts.")
-    with locked(INSTALL_LOCK, progress=True):
-        install_agent(wireguard_only)
+    install_agent(wireguard_only)
 
 
 def missing_packages(packages):
@@ -2053,17 +2038,16 @@ def install_agent(wireguard_only):
         packages += ["ppp"]
     if build_accel:
         packages += ["git", "cmake", "build-essential", "libssl-dev", "libpcre2-dev"]
-    print("Preparing configuration and waiting for exclusive access...", flush=True)
+    print("Preparing configuration...", flush=True)
     migrate_configuration()
-    with locked(progress=True):
-        unit_files = (SYSTEMD_DIR / "exitflow-agent.service", SYSTEMD_DIR / "exitflow-exit@.service")
-        old_starts = [line for unit in unit_files if unit.is_file() for line in unit.read_text().splitlines()
-                      if line.startswith("ExecStart=")]
-        old_binary = any(line.startswith(f"ExecStart={LEGACY_BINARY} ") for line in old_starts)
-        if BINARY.exists() and Path(sys.executable).resolve() != BINARY and not any(
-            line.startswith(f"ExecStart={BINARY} ") for line in old_starts
-        ):
-            raise AgentError(f"{BINARY} already exists and is not owned by the ExitFlow server installer.")
+    unit_files = (SYSTEMD_DIR / "exitflow-agent.service", SYSTEMD_DIR / "exitflow-exit@.service")
+    old_starts = [line for unit in unit_files if unit.is_file() for line in unit.read_text().splitlines()
+                  if line.startswith("ExecStart=")]
+    old_binary = any(line.startswith(f"ExecStart={LEGACY_BINARY} ") for line in old_starts)
+    if BINARY.exists() and Path(sys.executable).resolve() != BINARY and not any(
+        line.startswith(f"ExecStart={BINARY} ") for line in old_starts
+    ):
+        raise AgentError(f"{BINARY} already exists and is not owned by the ExitFlow server installer.")
     missing = missing_packages(packages)
     if missing:
         print("Updating package lists and installing missing packages: " + ", ".join(missing), flush=True)
@@ -2081,26 +2065,22 @@ def install_agent(wireguard_only):
         command("modprobe", "ppp_async")
         if not Path("/dev/ppp").exists():
             raise AgentError("The host must provide /dev/ppp for ACCEL-PPP.")
-    with locked(progress=True):
-        if Path(sys.executable).resolve() != BINARY:
-            temporary = BINARY.with_name(".exitflow-" + secrets.token_hex(6))
-            try:
-                shutil.copyfile(sys.executable, temporary)
-                temporary.chmod(0o755)
-                os.replace(temporary, BINARY)
-            finally:
-                temporary.unlink(missing_ok=True)
-        write(SYSCTL, "net.ipv4.ip_forward = 1\n", 0o644)
-        configure_exit_units()
+    if Path(sys.executable).resolve() != BINARY:
+        temporary = BINARY.with_name(".exitflow-" + secrets.token_hex(6))
+        try:
+            shutil.copyfile(sys.executable, temporary)
+            temporary.chmod(0o755)
+            os.replace(temporary, BINARY)
+        finally:
+            temporary.unlink(missing_ok=True)
+    write(SYSCTL, "net.ipv4.ip_forward = 1\n", 0o644)
+    configure_exit_units()
     command("sysctl", "-p", str(SYSCTL))
     print("Configuring HTTPS management and systemd units...", flush=True)
     configure_http()
     command("systemctl", "daemon-reload")
-    with locked(progress=True):
-        write(ROOT / "installed", "1\n")
+    write(ROOT / "installed", "1\n")
     command("systemctl", "enable", "exitflow-agent.service")
-    # Shutdown may wait for an HTTP worker taking ROOT/lock. Keep only the
-    # installation lock across restart so concurrent installers still serialize.
     print("Starting ExitFlow Agent service...", flush=True)
     command("systemctl", "restart", "exitflow-agent.service")
     if old_binary:
@@ -2119,7 +2099,7 @@ def agent_version():
 def start_agent_update():
     # The transient unit must survive the management service restart.
     command("systemd-run", "--unit=exitflow-agent-update", "--collect", "--no-block",
-            "--property=UMask=0077", str(BINARY), "update", timeout=5)
+            "--property=UMask=0077", "--property=Nice=10", str(BINARY), "update", timeout=5)
 
 
 def update_binary():
@@ -2161,17 +2141,17 @@ def update_binary():
     except (ValueError, OSError):
         raise AgentError("Could not download and verify the ExitFlow update.") from None
 
-    with locked(INSTALL_LOCK, progress=True), tempfile.TemporaryDirectory(prefix=".exitflow-update-", dir=BINARY.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix=".exitflow-update-", dir=BINARY.parent) as temp:
         staged = Path(temp) / "exitflow"
         staged.write_bytes(binary)
         staged.chmod(0o755)
         with staged.open("rb") as handle:
             os.fsync(handle.fileno())
-        if command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(staged), "--version", timeout=30).stdout.strip() != component_version:
+        if command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(staged), "--version", timeout=60, low_priority=True).stdout.strip() != component_version:
             raise AgentError("The downloaded binary does not match the agent component version.")
         # Another session may have completed an update while this one downloaded the asset.
         installed = command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(BINARY), "--version",
-                            timeout=30).stdout.strip()
+                            timeout=60, low_priority=True).stdout.strip()
         try:
             installed_version = version(installed)
         except ValueError:
@@ -2183,13 +2163,12 @@ def update_binary():
         template = SYSTEMD_DIR / "exitflow-exit@.service"
         old_template = template.read_text() if template.is_file() else None
         print("Installing verified agent update...", flush=True)
-        with locked(progress=True):
-            os.link(BINARY, backup)
-            os.replace(staged, BINARY)
+        installed_candidate = staged.stat()
+        os.link(BINARY, backup)
+        os.replace(staged, BINARY)
         try:
             if old_template is not None:
-                with locked(ROOT / "operation.lock"):
-                    configure_exit_units()
+                configure_exit_units()
                 command("systemctl", "daemon-reload")
             print("Restarting ExitFlow Agent service and its enabled exits...", flush=True)
             service_manager.restart(command)
@@ -2201,6 +2180,8 @@ def update_binary():
                     print(status, file=sys.stderr, flush=True)
             except AgentError:
                 pass
+            if not BINARY.is_file() or not os.path.samestat(BINARY.stat(), installed_candidate):
+                raise AgentError("The installed binary changed during activation. Retry with the current installation.") from None
             os.replace(backup, BINARY)
             try:
                 if old_template is not None and template.read_text() != old_template:
@@ -2250,11 +2231,7 @@ def service_menu(info):
 
 
 def menu_operation(action, **fields):
-    payload = {"action": action, **fields}
-    if action in {"list", "get", "export"}:
-        return operate(payload)
-    with locked(ROOT / "operation.lock"):
-        return operate(payload)
+    return operate({"action": action, **fields})
 
 
 def submenu(title, entries, prompt="> ", details=()):
@@ -2612,8 +2589,10 @@ def main():
             maintenance(action)
         else:
             # A newly swapped binary can receive ExecStopPost before its first serve.
-            install_optimization_script()
-            return (up if action == "up" else down)(read_node(args.id)) or 0
+            node = read_node(args.id)
+            if wg_optimization.supported(node):
+                install_optimization_script()
+            return (up if action == "up" else down)(node) or 0
     except (AgentError, OSError, ValueError, EOFError, KeyboardInterrupt) as exc:
         error = str(exc) if isinstance(exc, AgentError) else "ExitFlow operation could not complete."
         print(error, file=sys.stderr)

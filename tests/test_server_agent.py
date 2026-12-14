@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 if sys.platform == "linux":
@@ -93,7 +92,6 @@ class ServiceMenuTests(unittest.TestCase):
 
     def test_main_menu_opens_status_and_returns(self):
         with patch.object(agent.terminal, "interactive", return_value=False), \
-                patch.object(agent, "locked", side_effect=lambda: nullcontext()), \
                 patch.object(agent, "operate", return_value=INFO_FOR_MENU), \
                 patch.object(agent, "service_menu") as menu, \
                 patch("builtins.input", side_effect=["s", "q"]), patch("builtins.print"):
@@ -102,7 +100,6 @@ class ServiceMenuTests(unittest.TestCase):
 
     def test_main_menu_prints_setup_link_and_returns(self):
         with patch.object(agent.terminal, "interactive", return_value=False), \
-                patch.object(agent, "locked", side_effect=lambda: nullcontext()), \
                 patch.object(agent, "operate", return_value=INFO_FOR_MENU), \
                 patch.object(agent, "print_link") as print_link, \
                 patch("builtins.input", side_effect=["l", "q"]), patch("builtins.print"):
@@ -119,7 +116,6 @@ class AgentTests(unittest.TestCase):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(temp)
         self.enterContext(patch.object(agent, "ROOT", self.root))
-        self.enterContext(patch.object(agent, "INSTALL_LOCK", self.root / "install.lock"))
         (self.root / "installed").touch()
         self.addresses = [
             {"address": "203.0.113.8", "interface": "eth0"},
@@ -160,12 +156,7 @@ class AgentTests(unittest.TestCase):
         self.enterContext(patch.object(agent, "print_link"))
         result = subprocess.CompletedProcess([], 0, "")
 
-        def host_command(*args, **kwargs):
-            if args == ("systemctl", "restart", "exitflow-agent.service"):
-                self.assert_restart_lock_scope()
-            return result
-
-        with patch.object(agent, "command", side_effect=host_command) as mocked:
+        with patch.object(agent, "command", return_value=result) as mocked:
             agent.wizard(wireguard_only=True)
         self.assertEqual(new.read_bytes(), b"new")
         self.assertTrue(new.stat().st_mode & 0o111)
@@ -198,15 +189,6 @@ class AgentTests(unittest.TestCase):
         wanted = units / "exitflow-agent.service.wants"
         self.assertEqual(list(wanted.iterdir()), [wanted / enabled.name])
         self.assertEqual((wanted / enabled.name).resolve(), template)
-
-    def assert_restart_lock_scope(self):
-        # HTTP shutdown/startup must be able to use the request lock, while a
-        # second installer or updater must still be excluded through restart.
-        with agent.locking.acquire(self.root / "lock", timeout=0):
-            pass
-        with self.assertRaises(agent.locking.LockTimeout):
-            with agent.locking.acquire(agent.INSTALL_LOCK, timeout=0):
-                self.fail("Installation lock was released before service restart")
 
     def test_invocation_without_subcommand_opens_menu(self):
         with patch.object(agent.sys, "argv", ["exitflow"]), patch.object(agent, "require_root"), \
@@ -517,6 +499,20 @@ class AgentTests(unittest.TestCase):
                              {"live": True, "timeout": agent.service_manager.RESTART_TIMEOUT})
         self.assertEqual(binary.read_bytes(), original)
 
+        def replace_before_failure(*args, **kwargs):
+            newer = self.root / "newer"
+            newer.write_bytes(b"newer binary")
+            newer.replace(binary)
+            raise agent.AgentError("restart")
+
+        with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
+                patch.object(agent, "command", side_effect=[new_version, old_version, result]), \
+                patch.object(agent.service_manager, "restart", side_effect=replace_before_failure):
+            with self.assertRaisesRegex(agent.AgentError, "changed during activation"):
+                agent.update_binary()
+        self.assertEqual(binary.read_bytes(), b"newer binary")
+        binary.write_bytes(original)
+
         units = self.root / "units"
         units.mkdir()
         (units / "exitflow-exit@.service").touch()
@@ -526,8 +522,6 @@ class AgentTests(unittest.TestCase):
         def update_command(*args, **kwargs):
             if args[0] == "systemctl":
                 systemd_calls.append(args)
-                if args == service_call:
-                    self.assert_restart_lock_scope()
                 return subprocess.CompletedProcess([], 0, "")
             return new_version if args[2] != str(binary) else old_version
 

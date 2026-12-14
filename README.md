@@ -53,7 +53,7 @@ curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/in
 Install or upgrade to a specific version, such as `v2.0.0`:
 
 ```sh
-curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- v2.0.0
+curl -fsSL https://github.com/LordDeveloper/exitflow/releases/latest/download/install-exitflow-agent.sh | sudo bash -s -- latest
 ```
 
 The same command upgrades an existing installation and preserves its settings and exit data. The installer detects the server architecture, downloads the binary from the selected release, and verifies its checksum before installation. The installed binary is named `exitflow` and is located at `/usr/local/sbin/exitflow`.

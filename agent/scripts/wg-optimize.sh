@@ -2,6 +2,27 @@
 # Own only the two generation chains and tagged jumps for this interface.
 set -Eeuo pipefail
 export LC_ALL=C
+# An optimization failure must not make wg-quick roll back the tunnel.
+# Standalone calls still return the real result for Agent reconciliation.
+if [[ ${6:-} == --hook && $# == 6 ]]; then
+    [[ $1 == up || $1 == down ]] && [[ $2 =~ ^ef[0-9a-f]{8}$ ]] || exit 2
+    directory="$(dirname -- "$0")/exits/$2"
+    marker="$directory/optimization-$1.error"
+    umask 077
+    if output=$(timeout -k 2 12 /bin/bash "$0" "${@:1:5}" 2>&1); then
+        rm -f -- "$marker" || true
+    else
+        status=$?
+        message="WireGuard optimization $1 failed (exit $status)${output:+: $output}"
+        printf '%s\n' "$message" >&2
+        if temporary=$(mktemp "$directory/.optimization-error.XXXXXX"); then
+            if ! { printf '%s\n' "${message:0:2048}" > "$temporary" && mv -f -- "$temporary" "$marker"; }; then
+                rm -f -- "$temporary" || true
+            fi
+        fi
+    fi
+    exit 0
+fi
 [[ $# -ge 3 && $# -le 5 ]] || exit 2
 action=$1 iface=$2 value=$3 mss=${4:-true} quic=${5:-false}
 # Accept the previous Agent's argument order for safe upgrades.
@@ -16,12 +37,11 @@ tag="ExitFlow WG optimization $iface"
 # Commit each table through xtables. Exact deletions make stale snapshots
 # fail without flushing rules installed by a concurrent invocation.
 apply_table() {
-    local table=$1 table_enabled=$2 snapshot line a b target
+    local table=$1 table_enabled=$2 snapshot=$3 line a b target
     local chain_a=false chain_b=false in_prefix=true own_prefix=false
     local -a jumps=() rules=() desired=() edits=()
     a="EF${table:0:1}${iface}a" b="EF${table:0:1}${iface}b"
     target=$a
-    snapshot=$(iptables -w 5 -t "$table" -S) || return 1
     while IFS= read -r line; do
         case "$line" in
             "-N $a") chain_a=true ;;
@@ -78,5 +98,17 @@ apply_table() {
     printf '%s\n' "*$table" "${edits[@]}" COMMIT | iptables-restore --wait 5 --noflush
 }
 
-apply_table mangle "$mss"
-apply_table filter "$quic"
+reconcile_table() {
+    local table=$1 enabled=$2 snapshot current output status
+    snapshot=$(iptables -w 5 -t "$table" -S) || return 1
+    if output=$(apply_table "$table" "$enabled" "$snapshot" 2>&1); then return 0; else status=$?; fi
+    # Another peer or the network monitor can change the table between read and commit.
+    if current=$(iptables -w 5 -t "$table" -S) && [[ $current != "$snapshot" ]]; then
+        if output=$(apply_table "$table" "$enabled" "$current" 2>&1); then return 0; else status=$?; fi
+    fi
+    printf '%s\n' "iptables $table update failed${output:+: $output}" >&2
+    return "$status"
+}
+
+reconcile_table mangle "$mss"
+reconcile_table filter "$quic"

@@ -79,8 +79,18 @@ def command(*args, data=None, check=True, live=False, timeout=90, low_priority=F
     except OSError as exc:
         raise AgentError(f"Could not run {name}: {exc.strerror or 'operating system error'}.") from None
     if check and result.returncode:
+        if name == "wg-quick":
+            lines = [diagnostic_text(line) for line in (result.stderr or "").splitlines()
+                     if line.strip() and not line.startswith("[#]")]
+            if lines:
+                raise AgentError(f"wg-quick failed (exit {result.returncode}): " + " | ".join(lines)[:1000])
         raise AgentError(f"{name} failed (exit {result.returncode}). Check service logs and existing host configuration.")
     return result
+
+
+def diagnostic_text(value):
+    value = re.sub(r"[A-Za-z0-9+/]{43}=", "[redacted key]", str(value))
+    return "".join(char if char.isprintable() else " " for char in value).strip()
 
 
 def require_root():
@@ -225,7 +235,8 @@ def optimization_arguments(node):
 def optimization_hooks(node):
     path = shlex.quote(str(ROOT / "optimize.sh"))
     arguments = " ".join(optimization_arguments(node))
-    return [f"PostUp = {path} up %i {arguments}", f"PostDown = {path} down %i {arguments}"]
+    return [f"PostUp = /bin/bash {path} up %i {arguments} --hook",
+            f"PostDown = /bin/bash {path} down %i {arguments} --hook"]
 
 
 def refresh_optimization_hooks(node):
@@ -233,20 +244,29 @@ def refresh_optimization_hooks(node):
     if not config.is_file():
         return False
     original = config.read_text(encoding="utf-8").splitlines()
-    if not original or original[0] != "[Interface]":
+    interface = next((index for index, line in enumerate(original) if line.strip() == "[Interface]"), None)
+    if interface is None:
         return False
-    updated = [original[0], *optimization_hooks(node),
-               *(line for line in original[1:] if not re.match(r"^Post(?:Up|Down) = .*[/]optimize[.]sh (?:up|down) %i ", line))]
+    path = re.escape(shlex.quote(str(ROOT / "optimize.sh")))
+    hooks = re.compile(rf"^\s*Post(?:Up|Down)\s*=\s*(?:/bin/bash\s+)?{path}\s+(?:up|down)\s+%i(?:\s|$)")
+    updated = [*original[:interface + 1], *optimization_hooks(node),
+               *(line for line in original[interface + 1:] if not hooks.match(line))]
     if updated != original:
         write(config, "\n".join(updated) + "\n")
     return True
 
 
+def optimization_error(node, action):
+    return node_dir(node) / f"optimization-{action}.error"
+
+
 def optimize_wireguard(node, add):
     if not wg_optimization.supported(node):
         return
-    command("/bin/bash", str(ROOT / "optimize.sh"), "up" if add else "down", network(node["id"]),
+    action = "up" if add else "down"
+    command("/bin/bash", str(ROOT / "optimize.sh"), action, network(node["id"]),
             *optimization_arguments(node), timeout=25)
+    optimization_error(node, action).unlink(missing_ok=True)
 
 
 def delete_node(node_id):
@@ -1219,10 +1239,9 @@ def down(node):
             links = json.loads(result.stdout) if result.returncode == 0 else []
             if any(row.get("ifalias") == "ExitFlow Agent " + node["id"] for row in links):
                 config = directory / (node["id"] + ".conf")
-                has_cleanup_hook = (wg_optimization.supported(node) and config.is_file()
-                                    and optimization_hooks(node)[1] in config.read_text(encoding="utf-8").splitlines())
+                has_cleanup_hook = wg_optimization.supported(node) and refresh_optimization_hooks(node)
                 command("wg-quick", "down", str(config))
-                optimization_hook_ran = has_cleanup_hook
+                optimization_hook_ran = has_cleanup_hook and not optimization_error(node, "down").exists()
     finally:
         try:
             if not optimization_hook_ran:
@@ -2261,15 +2280,69 @@ def menu_choice(items, label):
 
 
 def show_exit_status(node):
-    status = "Pending" if node.get("activation_pending") else "Running" if node.get("active") else "Stopped"
-    rows = [("Exit", node["label"], "accent"), ("Status", status, "good" if node.get("active") else "danger"),
-            ("At boot", "Enabled" if node.get("enabled") else "Disabled", "normal"),
-            ("Protocol", node["protocol"], "normal"), ("Endpoint", node.get("endpoint") or "—", "normal"),
-            ("IPv4", node.get("address") or "—", "normal")]
-    if node.get("kind") == "interface" and node["protocol"] == "wireguard":
+    node_id = node["id"]
+    fields = {}
+    logs = []
+    error = ""
+    if not is_sstp_group(node):
+        try:
+            fields = service_manager.exit_diagnostics(command, node_id)
+            logs = [diagnostic_text(line) for line in service_manager.exit_journal(command, node_id)
+                    if line.strip() and not line.startswith("[#]")]
+        except AgentError as exc:
+            error = str(exc)
+    active = fields.get("ActiveState", "active" if node.get("active") else "inactive")
+    result = fields.get("Result", "")
+    if is_sstp_group(node):
+        status, error = "Peer-managed", "This node runs through its SSTP peer services."
+    elif fields.get("LoadState") not in {None, "loaded"}:
+        status, error = "Unavailable", "Service unit: " + fields["LoadState"]
+    elif active == "failed" or (active == "inactive" and result not in {"", "success"}):
+        status = "Failed"
+        error = next((line for line in reversed(logs)
+                      if re.search(r"wg-quick failed|AgentError|Error:|permission denied|unable to|not found|already exists",
+                                   line, re.I)), "")
+        if not error:
+            error = next((line for line in reversed(logs)
+                          if not re.match(r"^(?:Starting |Started |Stopping |Stopped |Failed to |\S+\.service:|-- )", line)), "")
+        error = error or ("systemd result: " + (result or "failed"))
+    else:
+        status = {"active": "Running", "activating": "Starting", "deactivating": "Stopping",
+                  "reloading": "Reloading"}.get(active, "Pending" if node.get("activation_pending") else "Stopped")
+        if status == "Pending" and not error:
+            error = "Provisioning has not completed."
+        if status == "Stopped" and not error:
+            error = next((line for line in reversed(logs) if "dependency failed" in line.lower()), "")
+    rows = [("Exit", node["label"], "accent"), ("Status", status, "good" if status == "Running" else "danger")]
+    if error:
+        rows.append(("Reason", error, "danger"))
+    if fields.get("ExecMainStatus") not in {None, "", "0"}:
+        rows.append(("Process status", fields["ExecMainStatus"], "danger"))
+    enabled = fields.get("UnitFileState", "enabled" if node.get("enabled") else "disabled")
+    rows.extend([("At boot", enabled.replace("-", " ").capitalize(), "normal"),
+                 ("Protocol", node["protocol"], "normal"), ("Endpoint", node.get("endpoint") or "—", "normal"),
+                 ("IPv4", node.get("address") or "—", "normal")])
+    warnings = []
+    if wg_optimization.supported(node):
         rows.extend([("TCP MSS", str(node.get("mss_value", 1240)), "normal"),
                      ("QUIC", "Allowed" if not node.get("block_quic", False) else "Blocked", "normal")])
-    submenu("Status / " + node["id"], [("q", "Back", "Return to exit management", "normal")], details=rows)
+        for action in ("up", "down"):
+            try:
+                warning = diagnostic_text(optimization_error(node, action).read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            if warning:
+                warnings.append(warning)
+        if warnings:
+            rows.insert(2, ("Optimization", warnings[0], "danger"))
+    entries = [("q", "Back", "Return to exit management", "normal")]
+    if error or warnings or logs:
+        entries.insert(0, ("l", "Details", "Read the full reason and recent service logs", "normal"))
+    while submenu("Status / " + node_id, entries, details=rows) == "l":
+        for line in dict.fromkeys([error, *warnings, *logs]):
+            if line:
+                print(line)
+        input("Press Enter to return to Status...")
 
 
 def menu_node_label(node):

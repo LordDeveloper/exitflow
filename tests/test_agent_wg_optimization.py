@@ -174,16 +174,31 @@ class OptimizationLifecycleTests(unittest.TestCase):
             with self.subTest(kind=kind, protocol=protocol), self.assertRaisesRegex(agent.AgentError, "managed server"):
                 agent.update_node({**self.node, "kind": kind, "protocol": protocol}, {"mss_value": 1240})
 
+    def test_status_reports_live_unit_failure_and_redacts_a_wireguard_key(self):
+        node = {**self.node, "active": True}
+        key = "a" * 43 + "="
+        with patch.object(agent.service_manager, "exit_diagnostics", return_value={
+                "LoadState": "loaded", "ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": "1"}), \
+                patch.object(agent.service_manager, "exit_journal", return_value=[
+                    f"wg-quick failed (exit 1): Invalid value {key}", "Failed to start ExitFlow VPN exit."]), \
+                patch.object(agent, "submenu", return_value="q") as menu:
+            agent.show_exit_status(node)
+        self.assertIn(("Status", "Failed", "danger"), menu.call_args.kwargs["details"])
+        self.assertIn(("Reason", "wg-quick failed (exit 1): Invalid value [redacted key]", "danger"),
+                      menu.call_args.kwargs["details"])
+
     def test_existing_config_gets_lifecycle_hooks_and_preserves_other_settings(self):
         path = agent.node_dir(self.node) / (self.node["id"] + ".conf")
-        path.write_text("[Interface]\nPrivateKey = unchanged\nPostUp = existing-command\n\n[Peer]\nPublicKey = peer-key\n")
+        path.write_text(f"# Existing configuration\n[Interface]\nPrivateKey = unchanged\n"
+                        f"PostUp = {self.root}/optimize.sh up %i 1240 true true\n"
+                        "PostUp = existing-command\n\n[Peer]\nPublicKey = peer-key\n")
         node = {**self.node, "mss_enabled": True, "mss_value": 1240, "block_quic": True}
         self.assertTrue(agent.refresh_optimization_hooks(node))
         self.assertTrue(agent.refresh_optimization_hooks({**node, "mss_value": 1300, "block_quic": False}))
         config = path.read_text()
         self.assertEqual(config.count("optimize.sh up %i"), 1)
-        self.assertIn("optimize.sh up %i 1300 true false", config)
-        self.assertIn("optimize.sh down %i 1300 true false", config)
+        self.assertIn("optimize.sh up %i 1300 true false --hook", config)
+        self.assertIn("optimize.sh down %i 1300 true false --hook", config)
         self.assertIn("PostUp = existing-command", config)
         self.assertIn("PublicKey = peer-key", config)
 
@@ -420,6 +435,21 @@ class OptimizationBashTests(unittest.TestCase):
         after = self.run_script(value="1360", quic="false")
         self.assertEqual(self.active_rules(after, "mangle")[0][0][-1], "1360")
         self.assertEqual(self.active_rules(after, "filter"), [[]])
+
+    def test_wg_quick_hook_reports_failure_without_aborting_and_clears_after_recovery(self):
+        member = self.root / "exits/ef12345678"
+        member.mkdir(parents=True)
+        for action, failure in (("up", "-N "), ("down", "-D FORWARD")):
+            with self.subTest(action=action):
+                args = ["/bin/bash", str(self.script), action, member.name, "1240", "true", "true", "--hook"]
+                result = subprocess.run(args, env={**self.env, "FAKE_FAIL": failure},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0)
+                marker = member / f"optimization-{action}.error"
+                self.assertIn("failed (exit 2)", marker.read_text())
+                result = subprocess.run(args, env=self.env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(marker.exists())
 
     def test_deletion_failure_can_be_retried(self):
         self.run_script()

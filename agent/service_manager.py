@@ -20,6 +20,21 @@ def status(command):
     ).stdout.strip()
 
 
+def exit_diagnostics(command, node_id):
+    unit = f"exitflow-exit@{node_id}.service"
+    result = command("systemctl", "show", "--no-pager",
+                     "--property=LoadState,ActiveState,SubState,UnitFileState,Result,ExecMainCode,ExecMainStatus",
+                     "--", unit, check=False, timeout=5)
+    fields = dict(line.split("=", 1) for line in (result.stdout or "").splitlines() if "=" in line)
+    return fields
+
+
+def exit_journal(command, node_id):
+    result = command("journalctl", "--boot", "--no-pager", "--output=cat", "--lines=25",
+                     "--unit", f"exitflow-exit@{node_id}.service", check=False, timeout=5)
+    return (result.stdout or result.stderr or "").splitlines()
+
+
 def exit_statuses(command, ids):
     """Read active and enablement state for the whole inventory in one request."""
     if not ids:

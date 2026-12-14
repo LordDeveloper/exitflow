@@ -65,8 +65,8 @@ function IconButton({
   hidden,
   onAction,
 }: {
-  action: 'game-split' | 'ping' | 'flush' | 'disconnect';
-  icon: 'game' | 'ping' | 'restart' | 'power';
+  action: 'iran-bypass' | 'game-split' | 'ping' | 'flush' | 'disconnect';
+  icon: 'publicIp' | 'game' | 'ping' | 'restart' | 'power';
   label: string;
   style: 'info' | 'warning' | 'danger';
   pressed?: boolean;
@@ -296,6 +296,12 @@ function DeviceCard({
       <p className="client-change-status" role="status">{status}</p>
       <footer className="relay-actions">
         {client.gameSplitEnabled && <button type="button" className="relay-icon" title="ترافیک زندهٔ دستگاه" aria-label="ترافیک زندهٔ دستگاه" onClick={() => setTrafficOpen(true)}><Icon name="traffic" /></button>}
+        {client.iranBypassAvailable && <IconButton action="iran-bypass" icon="publicIp" style="info"
+          label={client.iranBypass
+            ? (client.iranBypassActive ? 'ترافیک ایران از مودم خروجی · غیرفعال کردن' : 'مسیر ترافیک ایران معلق است · غیرفعال کردن')
+            : 'عبور ترافیک ایران از مودم خروجی'}
+          pressed={Boolean(client.iranBypassActive)}
+          onAction={() => onAction('iran-bypass', { ip: client.ip, enabled: !client.iranBypass })} />}
         <IconButton action="game-split" icon="game" style="info" label={splitLabel} pressed={client.gameSplit} hidden={!client.gameSplitEnabled} onAction={action => onAction(action, { ip: client.ip, enabled: !client.gameSplit })} />
         <IconButton action="ping" icon="ping" style="info" label="پینگ دستگاه" onAction={action => onAction(action, { ip: client.ip })} />
         <IconButton action="flush" icon="restart" style="warning" label="ریست اتصال‌ها" onAction={action => onAction(action, { ip: client.ip })} />

@@ -51,6 +51,7 @@ runtime.changeInterfaceModem = async function changeInterfaceModem(name, choice,
             }
             runtime.publishInterfaces();
             runtime.showRelayToast(heading, runtime.ifaceModemNote(name));
+            if (runtime.iranBypassRules?.size) await runtime.refreshAll();
         } catch (error) {
             runtime.showRelayToast(heading, error.message, true);
         }

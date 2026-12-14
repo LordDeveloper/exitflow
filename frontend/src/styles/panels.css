@@ -709,7 +709,8 @@
         .client-change-status:empty { display: none; }
         .client-card .relay-actions { margin-top: auto; border-color: var(--border); }
         .client-card .relay-icon[hidden] { display: none; }
-        .client-card .relay-icon[data-action="game-split"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
+        .client-card .relay-icon[data-action="game-split"][aria-pressed="true"],
+        .client-card .relay-icon[data-action="iran-bypass"][aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
         body.is-busy .client-card .relay-actions button, body.is-busy .client-card .peer-picker-btn,
         body.is-busy .client-group [data-action="add-client"] { pointer-events: none; }
         @media (max-width: 750px) { .client-filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

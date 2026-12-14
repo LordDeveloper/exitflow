@@ -99,6 +99,26 @@ export function createDeviceActions(hooks, domain, requests) {
     } finally { finish(token); }
   }
 
+  async function applyIranBypass(ip, enabled) {
+    const row = hooks.row(ip);
+    if (!row || hooks.busy() || !hooks.monitoring()) return;
+    const session = requests.capture();
+    const token = begin(session);
+    feedback(ip, 'در حال تنظیم مسیر ترافیک ایران…');
+    try {
+      const modem = await hooks.setIranBypass(ip, enabled, row, session);
+      await refresh(session);
+      const message = enabled ? 'ترافیک ایران از ' + modem + ' عبور می‌کند' : 'مسیر جداگانهٔ ترافیک ایران غیرفعال شد';
+      feedback(ip, message);
+      hooks.setStatus(message);
+    } catch (error) {
+      if (!current(session)) return;
+      feedback(ip, error.message);
+      await recover(session);
+      if (current(session)) hooks.setStatus('خطا هنگام تنظیم مسیر ترافیک ایران: ' + error.message, true);
+    } finally { finish(token); }
+  }
+
   async function disconnectClient(ip) {
     if (hooks.busy() || !hooks.monitoring()) return;
     const session = requests.capture();
@@ -184,6 +204,7 @@ export function createDeviceActions(hooks, domain, requests) {
     try {
       if (action === 'assign') await applyClient(ip, payload.target || '');
       else if (action === 'game-split') await applyGameSplit(ip, Boolean(payload.enabled), payload.target);
+      else if (action === 'iran-bypass') await applyIranBypass(ip, Boolean(payload.enabled));
       else if (action === 'ping') await hooks.openPing(ip, hooks.row(ip)?.host || ip);
       else if (action === 'flush') await flushOnly(ip);
       else if (action === 'disconnect') await disconnectClient(ip);

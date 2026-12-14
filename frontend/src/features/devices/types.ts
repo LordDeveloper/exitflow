@@ -36,6 +36,9 @@ export interface ClientCardData {
   routeType: 'direct' | 'vpn' | 'modem';
   wired: boolean;
   searchText: string;
+  iranBypass?: boolean;
+  iranBypassActive?: boolean;
+  iranBypassAvailable?: boolean;
   gameSplit: boolean;
   gameSplitEnabled: boolean;
   badge: ClientBadge;
@@ -62,7 +65,7 @@ export interface ClientPanelBridge {
   setSelection: (ip: string, value: string) => void;
   addClient: (ip: string, session: number) => Promise<'applied' | 'cancelled' | 'stale'>;
   action: (
-    action: 'assign' | 'game-split' | 'ping' | 'flush' | 'disconnect' | 'rename' | 'add-client',
+    action: 'assign' | 'iran-bypass' | 'game-split' | 'ping' | 'flush' | 'disconnect' | 'rename' | 'add-client',
     payload: { ip?: string; target?: string; enabled?: boolean; route?: string },
   ) => Promise<void>;
 }

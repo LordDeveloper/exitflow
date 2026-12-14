@@ -11,6 +11,8 @@ import { createDevicePeerPath } from './peerPath.js';
 import { createDeviceGamePath } from './gamePath.js';
 import { createDeviceDnsMembership } from './dnsMembership.js';
 import { createDeviceActions } from './actions.js';
+import { createIranPath } from './iranPath.js';
+import { clientPeerUplinkModem } from './presentation.js';
 
 export function initializePollMs(runtime) {
 runtime.POLL_MS = 2000;
@@ -21,6 +23,7 @@ runtime.addressLists = [];
 runtime.dnsClientExits = new Map();
 runtime.dnsFlowFlushed = new Set();
 runtime.gameSplitRoutes = new Map();
+runtime.iranBypassRules = new Map();
 runtime.gameTestHostReady = false;
 runtime.dhcpLeases = [];
 runtime.visibleClientCount = 0;
@@ -90,6 +93,19 @@ runtime.deviceDnsMembership = createDeviceDnsMembership({
       isTrue, isClientAddressList: runtime.isClientAddressList, ipOnly, isIpv4, assertId,
       config: () => ({ list: runtime.CONSOLE_DNS_VPN_LIST, anchor: runtime.CONSOLE_DNS_ANCHOR })
   }, runtime.deviceRequests);
+runtime.iranPath = createIranPath({
+      resolveModem: target => {
+          const modem = clientPeerUplinkModem(runtime, target);
+          return modem && isIpv4(modem.chrAddress) ? modem : null;
+      },
+      assignedTarget: ip => runtime.gameSplitRoutes.get(ip) || runtime.listsForIp(ip)[0],
+      ensureModemEgress: (...args) => runtime.ensureModemEgress(...args),
+      ensureOwnedRouterRow: runtime.clientModemPath.ensureOwnedRouterRow,
+      modemTableName: runtime.modemTableName, modemName: runtime.modemDisplayName,
+      flush: (ips, session) => runtime.deviceAssignment.flushClientConnections(ips, { preserveGateways: true }, session),
+      gatewayTag: MODEM_GATEWAY_TAG,
+      report: message => runtime.showRelayToast('ترافیک ایران', message, true)
+  }, runtime.deviceRequests);
 runtime.deviceActions = createDeviceActions({
       row: ip => runtime.clientView.get(ip), candidate: ip => runtime.latestClientRows.find(row => row.ip === ip),
       busy: () => runtime.busy, monitoring: () => runtime.monitoring, setBusy: runtime.setBusy,
@@ -102,7 +118,10 @@ runtime.deviceActions = createDeviceActions({
       name: identity => runtime.clientNames.get(identity), saveName: fields => runtime.localDashboard('client-names', fields),
       updateName: saved => { if (saved.name) runtime.clientNames.set(saved.identity, saved.name); else runtime.clientNames.delete(saved.identity); },
       render: runtime.renderClientCards, confirm: message => window.confirm(message), prompt: (message, value) => window.prompt(message, value),
-      openPing: runtime.openClientPingModal, openAdd: runtime.openAddClientModal
+      openPing: runtime.openClientPingModal, openAdd: runtime.openAddClientModal, setIranBypass: async (ip, enabled, row, session) => {
+          if (enabled && row.dynamic && row.leaseId) await runtime.deviceAssignment.makeLeaseStatic(row.leaseId, true, session);
+          return runtime.iranPath.set(ip, enabled, row.assigned, session);
+      }
   }, runtime.deviceAssignment, runtime.deviceRequests);
 window.exitflowClients = {
       getSnapshot: () => runtime.clientPanelSnapshot,

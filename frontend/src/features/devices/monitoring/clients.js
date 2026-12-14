@@ -234,6 +234,11 @@ export function createClientCollector(hooks, requests, samples) {
     }
     clientRows.sort((a, b) => Number(b.here) - Number(a.here) || Number(b.connected) - Number(a.connected) || (totals.get(b.ip)?.count || 0) - (totals.get(a.ip)?.count || 0) || a.host.localeCompare(b.host, 'fa'));
     state.latestClientRows = clientRows;
+    if (state.iranBypassRules?.size) {
+      await hooks.reconcileIran?.(state.iranBypassRules, session);
+      request.assertCurrent();
+      if (loading !== loadId) return false;
+    }
     hooks.renderClientCards();
     hooks.updateSummaryStatus();
   }

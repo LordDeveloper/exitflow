@@ -62,6 +62,7 @@ runtime.forceLogout = function forceLogout(reasonMessage = '', isError = false) 
     runtime.dnsClientExits = new Map();
     runtime.dnsFlowFlushed = new Set();
     runtime.gameSplitRoutes = new Map();
+    runtime.iranBypassRules = new Map();
     runtime.gameTestHostReady = false;
     runtime.dhcpLeases = [];
     runtime.wgCatalog = [];

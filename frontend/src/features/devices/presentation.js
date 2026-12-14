@@ -1,17 +1,19 @@
 import { SSTP_ID } from '../sstp/constants.js';
 import { formatBytes, formatSpeed } from './monitoring/traffic.js';
 
-export function clientPeerModem(runtime, target) {
-    if (!target || runtime.clientModemKey(target) || !runtime.isClientRouteTarget(target)) return '';
+export function clientPeerUplinkModem(runtime, target) {
+    if (!target || runtime.clientModemKey(target) || !runtime.isClientRouteTarget(target)) return null;
     const mullvad = /^mv-wg-/i.test(target);
     const uplink = mullvad ? runtime.resolvedMullvadExit?.(target) : target;
     const activeModems = (runtime.ifaceModems || []).filter(item => !item.disabled);
     const observed = runtime.wgCatalog?.find(item => item.name === uplink);
-    const modem = observed?.modemTable
-        ? activeModems.find(item => runtime.modemTableName(item.gateway) === observed.modemTable)
-        : observed || !uplink
-            ? activeModems.find(item => item.mainDefault)
-            : runtime.resolvedIfaceModem?.(uplink)?.modem;
+    if (observed?.modemTable) return activeModems.find(item => runtime.modemTableName(item.gateway) === observed.modemTable) || null;
+    if (observed || !uplink) return activeModems.find(item => item.mainDefault) || null;
+    return runtime.resolvedIfaceModem?.(uplink)?.modem || null;
+}
+
+export function clientPeerModem(runtime, target) {
+    const modem = clientPeerUplinkModem(runtime, target);
     return modem ? runtime.modemDisplayName(modem) : '';
 }
 
@@ -98,6 +100,10 @@ runtime.renderClientCards = function renderClientCards() {
         const name = runtime.clientDisplayName(row);
         const routeKey = runtime.clientRouteKey(row);
         const assignedPeer = peerByName.get(assigned);
+        const peerModem = clientPeerModem(runtime, assigned);
+        const iranRule = runtime.iranBypassRules?.get(row.ip);
+        const iranBypass = Boolean(iranRule);
+        const iranBypassActive = iranBypass && !['true', 'yes'].includes(String(iranRule.disabled));
         const item = {
             ip: row.ip,
             host: row.host,
@@ -109,7 +115,10 @@ runtime.renderClientCards = function renderClientCards() {
             offline: Boolean(row.offline),
             kind: row.kind,
             modem: row.modem || '',
-            peerModem: clientPeerModem(runtime, assigned),
+            peerModem,
+            iranBypass,
+            iranBypassActive,
+            iranBypassAvailable: Boolean(peerModem) || iranBypass,
             assigned,
             assignedLabel: assignedPeer ? runtime.peerLabel(assignedPeer) : assigned ? runtime.clientRouteLabel(assigned) : 'اینترنت عادی',
             assignedMeta: assignedPeer ? runtime.peerMeta(assignedPeer) : assigned ? 'اطلاعات Peer در فهرست فعلی موجود نیست' : 'بدون مولواد',

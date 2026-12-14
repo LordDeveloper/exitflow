@@ -1,3 +1,4 @@
+import { IRAN_DESTINATIONS, readIranBypassRules } from '../iranPath.js';
 import { interfaceMetadata, isNodeOnlyPeer, isServerNodeInterface } from '../../server-agents/routing.js';
 
 export function createWireguardCollector(hooks, requests, samples) {
@@ -6,6 +7,17 @@ export function createWireguardCollector(hooks, requests, samples) {
     handshakeInfo, comparePeersByPing, markOf, isClientRouteTarget, describePeer,
     clientsForPeer, gameSplitClients, isListedWireGuardPeer } = hooks;
 
+  let filteredGeneration;
+  async function readAddressLists(request, session) {
+    if (filteredGeneration === session.generation && hooks.readOtherAddressLists) {
+      try { return await hooks.readOtherAddressLists(request); }
+      catch { request.assertCurrent(); }
+    }
+    const rows = await request.apiList('/ip/firewall/address-list?.proplist=.id,list,address,comment,disabled');
+    if (rows.some(row => row.list === IRAN_DESTINATIONS)) filteredGeneration = session.generation;
+    return rows;
+  }
+
   async function loadWireguardSection(now = Date.now(), session = requests.capture()) {
     const request = requests.bind(session);
     const [wgList, allIfaces, wgPeers, mangleRules, addrLists] = await Promise.all([
@@ -13,7 +25,7 @@ export function createWireguardCollector(hooks, requests, samples) {
       request.apiList('/interface?.proplist=name,comment,rx-byte,tx-byte,running,disabled'),
       request.apiList('/interface/wireguard/peers?.proplist=.id,interface,public-key,endpoint-address,endpoint-port,current-endpoint-address,current-endpoint-port,last-handshake,rx,tx,disabled'),
       request.apiList('/ip/firewall/mangle?.proplist=.id,chain,action,new-routing-mark,routing-mark,bytes,comment,src-address-list,protocol,src-port,disabled'),
-      request.apiList('/ip/firewall/address-list?.proplist=.id,list,address,comment,disabled'),
+      readAddressLists(request, session),
     ]);
     request.assertCurrent();
     state.upstreamInterfaces = new Set(wgList.filter((item) => !isNodeOnlyPeer(item) && !isServerNodeInterface(item)
@@ -29,6 +41,7 @@ export function createWireguardCollector(hooks, requests, samples) {
       if (peer && isIpv4(ip)) gameRoutes.set(ip, peer);
     }
     state.gameSplitRoutes = gameRoutes;
+    state.iranBypassRules = readIranBypassRules(mangleRules);
     if (gameRoutes.size && !state.gameTestHostReady) {
       try {
         for (const peer of new Set(gameRoutes.values())) {

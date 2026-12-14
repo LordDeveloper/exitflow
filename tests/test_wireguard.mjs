@@ -1690,3 +1690,91 @@ test('client modem label follows the assigned peer and the Mullvad upstream', ()
   assert.equal(clientPeerModem(runtime, 'modem:direct'), '');
   assert.equal(clientPeerModem(runtime, ''), '');
 });
+
+test('Iran bypass uses the actual modem table and follows reassignment without touching the VPN rule', async () => {
+  const { createIranPath, IRAN_DESTINATIONS, readIranBypassRules } = await import('../frontend/src/features/devices/iranPath.js');
+  const { iranIpv4Prefixes } = await import('../frontend/src/features/devices/iran-prefixes.js');
+  const session = { generation: 1 };
+  const ip = '10.48.0.200';
+  const baseRule = { '.id': '*1', chain: 'prerouting', action: 'mark-routing',
+    'src-address-list': 'ef00000001', 'new-routing-mark': 'ef00000001' };
+  const mangle = [baseRule];
+  const filters = [{ '.id': '*2', chain: 'forward', action: 'fasttrack-connection' }];
+  const tables = new Map([
+    ['/ip/firewall/mangle', mangle],
+    ['/ip/firewall/filter', filters],
+    ['/ip/firewall/address-list', iranIpv4Prefixes.slice(1).map(address => ({ list: IRAN_DESTINATIONS, address }))],
+    ['/ip/dns/static', [{ name: 'ir', type: 'FWD', 'match-subdomain': 'yes', 'address-list': IRAN_DESTINATIONS }]],
+  ]);
+  let modem = { gateway: '192.168.2.1', name: 'UTEL #2' };
+  const flushed = [];
+  let nextId = 3;
+  const scriptActions = [];
+  const tableName = gateway => 'dhcp-' + gateway.replaceAll('.', '-');
+  const router = {
+    apiList: async path => tables.get(path.split('?')[0]) || [],
+    apiFetch: async (path, method, fields) => {
+      if (path === '/system/script') {
+        assert.equal(method, 'PUT');
+        assert.ok(fields.source.includes('"' + iranIpv4Prefixes[0] + '"'));
+        scriptActions.push('stage');
+        return { '.id': '*F1' };
+      }
+      if (path === '/system/script/run') {
+        assert.equal(method, 'POST');
+        assert.equal(fields.number, '*F1');
+        tables.get('/ip/firewall/address-list').push({ list: IRAN_DESTINATIONS, address: iranIpv4Prefixes[0] });
+        scriptActions.push('run');
+        return;
+      }
+      assert.equal(method, 'PATCH');
+      const [base, id] = [path.slice(0, path.lastIndexOf('/')), path.split('/').at(-1)];
+      Object.assign(tables.get(base).find(row => row['.id'] === id), fields);
+    },
+    deleteById: async (path, id) => {
+      if (path === '/system/script') {
+        assert.equal(id, '*F1');
+        scriptActions.push('remove');
+        return;
+      }
+      const rows = tables.get(path);
+      rows.splice(rows.findIndex(row => row['.id'] === id), 1);
+    }
+  };
+  const path = createIranPath({
+    resolveModem: target => target === 'ef00000001' ? modem : null,
+    assignedTarget: () => 'ef00000001',
+    ensureModemEgress: async selected => tableName(selected.gateway),
+    ensureOwnedRouterRow: async (path, comment, fields, before) => {
+      const rows = tables.get(path);
+      const existing = rows.find(row => row.comment === comment);
+      if (existing) Object.assign(existing, fields, { disabled: 'no' });
+      else rows.splice(rows.findIndex(before), 0, { ...fields, comment, '.id': '*' + (nextId++).toString(16) });
+    },
+    flush: async value => flushed.push(...[value].flatMap(item => item instanceof Set ? [...item] : [item])),
+    modemTableName: tableName, modemName: value => value.name, gatewayTag: 'Exitflow LAN modem gateway: ',
+    report: message => assert.fail(message)
+  }, { bind: () => router, current: () => true });
+
+  assert.equal(await path.set(ip, true, 'ef00000001', session), 'UTEL #2');
+  const rules = readIranBypassRules(mangle);
+  const mark = rules.get(ip);
+  assert.equal(mangle[0], mark);
+  assert.equal(mark['new-routing-mark'], 'dhcp-192-168-2-1');
+  assert.equal(mark['src-address'], ip);
+  assert.equal(mark['dst-address-list'], IRAN_DESTINATIONS);
+  assert.equal(mark.passthrough, 'no');
+  assert.equal(filters[2].action, 'fasttrack-connection');
+
+  modem = { gateway: '192.168.1.1', name: 'UTEL #1' };
+  await path.reconcile(rules, session);
+  assert.equal(mark['new-routing-mark'], 'dhcp-192-168-1-1');
+  modem = null;
+  await path.reconcile(rules, session);
+  assert.equal(mark.disabled, 'yes');
+  await path.set(ip, false, 'ef00000001', session);
+  assert.deepEqual(mangle, [baseRule]);
+  assert.equal(filters.length, 1);
+  assert.deepEqual(flushed, [ip, ip, ip, ip]);
+  assert.deepEqual(scriptActions, ['stage', 'run', 'remove']);
+});

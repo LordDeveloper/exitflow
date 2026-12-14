@@ -63,9 +63,9 @@ if [[ $action == down ]]; then
     exit "$failed"
 fi
 
-# An intact generation already at the head needs no firewall mutations.
+# Managed jumps can precede one another. Keep them ahead of unrelated rules.
 unchanged() {
-    local table name other expected count line listing first direction jumps
+    local table name other expected count line listing direction jumps before_unmanaged in_prefix
     for table in mangle filter; do
         name=$(chain "${table:0:1}" a) other=$(chain "${table:0:1}" b)
         if ! has_jump "$table" "$name"; then
@@ -74,15 +74,18 @@ unchanged() {
         fi
         if exists "$table" "$other"; then return 1; fi
         listing=$(ipt -t "$table" -S FORWARD) || return 1
-        first=''
-        jumps=0
+        jumps=0 before_unmanaged=false in_prefix=true
         while IFS= read -r line; do
-            if [[ $line == '-A '* ]]; then
-                [[ -n $first ]] || first=$line
-                if [[ $line == *" -j $name" ]]; then jumps=$((jumps + 1)); fi
+            [[ $line == '-A '* ]] || continue
+            if [[ ! $line =~ ^-A\ FORWARD\ -m\ comment\ --comment\ \"ExitFlow\ WG\ optimization\ ef[0-9a-f]{8}\"\ -j\ EF[mf]ef[0-9a-f]{8}[ab]$ ]]; then
+                in_prefix=false
+            fi
+            if [[ $line == *" -j $name" ]]; then
+                jumps=$((jumps + 1))
+                if [[ $in_prefix == true ]]; then before_unmanaged=true; fi
             fi
         done <<< "$listing"
-        [[ $first == *" -j $name" && $jumps == 1 ]] || return 1
+        [[ $before_unmanaged == true && $jumps == 1 ]] || return 1
         expected=0
         if [[ $table == mangle && $mss == true ]]; then
             expected=2

@@ -1217,15 +1217,21 @@ def down(node):
         if saved.startswith("{"):
             egress = json.loads(saved)
             node = {**node, "interface": egress["interface"], "gateway": egress["gateway"]}
+    optimization_hook_ran = False
     try:
         if node["protocol"] == "wireguard" and node.get("kind") != "peer":
             result = command("ip", "-j", "link", "show", "dev", node["id"], check=False)
             links = json.loads(result.stdout) if result.returncode == 0 else []
             if any(row.get("ifalias") == "ExitFlow Agent " + node["id"] for row in links):
-                command("wg-quick", "down", str(directory / (node["id"] + ".conf")))
+                config = directory / (node["id"] + ".conf")
+                has_cleanup_hook = (wg_optimization.supported(node) and config.is_file()
+                                    and optimization_hooks(node)[1] in config.read_text(encoding="utf-8").splitlines())
+                command("wg-quick", "down", str(config))
+                optimization_hook_ran = has_cleanup_hook
     finally:
         try:
-            optimize_wireguard(node, False)
+            if not optimization_hook_ran:
+                optimize_wireguard(node, False)
         finally:
             try:
                 firewall(node, False)

@@ -201,6 +201,20 @@ class OptimizationLifecycleTests(unittest.TestCase):
         apply.assert_called_once_with(node, True)
         service.assert_not_called()
 
+    def test_down_uses_configured_hook_once_and_retries_on_failure(self):
+        node = self.node
+        directory = agent.node_dir(node)
+        (directory / (node["id"] + ".conf")).write_text("[Interface]\n")
+        agent.refresh_optimization_hooks(node)
+        linked = subprocess.CompletedProcess([], 0, json.dumps([{"ifalias": "ExitFlow Agent " + node["id"]}]))
+        with patch.object(agent, "firewall"), patch.object(agent, "optimize_wireguard") as cleanup, \
+                patch.object(agent, "command", side_effect=[linked, None, linked, agent.AgentError("hook failed")]):
+            agent.down(node)
+            cleanup.assert_not_called()
+            with self.assertRaisesRegex(agent.AgentError, "hook failed"):
+                agent.down(node)
+            cleanup.assert_called_once_with(node, False)
+
     def test_cleanup_failure_keeps_metadata_and_retry_marker_unset(self):
         complete = agent.node_dir(self.node) / "cleanup-complete"
         complete.touch()
@@ -294,7 +308,7 @@ if op == '-S':
     rc = 0 if name in table else 1
     if not rc:
         print('-N ' + name)
-        for row in table[name]: print(' '.join(['-A', name, *row]))
+        for row in table[name]: print(' '.join(['-A', name, *(json.dumps(arg) if ' ' in arg else arg for arg in row)]))
 elif op == '-N':
     if name in table: rc = 1
     else: table[name] = []
@@ -371,6 +385,10 @@ class OptimizationBashTests(unittest.TestCase):
         self.run_script()
         tables = self.run_script(iface="efabcdef01", mss="false", quic="true")
         self.assertEqual(len(self.active_rules(tables, "filter")), 2)
+        self.log.write_text("")
+        self.assertEqual(self.run_script(), tables)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertFalse(any(op in args for args in calls for op in ("-I", "-A", "-D", "-N", "-F", "-X")))
         tables = self.run_script("down")
         self.assertEqual(len(self.active_rules(tables, "filter")), 1)
         tables = self.run_script(iface="efabcdef01", mss="true", value="1360", quic="false")

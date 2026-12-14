@@ -51,7 +51,7 @@ def overview(info, version, service):
     )
 
 
-def choose(info, version, service="Unknown", selected="1", menu=MENU, title="VPN node manager for WireGuard and SSTP"):
+def choose(info, version, service="Unknown", selected="1", menu=MENU, title="VPN node manager for WireGuard and SSTP", details=None):
     # Keep curses out of noninteractive commands and Windows test imports.
     import curses
 
@@ -105,7 +105,7 @@ def choose(info, version, service="Unknown", selected="1", menu=MENU, title="VPN
             else:
                 full = height >= 35 and width >= 58
                 y = 0
-                if full:
+                if height >= 24 and width >= 58:
                     for line in BANNER:
                         put(y, line, "accent")
                         y += 1
@@ -116,8 +116,8 @@ def choose(info, version, service="Unknown", selected="1", menu=MENU, title="VPN
                 y += 2 if full else 1
                 put(y, "=" * min(width - 4, 68), "line")
                 y += 1
-                rows = overview(info, version, service)
-                if not full:
+                rows = overview(info, version, service) if details is None else details
+                if not full and details is None:
                     rows = (rows[0], rows[4], rows[-1])
                 for label, value, style in rows:
                     put(y, f"{label + ':':<16}", "muted")
@@ -125,7 +125,10 @@ def choose(info, version, service="Unknown", selected="1", menu=MENU, title="VPN
                     y += 1
                 put(y, "=" * min(width - 4, 68), "line")
                 y += 2 if full else 1
-                for item_index, (key, label, _, style) in enumerate(menu):
+                slots = max(1, height - y - 2)
+                first = max(0, min(index - slots // 2, len(menu) - slots))
+                for item_index in range(first, min(first + slots, len(menu))):
+                    key, label, _, style = menu[item_index]
                     mark = ">" if item_index == index else " "
                     put(y, f" {mark} {key}) {label}".ljust(min(width - 4, 68)),
                         "selected" if item_index == index else style)

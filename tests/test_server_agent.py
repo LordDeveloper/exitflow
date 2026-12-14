@@ -174,8 +174,8 @@ class AgentTests(unittest.TestCase):
         self.assertIn(f"ExecStopPost={new} http-down", (units / "exitflow-agent.service").read_text())
         self.assertIn(f"ExecStart={new} up %i", (units / "exitflow-exit@.service").read_text())
         self.assertIn(f"ExecStopPost={new} down %i", (units / "exitflow-exit@.service").read_text())
-        self.assertEqual((self.root / "scripts/wg-optimize.sh").stat().st_mode & 0o777, 0o755)
-        self.assertIn("TCPMSS", (self.root / "scripts/wg-optimize.sh").read_text())
+        self.assertEqual((self.root / "optimize.sh").stat().st_mode & 0o777, 0o755)
+        self.assertIn("TCPMSS", (self.root / "optimize.sh").read_text())
         mocked.assert_any_call("systemctl", "restart", "exitflow-agent.service")
 
     def test_exit_units_follow_agent_and_keep_only_enabled_exits(self):
@@ -537,8 +537,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(systemd_calls, [("systemctl", "daemon-reload"), service_call])
         self.assertIn("PartOf=exitflow-agent.service", (units / "exitflow-exit@.service").read_text())
         self.assertIn("RemainAfterExit=yes", (units / "exitflow-exit@.service").read_text())
-        self.assertIn("TCPMSS", (self.root / "scripts/wg-optimize.sh").read_text())
-        self.assertEqual((self.root / "scripts/wg-optimize.sh").stat().st_mode & 0o777, 0o755)
+        self.assertIn("TCPMSS", (self.root / "optimize.sh").read_text())
+        self.assertEqual((self.root / "optimize.sh").stat().st_mode & 0o777, 0o755)
         self.assertEqual(binary.read_bytes(), candidate)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
         self.assertEqual({path: path.read_bytes() for path in identity}, identity)

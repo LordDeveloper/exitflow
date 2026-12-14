@@ -2,13 +2,16 @@
 # Own only the two generation chains and tagged jumps for this interface.
 set -Eeuo pipefail
 export LC_ALL=C
-[[ $# == 5 ]] || exit 2
-action=$1 iface=$2 mss=$3 value=$4 quic=$5
+[[ $# -ge 3 && $# -le 5 ]] || exit 2
+action=$1 iface=$2 value=$3 mss=${4:-true} quic=${5:-false}
+# Accept the previous Agent's argument order for safe upgrades.
+if [[ $3 == true || $3 == false ]]; then mss=$3; value=${4:-}; fi
 [[ $action == up || $action == down ]] || exit 2
 [[ $iface =~ ^ef[0-9a-f]{8}$ ]] || exit 2
 [[ $mss == true || $mss == false ]] || exit 2
 [[ $quic == true || $quic == false ]] || exit 2
 [[ $value =~ ^[0-9]{3,5}$ ]] && ((10#$value >= 536 && 10#$value <= 65495)) || exit 2
+if [[ $mss == false && $quic == false ]]; then action=down; fi
 tag="ExitFlow WG optimization $iface"
 # Serialize complete transactions as well as each xtables operation.
 exec 9>"$(dirname -- "${BASH_SOURCE[0]}")/.$iface.lock"

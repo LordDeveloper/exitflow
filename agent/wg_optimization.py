@@ -1,7 +1,6 @@
 """Managed WireGuard parent optimization settings and bundled script installation."""
 
 from pathlib import Path
-import os
 
 
 FIELDS = {"mss_enabled", "mss_value", "block_quic"}
@@ -25,14 +24,10 @@ def settings(data, *, allowed=True, creating=False):
 
 
 def install(root, write):
-    directory = root / "scripts"
-    target = directory / "wg-optimize.sh"
-    if root.is_symlink() or directory.is_symlink() or target.is_symlink():
+    target = root / "optimize.sh"
+    if root.is_symlink() or target.is_symlink():
         raise ValueError("Refusing to install the optimization script through a symlink.")
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if os.geteuid() == 0:
-        os.chown(directory, 0, 0)
-    directory.chmod(0o700)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Atomic replacement creates a root-owned file when the root agent installs it.
     write(target, Path(__file__).with_name("scripts").joinpath("wg-optimize.sh").read_text(encoding="ascii"), 0o755)
     return target

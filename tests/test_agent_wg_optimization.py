@@ -174,6 +174,19 @@ class OptimizationLifecycleTests(unittest.TestCase):
             with self.subTest(kind=kind, protocol=protocol), self.assertRaisesRegex(agent.AgentError, "managed server"):
                 agent.update_node({**self.node, "kind": kind, "protocol": protocol}, {"mss_value": 1240})
 
+    def test_existing_config_gets_lifecycle_hooks_and_preserves_other_settings(self):
+        path = agent.node_dir(self.node) / (self.node["id"] + ".conf")
+        path.write_text("[Interface]\nPrivateKey = unchanged\nPostUp = existing-command\n\n[Peer]\nPublicKey = peer-key\n")
+        node = {**self.node, "mss_enabled": True, "mss_value": 1240, "block_quic": True}
+        self.assertTrue(agent.refresh_optimization_hooks(node))
+        self.assertTrue(agent.refresh_optimization_hooks({**node, "mss_value": 1300, "block_quic": False}))
+        config = path.read_text()
+        self.assertEqual(config.count("optimize.sh up %i"), 1)
+        self.assertIn("optimize.sh up %i 1300 true false", config)
+        self.assertIn("optimize.sh down %i 1300 true false", config)
+        self.assertIn("PostUp = existing-command", config)
+        self.assertIn("PublicKey = peer-key", config)
+
     def test_up_down_and_reconciliation_apply_saved_settings_without_restart(self):
         node = {**self.node, "mss_enabled": True, "block_quic": True, "mss_value": 1240}
         with patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, "[]")), \
@@ -221,12 +234,12 @@ class OptimizationLifecycleTests(unittest.TestCase):
         self.assertFalse(any(call.args[:2] == ("wg-quick", "down") for call in command.call_args_list))
 
     def test_upgrade_stop_bootstraps_script_before_cleanup(self):
-        self.assertFalse((self.root / "scripts/wg-optimize.sh").exists())
+        self.assertFalse((self.root / "optimize.sh").exists())
         with patch.object(agent.sys, "argv", ["exitflow", "down", self.node["id"]]), \
                 patch.object(agent, "require_root"), patch.object(agent, "down", return_value=None) as down:
             self.assertEqual(agent.main(), 0)
         down.assert_called_once_with(self.node)
-        self.assertIn("TCPMSS", (self.root / "scripts/wg-optimize.sh").read_text())
+        self.assertIn("TCPMSS", (self.root / "optimize.sh").read_text())
 
     def test_peer_firewall_repositions_parent_reject_after_accepts(self):
         peer = {"id": "ef00000002", "kind": "peer", "protocol": "wireguard", "parent_id": self.node["id"],
@@ -243,7 +256,7 @@ class OptimizationLifecycleTests(unittest.TestCase):
         units.mkdir()
         with patch.object(agent, "SYSTEMD_DIR", units):
             agent.configure_exit_units()
-        script = self.root / "scripts/wg-optimize.sh"
+        script = self.root / "optimize.sh"
         self.assertEqual(script.stat().st_mode & 0o777, 0o755)
         script.write_text("outdated")
         # A service restart executes serve and refreshes the bundle before HTTP setup.

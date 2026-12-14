@@ -14,13 +14,14 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false }: {
   const validMss = useRef(mssValue);
   const [blockQuic, setBlockQuic] = useState(settings.block_quic ?? false);
   return <fieldset className="tunnel-addresses tunnel-wide" disabled={disabled}>
-    <legend>بهینه‌سازی شبکه</legend>
+    <legend>مسیر ترافیک WireGuard</legend>
+    <div className="tunnel-fields">
     <input type="hidden" name="mss_enabled" value={String(mssEnabled)} />
-    <label className="tunnel-check"><input type="checkbox" checked={mssEnabled}
+    <label className="switch"><input type="checkbox" checked={mssEnabled}
       onChange={event => {
         if (!event.target.checked) setMssValue(validMss.current);
         setMssEnabled(event.target.checked);
-      }} />فعال‌سازی بهینه‌سازی TCP MSS</label>
+      }} /><span className="switch-ui" aria-hidden="true" /><span>محدودکردن TCP MSS</span></label>
     <label>مقدار TCP MSS<input name="mss_value" dir="ltr" type="number" min={536} max={65495}
       step={1} required disabled={!mssEnabled} value={mssValue} onChange={event => {
         const value = event.target.value;
@@ -29,7 +30,8 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false }: {
       }} /></label>
     {!mssEnabled && <input type="hidden" name="mss_value" value={mssValue} />}
     <input type="hidden" name="block_quic" value={String(blockQuic)} />
-    <label className="tunnel-check"><input type="checkbox" checked={blockQuic}
-      onChange={event => setBlockQuic(event.target.checked)} />مسدودسازی QUIC (UDP پورت 443)</label>
+    <label className="switch"><input type="checkbox" checked={blockQuic}
+      onChange={event => setBlockQuic(event.target.checked)} /><span className="switch-ui" aria-hidden="true" /><span>مسدودکردن QUIC (UDP 443)</span></label>
+    </div>
   </fieldset>;
 }

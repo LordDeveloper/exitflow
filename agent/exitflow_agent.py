@@ -13,6 +13,7 @@ import platform
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import ssl
@@ -223,13 +224,36 @@ def install_optimization_script():
         raise AgentError(str(error)) from None
 
 
+def optimization_arguments(node):
+    settings = optimization_settings(node)
+    return [str(settings["mss_value"]), str(settings["mss_enabled"]).lower(), str(settings["block_quic"]).lower()]
+
+
+def optimization_hooks(node):
+    path = shlex.quote(str(ROOT / "optimize.sh"))
+    arguments = " ".join(optimization_arguments(node))
+    return [f"PostUp = {path} up %i {arguments}", f"PostDown = {path} down %i {arguments}"]
+
+
+def refresh_optimization_hooks(node):
+    config = node_dir(node) / (node["id"] + ".conf")
+    if not config.is_file():
+        return False
+    original = config.read_text(encoding="utf-8").splitlines()
+    if not original or original[0] != "[Interface]":
+        return False
+    updated = [original[0], *optimization_hooks(node),
+               *(line for line in original[1:] if not re.match(r"^Post(?:Up|Down) = .*[/]optimize[.]sh (?:up|down) %i ", line))]
+    if updated != original:
+        write(config, "\n".join(updated) + "\n")
+    return True
+
+
 def optimize_wireguard(node, add):
     if not wg_optimization.supported(node):
         return
-    settings = optimization_settings(node)
-    add = add and (settings["mss_enabled"] or settings["block_quic"])
-    command("/bin/bash", str(ROOT / "scripts" / "wg-optimize.sh"), "up" if add else "down", network(node["id"]),
-            str(settings["mss_enabled"]).lower(), str(settings["mss_value"]), str(settings["block_quic"]).lower(), timeout=25)
+    command("/bin/bash", str(ROOT / "optimize.sh"), "up" if add else "down", network(node["id"]),
+            *optimization_arguments(node), timeout=25)
 
 
 def delete_node(node_id):
@@ -483,7 +507,7 @@ def configure_wireguard_parent(node):
     if not public_key:
         public_key = command("wg", "pubkey", data=private + "\n").stdout.strip()
         node["public_key"] = public_key
-    lines = ["[Interface]", f"Address = {node['local']}/{ipaddress.IPv4Network(node['pool']).prefixlen}",
+    lines = ["[Interface]", *optimization_hooks(node), f"Address = {node['local']}/{ipaddress.IPv4Network(node['pool']).prefixlen}",
              f"ListenPort = {node['port']}", f"MTU = {node.get('mtu', 1420)}", f"PrivateKey = {private}", "Table = off", ""]
     for peer in child_nodes(node["id"]):
         if peer.get("peer_suspended"):
@@ -1114,13 +1138,15 @@ def up(node):
     directory = node_dir(node)
     (directory / "cleanup-complete").unlink(missing_ok=True)
     if node.get("kind") == "interface":
+        uses_hooks = refresh_optimization_hooks(node)
         firewall(node, True)
         started = False
         try:
             command("wg-quick", "up", str(directory / (node["id"] + ".conf")))
             started = True
             command("ip", "link", "set", "dev", node["id"], "alias", "ExitFlow Agent " + node["id"])
-            optimize_wireguard(node, True)
+            if not uses_hooks:
+                optimize_wireguard(node, True)
         except AgentError:
             try:
                 optimize_wireguard(node, False)
@@ -1444,12 +1470,14 @@ def update_node(node, settings):
                                 remember_peer_overrides(node, peer)
                                 save_node(peer)
                     optimize_wireguard(updated, active)
+                    refresh_optimization_hooks(updated)
                     save_node(updated)
                 except BaseException:
                     # Rollback must also work after request cancellation or a deadline.
                     token = execution.current.set(None)
                     try:
                         optimize_wireguard(node, active)
+                        refresh_optimization_hooks(node)
                         save_node(node)
                         for peer in peer_originals:
                             save_node(peer)
@@ -2191,9 +2219,7 @@ def service_menu(info):
             if choice is None:
                 interactive = False
         if not interactive:
-            print("\nExitFlow / Status / Agent service")
-            print("  ".join(f"[{key}] {label}" for key, label, _, _ in terminal.STATUS_MENU))
-            choice = input("> ").strip().lower()
+            choice = submenu("Status / Agent service", terminal.STATUS_MENU)
         if choice in {"q", "0"}:
             return
         action = {"1": "restart", "2": "stop", "3": "status", "4": "start"}.get(choice)
@@ -2225,15 +2251,42 @@ def menu_operation(action, **fields):
         return operate(payload)
 
 
+def submenu(title, entries, prompt="> ", details=()):
+    if terminal.interactive() and os.environ.get("TERM", "dumb") != "dumb":
+        choice = terminal.choose({}, agent_version(), selected=entries[0][0], menu=tuple(entries),
+                                 title=title, details=details)
+        if choice is not None:
+            return choice
+    print("\n" + "\n".join(terminal.BANNER))
+    print("ExitFlow / " + title)
+    for label, value, _style in details:
+        print(f"{label}: {value}")
+    for key, label, _hint, _style in entries:
+        print(f"[{key}] {label}")
+    return input(prompt).strip().lower() or "q"
+
+
 def menu_choice(items, label):
-    for index, (_, description) in enumerate(items, 1):
-        print(f"[{index}] {description}")
-    choice = input(f"{label} number [Enter to go back]: ").strip()
-    if not choice or choice.lower() == "q":
+    choices = [(str(index), description, "", "normal") for index, (_, description) in enumerate(items, 1)]
+    choice = submenu(label, choices + [("q", "Back", "Return to the previous menu", "normal")],
+                     f"{label} number [Enter to go back]: ")
+    if choice == "q":
         return None
     if not re.fullmatch(r"[0-9]{1,9}", choice) or not 1 <= int(choice) <= len(items):
         raise AgentError(f"Select a valid {label.lower()} number.")
     return items[int(choice) - 1][0]
+
+
+def show_exit_status(node):
+    status = "Pending" if node.get("activation_pending") else "Running" if node.get("active") else "Stopped"
+    rows = [("Exit", node["label"], "accent"), ("Status", status, "good" if node.get("active") else "danger"),
+            ("At boot", "Enabled" if node.get("enabled") else "Disabled", "normal"),
+            ("Protocol", node["protocol"], "normal"), ("Endpoint", node.get("endpoint") or "—", "normal"),
+            ("IPv4", node.get("address") or "—", "normal")]
+    if node.get("kind") == "interface" and node["protocol"] == "wireguard":
+        rows.extend([("TCP MSS", str(node.get("mss_value", 1240)), "normal"),
+                     ("QUIC", "Allowed" if not node.get("block_quic", False) else "Blocked", "normal")])
+    submenu("Status / " + node["id"], [("q", "Back", "Return to exit management", "normal")], details=rows)
 
 
 def menu_node_label(node):
@@ -2255,13 +2308,19 @@ def menu_export_config(node_id):
 def manage_peer(peer):
     while True:
         peer = menu_operation("get", id=peer["id"])
-        print(f"\nManage Peer / {menu_node_label(peer)} · {peer['address']}")
-        print("[1] Edit peer  [2] Export client config  [3] Remove peer  [q] Back")
-        choice = input("> ").strip().lower()
+        choice = submenu("Manage Peer / " + menu_node_label(peer), [
+            ("1", "Edit peer", "Edit name and connection settings", "normal"),
+            ("2", "Export client config", "Save the client configuration to a file", "normal"),
+            ("3", "Remove peer", "Remove this peer from the exit", "danger"),
+            ("s", "Status", "View the current exit status", "normal"),
+            ("q", "Back", "Return to the peer list", "normal"),
+        ])
         if choice in {"", "q"}:
             return
         try:
-            if choice == "1":
+            if choice == "s":
+                show_exit_status(peer)
+            elif choice == "1":
                 settings = {}
                 for key, label, default in (
                     ("label", "Name", ""), ("endpoint", "Endpoint", ""),
@@ -2292,13 +2351,13 @@ def manage_peers(parent):
         peers = [peer for peer in info["exits"] if peer.get("parent_id") == parent["id"]]
         addresses = [slot["address"] for slot in info["peer_slots"]
                      if slot["parent_id"] == parent["id"] and slot["available"]]
-        print(f"\nManage Peers / {parent['label']} · {len(addresses)} free IPv4 slots")
-        print("[a] Add peer  [q] Back")
         try:
             choices = [(peer, f"{menu_node_label(peer)} · {peer['address']}") for peer in peers]
-            for index, (_, description) in enumerate(choices, 1):
-                print(f"[{index}] {description}")
-            choice = input("> ").strip().lower()
+            menu = [("a", "Add peer", "Allocate an unused public IPv4", "normal")]
+            menu.extend((str(index), description, "Manage this peer", "normal")
+                        for index, (_, description) in enumerate(choices, 1))
+            menu.append(("q", "Back", "Return to exit management", "normal"))
+            choice = submenu(f"Manage Peers / {parent['label']} · {len(addresses)} free IPv4 slots", menu)
             if choice in {"", "q"}:
                 return
             if choice == "a":
@@ -2328,18 +2387,43 @@ def manage_node(node):
     actions = {"1": "start", "2": "stop", "3": "restart"}
     while True:
         node = menu_operation("get", id=node["id"])
-        print(f"\nManage Node / {menu_node_label(node)}")
         parent = node.get("kind") == "interface"
-        if is_sstp_group(node):
-            print("[4] Remove empty node  [5] Manage Peers  [q] Back")
-        else:
-            print("[1] Start  [2] Stop  [3] Restart  [4] Remove Node  [q] Back")
-            print("[5] Manage Peers" if parent else "[5] Export client config")
-        choice = input("> ").strip().lower()
+        mss_supported = wg_optimization.supported(node)
+        entries = [] if is_sstp_group(node) else [
+            ("1", "Start", "Start this exit", "normal"), ("2", "Stop", "Stop this exit", "danger"),
+            ("3", "Restart", "Restart this exit", "normal"),
+        ]
+        entries.extend([
+            ("4", "Remove Node", "Remove this exit", "danger"),
+            ("5", "Manage Peers" if parent else "Export client config", "Manage this exit's client configuration", "normal"),
+            ("s", "Status", "View the current exit status", "normal"),
+        ])
+        if mss_supported:
+            entries.extend([
+                ("m", f"TCP MSS · {node.get('mss_value', 1240)}", "Change TCP MSS in both directions", "normal"),
+                ("u", "QUIC · " + ("Allowed" if not node.get("block_quic", False) else "Blocked"), "Allow or block UDP port 443 from clients", "normal"),
+            ])
+        entries.append(("q", "Back", "Return to the node list", "normal"))
+        choice = submenu("Manage Exit / " + menu_node_label(node), entries)
         if choice in {"", "q"}:
             return
         try:
-            if choice in actions and not is_sstp_group(node):
+            if choice == "s":
+                show_exit_status(node)
+            elif choice == "u" and mss_supported:
+                value = submenu("QUIC / " + node["id"], [
+                    ("1", "Allow QUIC", "Permit UDP port 443 through the exit", "normal"),
+                    ("2", "Block QUIC", "Reject UDP port 443 from tunnel clients", "normal"),
+                    ("q", "Back", "Keep current setting", "normal"),
+                ])
+                if value in {"1", "2"}:
+                    menu_operation("update", id=node["id"], block_quic=value == "2")
+            elif choice == "m" and mss_supported:
+                value = input("TCP MSS (536–65495, Enter to cancel): ").strip()
+                if value:
+                    result = menu_operation("update", id=node["id"], mss_enabled=True, mss_value=int(value) if value.isascii() and value.isdigit() and len(value) <= 5 else 0)
+                    print(f"TCP MSS saved: {result['mss_value']}")
+            elif choice in actions and not is_sstp_group(node):
                 result = menu_operation(actions[choice], id=node["id"])
                 print(menu_node_label(result))
             elif choice == "4":
@@ -2364,7 +2448,6 @@ def menu_error(exc):
 
 def manage_nodes():
     while True:
-        print("\nExitFlow / Manage Nodes")
         info = menu_operation("list")
         items = [(node, menu_node_label(node)) for node in info["exits"] if node.get("kind") != "peer"]
         if not items:
@@ -2408,9 +2491,12 @@ def install_ping():
 
 def ping_menu():
     while True:
-        print("\n[1] Install or update Mullvad Ping  [2] Run Mullvad Ping  [q] Back")
         try:
-            choice = input("> ").strip().lower()
+            choice = submenu("Ping", [
+                ("1", "Install or update Mullvad Ping", "Download the verified release", "normal"),
+                ("2", "Run Mullvad Ping", "Measure relay latency", "normal"),
+                ("q", "Back", "Return to the main menu", "normal"),
+            ])
             if choice in {"q", ""}:
                 return
             if choice == "1":

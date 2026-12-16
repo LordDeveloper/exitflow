@@ -422,7 +422,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
               catch (error) { reportError('ساخت نود انجام نشد', error); }
             }}>ایجاد نود WireGuard</button>
           </div>
-          <div className="client-cards">{nodes.map(node => <article className="client-card node-card" key={node.server.id + ':' + node.id}>
+          <div className="client-cards">{nodes.map(node => <article className="client-card node-card" data-presence={node.enabled ? 'on' : 'off'} key={node.server.id + ':' + node.id}>
             <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active && !node.unavailable && !node.activation_pending ? '' : ' is-offline'}`}>{node.unavailable ? 'سرور در دسترس نیست؛ آخرین وضعیت' : node.activation_pending ? 'در انتظار تکمیل ساخت' : node.active ? 'فعال' : 'متوقف'}</span></header>
             <div className="relay-meta" dir="ltr">{node.interface} · UDP {node.port}</div>
             <div className="relay-metrics"><div><strong>{node.peers.length}</strong><span>Peer</span></div><div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div><div className="relay-metric-wide"><strong>{node.enabled ? 'Provisioned' : 'Disabled'}</strong><span>وضعیت سرویس</span></div></div>

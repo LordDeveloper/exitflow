@@ -1,6 +1,7 @@
 import { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { ThemeToggle } from '../frontend/src/features/theme/ThemeToggle';
+import { SstpPanel } from '../frontend/src/features/sstp/SstpPanel';
 import { currentTheme, initializeTheme, readTheme, setTheme } from '../frontend/src/features/theme/theme';
 
 function check(value: unknown, message: string): asserts value {
@@ -29,6 +30,11 @@ function contrast(element: HTMLElement) {
 export async function themeRegressions(root: Root, container: HTMLElement) {
   const saved = localStorage.getItem('mullvadDash.theme');
   const bodyClass = document.body.className;
+  const sstpBridge = window.exitflowSstp;
+  const sstpCards = [false, true].map(disabled => ({
+    id: `sstp-${disabled}`, name: `SSTP ${disabled ? 'disabled' : 'enabled'}`, disabled,
+    state: disabled ? 'Disabled' : 'Enabled', modem: '', connection: '', traffic: '', probe: '', detail: '',
+  }));
   const links = ['layout', 'panels', 'theme'].map(name => {
     const link = document.createElement('link');
     link.rel = 'stylesheet'; link.href = `/frontend/src/styles/${name}.css`;
@@ -44,8 +50,10 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
     localStorage.setItem('mullvadDash.theme', 'invalid');
     cleanup = initializeTheme();
     check(currentTheme() === 'dark', 'Invalid preferences fall back to dark');
+    window.exitflowSstp = { ...sstpBridge, getSnapshot: () => ({ monitoring: true, busy: false, cards: sstpCards }) };
     await act(async () => root.render(<>
       <div className="container"><header className="page-head"><ThemeToggle /></header></div>
+      <div data-sstp-cards><SstpPanel /></div>
       <div className="card"><p data-contrast>Primary text</p><p className="muted" data-contrast>Secondary text</p></div>
       <div className="client-card"><strong data-contrast>Interface name</strong><p className="client-modem" data-contrast>Modem</p>
         <div className="relay-metrics"><div><strong data-contrast>42</strong><span data-contrast>Clients</span></div></div>
@@ -80,6 +88,9 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
       <dialog open className="interface-tool-dialog"><header><h2 data-contrast>Dialog</h2><p data-contrast>Hint</p></header><p data-contrast>Dialog text</p></dialog>
     </>));
     const darkBackgrounds = Array.from(container.querySelectorAll<HTMLElement>('.client-card[data-presence]'), card => getComputedStyle(card).backgroundColor);
+    const renderedSstpCards = container.querySelectorAll<HTMLElement>('[data-sstp-cards] .client-card');
+    check(renderedSstpCards[0]?.dataset.presence === 'on' && renderedSstpCards[1]?.dataset.presence === 'off',
+      'SSTP cards expose their actual enabled and disabled state');
     const toggle = container.querySelector<HTMLButtonElement>('.theme-toggle')!;
     await act(async () => toggle.click());
     check(currentTheme() === 'light' && readTheme() === 'light' && document.documentElement.style.colorScheme === 'light',
@@ -90,7 +101,7 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
     await Promise.all(container.getAnimations({ subtree: true })
       .filter(animation => animation instanceof CSSTransition)
       .map(animation => animation.finished));
-    for (const element of container.querySelectorAll<HTMLElement>('[data-contrast]')) {
+    for (const element of container.querySelectorAll<HTMLElement>('[data-contrast], [data-sstp-cards] .client-card :is(strong, span, p)')) {
       const ratio = contrast(element);
       const style = getComputedStyle(element);
       const target = `${element.className || element.tagName}${element.dataset.icon ? `[data-icon="${element.dataset.icon}"]` : ''}`;
@@ -131,6 +142,7 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
     if (saved === null) localStorage.removeItem('mullvadDash.theme');
     else localStorage.setItem('mullvadDash.theme', saved);
     document.body.className = bodyClass;
+    window.exitflowSstp = sstpBridge;
     links.forEach(link => link.remove());
   }
 }

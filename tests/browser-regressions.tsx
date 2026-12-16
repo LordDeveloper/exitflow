@@ -108,6 +108,8 @@ async function interfaces() {
     const article = [...document.querySelectorAll('article.client-card')].find(node => node.querySelector('strong')?.textContent === card.name)!;
     if (card.serverNode || card.nodeOnlyPeer || card.name.startsWith('mv-wg-')) { check(!article, 'Managed interfaces stay outside normal cards'); continue; }
     check(Boolean(article), `Real CHR interface remains visible: ${card.name}`);
+    check(article.getAttribute('data-presence') === (card.disabled ? 'off' : 'on'),
+      `Interface background follows its enabled state: ${card.name}`);
     check(!article.querySelector('button[data-icon="peers"]'), `Peer management stays in the Nodes panel: ${card.name}`);
     const download = article.querySelector<HTMLButtonElement>('footer button[data-icon="download"]');
     check(download && !download.disabled && download.title === 'دانلود', `Download is available even for disabled interfaces: ${card.name}`);
@@ -476,6 +478,14 @@ async function agentNodeLifecycle() {
   try {
     await act(async () => root.render(<NodeManagement />));
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
+    check([...container.querySelectorAll('.node-card')].every(card => card.getAttribute('data-presence') === 'on'),
+      'Enabled WireGuard node cards expose the active background state');
+    parent.enabled = false;
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    check([...container.querySelectorAll('.node-card')].every(card => card.getAttribute('data-presence') === 'off'),
+      'Disabled WireGuard node cards expose the inactive background state even before runtime activity changes');
+    parent.enabled = true;
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     const openNodeEditor = async () => {
       await act(async () => container.querySelector<HTMLButtonElement>('.node-actions button[aria-label^="ویرایش"]')!.click());
       return container.querySelector<HTMLDialogElement>('[aria-labelledby="nodeEditTitle"]')!;
@@ -507,6 +517,8 @@ async function agentNodeLifecycle() {
     check(allPeers.length === 2 && allPeers[0]?.querySelector('.peer-node-badge')?.textContent?.includes('Node A')
       && allPeers[1]?.querySelector('.peer-node-badge')?.textContent?.includes('Node B'),
       'The global WireGuard tab labels every Peer with its own node');
+    check(allPeers[0]?.getAttribute('data-presence') === 'on' && allPeers[1]?.getAttribute('data-presence') === 'missing',
+      'Linked enabled peers use the active background and missing peers remain neutral');
     check(allPeers[0]?.textContent?.includes('3کلاینت‌ها') && allPeers[0]?.textContent?.includes('2اینترفیس‌های Mullvad'),
       'Peer cards show client and Mullvad interface counts');
     check(allPeers[0]?.textContent?.includes('203.0.113.20IP خروجی') &&

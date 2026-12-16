@@ -68,7 +68,7 @@ export function SstpPanel({ individualOnly = false }: { individualOnly?: boolean
         <button type="button" className="info compact" disabled={busy} onClick={() => void bridge.refresh()}>همگام‌سازی</button>
       </div></div>
       <p role="status">{status}</p>
-      <div className="client-cards" data-empty="اینترفیس SSTP مدیریت‌شده‌ای وجود ندارد.">{snapshot.cards.filter(card => !individualOnly || !card.serverExit?.parent_id).map((card) => <article key={card.id} className="client-card">
+      <div className="client-cards" data-empty="اینترفیس SSTP مدیریت‌شده‌ای وجود ندارد.">{snapshot.cards.filter(card => !individualOnly || !card.serverExit?.parent_id).map((card) => <article key={card.id} className="client-card" data-presence={card.disabled ? 'off' : 'on'}>
         <div className="relay-board-head"><strong>{card.name}</strong><span>{card.state}</span></div>
         <p dir="ltr">{card.connection}</p><p dir="ltr">{card.traffic}</p><p dir="ltr">{card.probe}</p><p>{card.detail}</p>
         <div className="section-actions">

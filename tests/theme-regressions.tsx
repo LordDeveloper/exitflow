@@ -78,9 +78,15 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
       'The theme toggle applies and persists light mode');
     check(toggle.getAttribute('aria-pressed') === 'true' && toggle.getAttribute('aria-label')?.includes('تیره'),
       'The toggle exposes its state and the next action');
+    // Background transitions retain intermediate dark colors after React finishes updating.
+    await Promise.all(container.getAnimations({ subtree: true })
+      .filter(animation => animation instanceof CSSTransition)
+      .map(animation => animation.finished));
     for (const element of container.querySelectorAll<HTMLElement>('[data-contrast]')) {
       const ratio = contrast(element);
-      check(ratio >= 4.5, `Light theme contrast is ${ratio.toFixed(2)} for ${element.className || element.tagName}: ${element.textContent}`);
+      const style = getComputedStyle(element);
+      const target = `${element.className || element.tagName}${element.dataset.icon ? `[data-icon="${element.dataset.icon}"]` : ''}`;
+      check(ratio >= 4.5, `Light theme contrast is ${ratio.toFixed(2)} for ${target}: ${element.textContent}; foreground ${style.color}, background ${style.backgroundColor}`);
     }
     check(getComputedStyle(container.querySelector('select')!).colorScheme === 'light', 'Native form controls use light mode');
     document.body.classList.remove('is-authenticated');

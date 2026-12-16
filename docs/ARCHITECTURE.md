@@ -37,7 +37,7 @@ React owns presentation and transient interaction state. Services publish snapsh
 
 Captured connections include base URL, authorization and generation. Feature request services check them before requests and before applying results. Nested network/device/interface operations receive the same explicit connection. No transaction temporarily rebinds shared transport. Cleanup that must restore a temporary router change can remain pinned to the original router.
 
-`network/service.js` composes discovery, LAN, leases, probing, routing and action modules. Interface operations are separated into DNS model/membership/rules/provisioning, modem discovery/selection/egress/reconciliation, config parsing/apply, peer editing and panel snapshots. Relay runtime composes session, state, reconciliation, snapshots and credentials. Saved-login connection activation follows all service initialization.
+`network/service.js` composes discovery, LAN, leases, probing, routing and action modules. Interface operations are separated into DNS model/membership/rules/provisioning, modem discovery/selection/egress/reconciliation, config parsing/apply/export, peer editing and panel snapshots. `features/interfaces/config-export.js` reads current session-bound RouterOS settings only on demand; `download.ts` saves the resulting WireGuard file for interface, managed peer and installed relay cards. Relay runtime composes session, state, reconciliation, snapshots and credentials. Saved-login connection activation follows all service initialization.
 
 ## Backend and Delivery
 

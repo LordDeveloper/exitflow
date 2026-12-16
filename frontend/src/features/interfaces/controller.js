@@ -38,6 +38,12 @@ export function createInterfaceController(ctx) {
     snapshot: hooks.interfacesSnapshot,
     refresh: generation => hooks.loadInterfacePanel({}, capture(generation)),
     release: token => drafts.delete(token),
+    async exportConfig(generation, name) {
+      const session = capture(generation);
+      const result = await hooks.exportInterfaceConfig(target(name), session);
+      check(session);
+      return result;
+    },
     async editor(generation, name) {
       const session = capture(generation);
       const result = await hooks.readInterfaceDraft(name ? target(name) : null, session);

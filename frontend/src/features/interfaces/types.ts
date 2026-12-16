@@ -31,6 +31,7 @@ export interface InterfaceSave {
 export interface InterfacesBridge {
   snapshot(): InterfacesSnapshot;
   refresh(session: number): Promise<boolean>;
+  exportConfig(session: number, name: string): Promise<{ filename: string; content: string }>;
   action(action: 'route' | 'power' | 'restart' | 'ping' | 'traffic' | 'publicIp' | 'continuous' | 'mtu' | 'game' | 'remove' | 'dns' | 'modem' | 'pingAll' | 'createTunnel', session: number, name?: string, value?: string): Promise<boolean | void>;
   pingNodePeers(session: number, peers: { name: string; target?: string }[], progress: (done: number, total: number) => void, quiet?: boolean): Promise<void>;
   removeNodePeerExits(session: number, names: string[], onRemoved: (name: string) => void): Promise<void>;

@@ -5,6 +5,7 @@ import { isTrue } from '../../shared/router/utilities.js';
 import { createInterfaceEditor } from './editor.js';
 import { isIpv4, ipOnly } from '../../shared/router/utilities.js';
 import { createInterfaceController } from './controller.js';
+import { createInterfaceConfigExporter } from './config-export.js';
 
 export function initializeInterfacepings(runtime) {
 runtime.interfacePings = new Map();
@@ -81,6 +82,8 @@ runtime.interfaceController = createInterfaceController({
           get relayBusy() { return runtime.relayBusy; }, set relayBusy(value) { runtime.relayBusy = value; }
       },
       hooks: { assertInterfaceSession: runtime.assertInterfaceSession, interfaceToolSession: runtime.interfaceToolSession, publishInterfaces: runtime.publishInterfaces, interfacesSnapshot: runtime.interfacesSnapshot,
+           exportInterfaceConfig: createInterfaceConfigExporter({ interfaceRequests: runtime.interfaceRequests, readInterfaceAddresses: runtime.readInterfaceAddresses,
+               assertInterfaceSession: runtime.assertInterfaceSession, parseWireGuardAddress: runtime.parseWireGuardAddress, wireguardDnsSlots: runtime.wireguardDnsSlots }),
           readInterfaceDraft: runtime.readInterfaceDraft, saveInterfaceDraft: runtime.saveInterfaceDraft, readInterfacePeers: runtime.readInterfacePeers, saveInterfacePeer: runtime.saveInterfacePeer, removeWireguardPeer: runtime.removeWireguardPeer,
           importInterfaceFiles: runtime.importInterfaceFiles, readToolInterface: runtime.readToolInterface, isIpv4, ipOnly, parseWireGuardAddress: runtime.parseWireGuardAddress, isTrue,
           pingToolInterface: runtime.pingToolInterface, summarizePing: runtime.summarizePing, pingMilliseconds: runtime.pingMilliseconds, apiFetch: runtime.apiFetch, assertId, loadInterfacePanel: runtime.loadInterfacePanel,

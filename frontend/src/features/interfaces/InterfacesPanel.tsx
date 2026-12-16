@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { InterfaceDialogs } from './InterfaceDialogs';
 import { InterfaceTools } from './InterfaceTools';
 import { Icon } from '../../shared/Icon';
+import { downloadInterfaceConfig } from './download';
 import type { InterfaceDraft, InterfacesBridge, PeerDraft, ToolDraft } from './types';
 
 const queryKey = ['wireguard-interfaces'];
@@ -11,7 +12,7 @@ const actions = [
   ['route', 'مسیر پیش‌فرض مولواد', 'Route'], ['power', 'فعال / غیرفعال', 'Power'], ['restart', 'راه‌اندازی مجدد', 'Restart'],
   ['ping', 'پینگ 1.1.1.1 از اینترفیس', 'Ping'], ['continuous', 'پینگ پیوسته', 'Live'], ['publicIp', 'بررسی IP خروجی', 'IP'],
   ['traffic', 'تست ترافیک', 'Traffic'], ['mtu', 'تنظیم MTU', 'MTU'], ['game', 'بهینه‌سازی برای بازی', 'Game'],
-  ['edit', 'ویرایش', 'Edit'], ['remove', 'حذف', 'Delete'],
+  ['download', 'دانلود', 'Download'], ['edit', 'ویرایش', 'Edit'], ['remove', 'حذف', 'Delete'],
 ] as const;
 
 export function InterfacesPanel() {
@@ -52,10 +53,11 @@ export function InterfacesPanel() {
     } catch { if (copy.current) copy.current.hidden = true; if (alive.current) setStatus(`آدرس DNS: ${ip}`); }
   }
   const locked = busy || Boolean(snapshot?.busy);
-  const act = (action: Parameters<InterfacesBridge['action']>[0], name?: string, value?: string) => run(async () => {
-    if (name && (action === 'continuous' || action === 'mtu' || action === 'game')) {
+  const act = (action: Parameters<InterfacesBridge['action']>[0] | 'download', name?: string, value?: string) => run(async () => {
+    if (action === 'download' && name) await downloadInterfaceConfig(snapshot!.session, name);
+    else if (name && (action === 'continuous' || action === 'mtu' || action === 'game')) {
       const result = await window.exitflowInterfaces.tool(snapshot!.session, name, action); if (alive.current) setTool(result);
-    } else await window.exitflowInterfaces.action(action, snapshot!.session, name, value);
+    } else if (action !== 'download') await window.exitflowInterfaces.action(action, snapshot!.session, name, value);
   });
   const openEditor = (name?: string) => run(async () => { const value = await window.exitflowInterfaces.editor(snapshot!.session, name); if (alive.current) setDraft(value); });
   return <section className="card" aria-busy={locked}>
@@ -78,7 +80,7 @@ export function InterfacesPanel() {
         <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دریافت</span><strong>{card.rxSpeed}</strong><small>{card.rx}</small></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> ارسال</span><strong>{card.txSpeed}</strong><small>{card.tx}</small></div></div>{card.test && <div className="relay-meta">{card.test}</div>}
         <label className="uplink-modem">مودم خروجی<select aria-label={`مودم خروجی ${card.name}`} value={card.modem} disabled={locked || snapshot.pingAllBusy || !snapshot.connected} onChange={(event) => { void act('modem', card.name, event.target.value); }}><option value="">مودم پیش‌فرض</option><option value="smart">انتخاب هوشمند</option>{snapshot.modems.map((modem) => <option key={modem.value} value={modem.value}>{modem.label}</option>)}{card.modem && card.modem !== 'smart' && !snapshot.modems.some((modem) => modem.value === card.modem) && <option value={card.modem}>{card.modem.replace('%', ' · ')} (در دسترس نیست)</option>}</select><small>{card.modemNote}</small></label>
         <div className={`uplink-dns${card.dnsLive ? ' is-live' : ''}`}><div className="uplink-dns-head"><span>DNS کنسول</span><span className="uplink-dns-live" title="کلاینت در حال استفاده از این DNS" /></div><div className="uplink-dns-addresses">{(card.dns.ips?.length ? card.dns.ips : card.dns.ip ? [card.dns.ip] : []).map((ip, index) => <button key={ip} type="button" className="ghost compact" dir="ltr" aria-label={`کپی DNS ${index + 1} ${ip}`} onClick={() => { void copyDns(ip); }}>{ip}</button>)}{!card.dns.ips?.length && !card.dns.ip && <button type="button" disabled>{card.dns.state === 'pending' ? 'در حال ساخت…' : card.dns.state === 'error' ? 'ناموفق' : 'ساخته نشده'}</button>}</div><small>{card.dns.detail || (card.dns.ips?.length ? 'اینترنت عادی می‌ماند · سرورهای بازی از همین خروجی می‌روند' : 'فقط برای کلاینت با اینترنت عادی')}</small></div>
-         <footer className="relay-actions">{actions.map(([action, label]) => <button type="button" key={action} className="relay-icon" data-icon={action === 'remove' ? 'remove' : action} title={label} aria-label={`${label} ${card.name}`} aria-pressed={action === 'route' ? card.selected : action === 'power' ? !card.disabled : undefined} disabled={locked || !snapshot.connected || (card.disabled && !['power', 'mtu', 'edit', 'remove'].includes(action)) || (['ping', 'traffic'].includes(action) && (card.pingRunning || card.trafficRunning || snapshot.pingAllBusy))} onClick={() => { void (action === 'edit' ? openEditor(card.name) : act(action, card.name)); }}><Icon name={action} /></button>)}</footer>
+          <footer className="relay-actions">{actions.map(([action, label]) => <button type="button" key={action} className="relay-icon" data-icon={action === 'remove' ? 'remove' : action} title={label} aria-label={`${label} ${card.name}`} aria-pressed={action === 'route' ? card.selected : action === 'power' ? !card.disabled : undefined} disabled={locked || !snapshot.connected || (card.disabled && !['power', 'mtu', 'download', 'edit', 'remove'].includes(action)) || (['ping', 'traffic'].includes(action) && (card.pingRunning || card.trafficRunning || snapshot.pingAllBusy))} onClick={() => { void (action === 'edit' ? openEditor(card.name) : act(action, card.name)); }}><Icon name={action} /></button>)}</footer>
         </article>)}{!snapshot?.cards.some((card) => !/^mv-wg-/i.test(card.name) && !card.serverNode && !card.nodeOnlyPeer) && <p className="empty">اینترفیس WireGuard قدیمی وجود ندارد.</p>}</div>
      </section>
     {(draft || peers) && <InterfaceDialogs key={(draft || peers)!.token} draft={draft} peers={peers} close={() => { setDraft(null); setPeers(null); }} />}

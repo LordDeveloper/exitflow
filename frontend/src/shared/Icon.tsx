@@ -27,6 +27,7 @@ const icons: Record<string, LucideIcon> = {
   game: Gamepad2,
   edit: Pencil,
   install: Download,
+  download: Download,
   extract: Upload,
   remove: Trash2,
 };

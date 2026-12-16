@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
 import { Icon } from '../../shared/Icon';
+import { downloadInterfaceConfig } from '../interfaces/download';
 import type { InterfaceCard, InterfacesSnapshot } from '../interfaces/types';
 import type { AgentInventory, AgentParent, AgentPeer, AgentServer } from './types';
 
@@ -207,6 +208,9 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
       if (action === 'install') {
         await window.exitflowInterfaces.attachAgentPeer(snapshot.session, node.server.id, node.id, peer.id);
         window.exitflowFeedback?.toast('Peer متصل شد', 'مسیر خروجی Peer روی روتر آماده است.');
+      } else if (action === 'download') {
+        if (!card || !snapshot.connected) throw new Error('Connect this WireGuard interface to the router before downloading its configuration.');
+        await downloadInterfaceConfig(snapshot.session, card.name);
       } else if (action === 'restart' || action === 'power') {
         if (!snapshot.connected) throw new Error('ابتدا به CHR وصل شوید تا وضعیت Peer در هر دو سمت هماهنگ شود.');
         const enabled = peer.enabled && !card?.disabled;
@@ -487,7 +491,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
 const routerActions = [
   ['route', 'انتخاب مسیر Mullvad'], ['ping', 'پینگ'], ['publicIp', 'بررسی IP خروجی'], ['traffic', 'تست ترافیک'],
 ] as const;
-type PeerAction = (typeof routerActions)[number][0] | 'install' | 'modem' | 'edit' | 'power' | 'restart' | 'remove';
+type PeerAction = (typeof routerActions)[number][0] | 'install' | 'modem' | 'download' | 'edit' | 'power' | 'restart' | 'remove';
 
 
 function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, addPeer, addAllPeers, pingAll, action }: {
@@ -531,6 +535,7 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, se
   const gestures = usePeerSelection(toggle, selecting);
   const card = peerCard(snapshot.cards, node, peer);
   const actions: [PeerAction, string, boolean][] = [
+    ['download', 'دانلود', !card || !snapshot.connected],
     ['edit', 'ویرایش Peer', false],
     ['power', peer.enabled && !card?.disabled ? 'غیرفعال‌کردن Peer' : 'فعال‌کردن Peer', !snapshot.connected || (!card && routerRead !== 'ready')],
     ['restart', 'ریستارت', !snapshot.connected || (!card && routerRead !== 'ready')],

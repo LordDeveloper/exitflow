@@ -75,9 +75,25 @@ async function interfaces() {
     { id: '*G', name: 'server-node', isNew: true, serverExitId: 'ef12345681', serverNode: true },
   ].map(card => ({ ...card, dns: {}, modem: '', state: 'ready' }));
   const snapshot = { session: 1, connected: true, cards, modems: [], busy: false };
+  const exports: [number, string][] = [];
+  const downloads: { filename: string; url: string }[] = [];
+  const content = '[Interface]\nPrivateKey = test-key\nAddress = 10.0.0.2/32\n';
+  let failExport = false;
+  const onDownload = (event: MouseEvent) => {
+    if (event.target instanceof HTMLAnchorElement && event.target.download) {
+      event.preventDefault();
+      downloads.push({ filename: event.target.download, url: event.target.href });
+    }
+  };
+  document.addEventListener('click', onDownload);
   Object.assign(window, { exitflowInterfaces: {
     snapshot: async () => snapshot,
     release() {},
+    exportConfig: async (session: number, name: string) => {
+      exports.push([session, name]);
+      if (failExport) throw new Error('WireGuard private key is unavailable.');
+      return { filename: name + '.conf', content };
+    },
   } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['wireguard-interfaces'], snapshot);
@@ -88,7 +104,19 @@ async function interfaces() {
     if (card.serverNode || card.nodeOnlyPeer || card.name.startsWith('mv-wg-')) { check(!article, 'Managed interfaces stay outside normal cards'); continue; }
     check(Boolean(article), `Real CHR interface remains visible: ${card.name}`);
     check(!article.querySelector('button[data-icon="peers"]'), `Peer management stays in the Nodes panel: ${card.name}`);
+    const download = article.querySelector<HTMLButtonElement>('footer button[data-icon="download"]');
+    check(download && !download.disabled && download.title === 'دانلود', `Download is available even for disabled interfaces: ${card.name}`);
   }
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="دانلود disabled-wg"]')!.click());
+  check(JSON.stringify(exports) === JSON.stringify([[1, 'disabled-wg']]), 'Download captures the selected interface and router session');
+  check(downloads[0]?.filename === 'disabled-wg.conf' && await (await fetch(downloads[0].url)).text() === content,
+    'Download saves the exact exported configuration as a conf file');
+  check(!document.querySelector('a[download]'), 'Temporary download links are removed');
+  failExport = true;
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="دانلود legacy-wg"]')!.click());
+  check(downloads.length === 1 && container.textContent?.includes('WireGuard private key is unavailable.'),
+    'Failed export shows an error without downloading an incomplete file');
+  document.removeEventListener('click', onDownload);
   check(!document.getElementById('wireguard-new-panel'), 'Managed peer panel is removed from legacy interfaces');
   await act(async () => root.render(null));
   client.clear();

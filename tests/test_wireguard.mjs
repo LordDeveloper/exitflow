@@ -41,6 +41,7 @@ import { register as upstreamModel } from '../frontend/src/features/interfaces/u
 import { register as clientModel } from '../frontend/src/features/devices/client-model.js';
 import { createDevicePeerPath } from '../frontend/src/features/devices/peerPath.js';
 import { createInterfaceController } from '../frontend/src/features/interfaces/controller.js';
+import { createInterfaceConfigExporter } from '../frontend/src/features/interfaces/config-export.js';
 import { register as interfacesSnapshot } from '../frontend/src/features/interfaces/snapshot.js';
 import { createTunnelConnection } from '../frontend/src/features/server-agents/connection.js';
 import { createTunnelProvisioning } from '../frontend/src/features/server-agents/tunnel.js';
@@ -387,6 +388,76 @@ function fixture(seed = {}) {
 const iface = { '.id': '*A', name: 'wg-test', 'listen-port': '51820', 'private-key': key };
 const peer = { '.id': '*B', interface: iface.name, comment: managedComment, 'public-key': key, 'allowed-address': '192.0.2.0/24' };
 const config = () => ({ settings: {}, addresses: [], peers: [{ id: '*B', fields: { 'public-key': key, 'allowed-address': '192.0.2.0/24' } }] });
+
+test('WireGuard export round-trips current settings with IPv6, DNS and a preshared key', async () => {
+  const current = { ...iface, mtu: '1380', comment: 'Exitflow upstream ' + JSON.stringify({ dns: ['10.64.0.1'] }) };
+  const currentPeer = { ...peer, 'preshared-key': otherKey, 'endpoint-address': '2001:db8::1',
+    'endpoint-port': '51820', 'allowed-address': '0.0.0.0/0,::/0', 'persistent-keepalive': '00:00:25' };
+  const f = fixture({ [wg + '/*A']: [current], [wg + '/peers']: [currentPeer] });
+  f.runtime.readInterfaceAddresses = async (name, _ipv6, session) => {
+    assert.equal(name, iface.name); assert.equal(session, f.session);
+    return [{ address: '10.64.0.2/32' }, { address: '2001:db8::2/128' }, { address: '192.0.2.2/32', disabled: 'true' }];
+  };
+  const exported = await createInterfaceConfigExporter(f.runtime)(iface, f.session);
+  assert.equal(exported.filename, 'wg-test.conf');
+  const parsed = f.runtime.parseExitConfig(exported.content);
+  assert.deepEqual(parsed.settings, { 'private-key': key, 'listen-port': '51820', mtu: '1380' });
+  assert.deepEqual(parsed.addresses.map(row => row.address), ['10.64.0.2/32', '2001:db8::2/128']);
+  assert.deepEqual(parsed.dns, ['10.64.0.1']);
+  assert.equal(parsed.host, '2001:db8::1');
+  assert.equal(parsed.peer['preshared-key'], otherKey);
+  assert.equal(parsed.peer['persistent-keepalive'], '25s');
+  assert.ok(f.calls.every(call => call.method === 'GET' && call.session === f.session));
+});
+
+test('WireGuard export includes multiple enabled peers and excludes disabled or unrelated peers', async () => {
+  const f = fixture({ [wg + '/*A']: [{ ...iface, disabled: 'true' }],
+    '/ip/address': [{ interface: iface.name, address: '10.64.0.2/32' }],
+    [wg + '/peers']: [peer, { ...peer, 'public-key': otherKey, 'allowed-address': '198.51.100.0/24', 'persistent-keepalive': '1m5s' },
+      { ...peer, disabled: 'true', 'public-key': 'disabled' }, { ...peer, interface: 'other-interface', 'public-key': 'unrelated' }],
+  });
+  const { content } = await createInterfaceConfigExporter(f.runtime)(iface, f.session);
+  assert.equal(content.match(/\[Peer\]/g).length, 2);
+  assert.ok(content.includes('PublicKey = ' + otherKey + '\n'));
+  assert.ok(content.includes('PersistentKeepalive = 65\n'));
+  assert.ok(!content.includes('Endpoint ='), 'Peers without a configured endpoint remain importable');
+  assert.ok(!content.includes('disabled') && !content.includes('unrelated'));
+});
+
+test('WireGuard export rejects hidden keys, renamed interfaces and changed router sessions', async () => {
+  const f = fixture({ [wg + '/*A']: [{ ...iface, 'private-key': '***' }], [wg + '/peers']: [peer],
+    '/ip/address': [{ interface: iface.name, address: '10.64.0.2/32' }],
+  });
+  const read = createInterfaceConfigExporter(f.runtime);
+  await assert.rejects(read(iface, f.session), /private key.*sensitive data permissions/);
+  f.tables.set(wg + '/*A', [{ ...iface, name: 'renamed' }]);
+  await assert.rejects(read(iface, f.session), /interface changed/);
+  f.tables.set(wg + '/*A', [iface]);
+  f.tables.set(wg + '/peers', [{ ...peer, 'preshared-key': '***' }]);
+  await assert.rejects(read(iface, f.session), /preshared key.*sensitive data permissions/);
+  f.tables.set(wg + '/peers', [peer]);
+  f.runtime.beforeRequest = () => f.switchRouter();
+  await assert.rejects(read(iface, f.session), /اتصال/);
+});
+
+test('WireGuard export bridge refuses stale generations and does not retain exported secrets', async () => {
+  const f = fixture();
+  const cached = { '.id': iface['.id'], name: iface.name };
+  const state = { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [cached] };
+  const exported = { filename: 'wg-test.conf', content: '[Interface]\nPrivateKey = ' + key + '\n' };
+  let calls = 0;
+  f.runtime.exportInterfaceConfig = async (target, session) => {
+    calls++; assert.equal(target.name, iface.name); assert.equal(session, f.session); return exported;
+  };
+  const { bridge } = createInterfaceController({ state, hooks: f.runtime });
+  await assert.rejects(bridge.exportConfig(0, iface.name), /اتصال/);
+  assert.equal(calls, 0);
+  assert.deepEqual(await bridge.exportConfig(1, iface.name), exported);
+  assert.deepEqual(state.interfaceRows, [cached]);
+  assert.ok(!JSON.stringify(state).includes(key), 'Exported keys stay out of shared interface state');
+  f.runtime.exportInterfaceConfig = async () => { f.switchRouter(); return exported; };
+  await assert.rejects(bridge.exportConfig(1, iface.name), /اتصال/);
+});
 
 test('power action rejects stale sessions before any router request', async () => {
   const f = fixture({ [wg]: [iface] });

@@ -14,6 +14,7 @@ import { register as registerNavigation } from '../frontend/src/features/navigat
 import { NodeManagement } from '../frontend/src/features/server-agents/NodeManagement';
 import { ServerAgentsPanel } from '../frontend/src/features/server-agents/ServerAgentsPanel';
 import type { AgentInventory, AgentParent, AgentServerUpdate } from '../frontend/src/features/server-agents/types';
+import { themeRegressions } from './theme-regressions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const container = document.getElementById('test-root')!;
@@ -730,6 +731,8 @@ async function serverCards() {
 }
 
 try {
+  await themeRegressions(root, container);
+  results.push('Light theme preference, synchronization, factory reset and WCAG AA text contrast');
   await interfaces();
   await modemCards();
   await sstp();

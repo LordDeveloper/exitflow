@@ -1,6 +1,7 @@
 import { Icon } from '../../shared/Icon';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { DesktopUpdate } from '../desktop-update/DesktopUpdate';
+import { ThemeToggle } from '../theme/ThemeToggle';
 import type { SessionSnapshot } from './types';
 
 function subscribe(callback: () => void) {
@@ -36,6 +37,7 @@ export function SessionHeader() {
       <p>مدیریت تونل‌ها، رله‌ها و مسیر کلاینت‌ها</p>
     </div>
     <div className="head-right">
+      <ThemeToggle />
       <div className="user-bar" id="userBar" hidden={!session.authenticated}>
         <DesktopUpdate>{({ updateButton, version }) => <>
           <details id="accountMenu" className="account-menu" ref={menu} open={open}
@@ -114,15 +116,15 @@ export function LoginCard() {
     <button type="button" className="info compact" id="agentStandalone" disabled={session.busy}
       onClick={() => window.dispatchEvent(new Event('exitflow:agent-standalone'))}>مدیریت سرورها</button>
     <div id="loginStatus" role="status" aria-live="polite"
-      style={{ marginTop: 10, fontSize: 13, color: session.error ? '#f87171' : '#34d399', minHeight: '1.2em' }}>{session.status}</div>
+      style={{ marginTop: 10, fontSize: 13, color: session.error ? 'var(--red)' : 'var(--green)', minHeight: '1.2em' }}>{session.status}</div>
   </div>;
 }
 
 export function SessionStatus() {
   const session = useSession();
   return <div className="status-strip" id="statusStrip" hidden={!session.authenticated}>
-    <div id="status" role="status" aria-live="polite" style={{ marginTop: 0, color: session.error ? '#f87171' : '#34d399' }}>{session.status}</div>
-    <div id="healLog" style={{ color: session.healWarning ? '#fbbf24' : '#94a3b8' }}>{session.heal}</div>
+    <div id="status" role="status" aria-live="polite" style={{ marginTop: 0, color: session.error ? 'var(--red)' : 'var(--green)' }}>{session.status}</div>
+    <div id="healLog" style={{ color: session.healWarning ? 'var(--yellow)' : 'var(--muted)' }}>{session.heal}</div>
     <div id="pollStatus" role="status">{session.poll}</div>
   </div>;
 }

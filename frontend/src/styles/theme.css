@@ -1,0 +1,125 @@
+:root { color-scheme: dark; }
+.theme-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; white-space: nowrap; }
+textarea { background: var(--card-inner); color: var(--text); border: 1px solid var(--border); }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+dialog { background: var(--card); color: var(--text); border-color: var(--border); }
+a { color: var(--accent); }
+
+:root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f3f6f9;
+    --bg-elev: #e9eff4;
+    --card: #ffffff;
+    --card-inner: #f1f5f9;
+    --text: #182536;
+    --muted: #4b5d70;
+    --accent: #116447;
+    --green: #14633e;
+    --red: #a52335;
+    --yellow: #785000;
+    --border: #b8c5d1;
+    --shadow: 0 1px 2px #1825360d, 0 8px 24px #1825360d;
+    --success-bg: #e0f2e8;
+    --success-border: #78a88c;
+    --danger-bg: #fbe8eb;
+    --danger-border: #cf909a;
+    --warning-bg: #fff0d5;
+    --warning-border: #bea16d;
+    --info-bg: #e4eefb;
+    --info-text: #214f84;
+    --info-border: #8da9c9;
+}
+:root[data-theme="light"] body { background: var(--bg); }
+:root[data-theme="light"] :is(input, select, textarea, .peer-picker-btn, .relay-country-picker > summary) {
+    background-color: var(--card);
+    color: var(--text);
+    border-color: var(--border);
+    color-scheme: light;
+}
+:root[data-theme="light"] :is(select, .peer-picker-btn, .relay-country-picker > summary):hover,
+:root[data-theme="light"] .relay-country-picker[open] > summary { background-color: var(--bg-elev); border-color: #708397; }
+:root[data-theme="light"] select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%234b5d70' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+:root[data-theme="light"] :is(#interfaceEditor, #sstpEditor, .interface-tool-dialog) { color-scheme: light; }
+:root[data-theme="light"] :is(#interfaceEditor, #wireguardPeerFields) :is(input, select, textarea) {
+    background-color: var(--card);
+    color: var(--text);
+    border-color: var(--border);
+}
+:root[data-theme="light"] button { background-color: #e5eee9; color: #194f38; border-color: #93ad9d; box-shadow: none; }
+:root[data-theme="light"] button:hover { filter: brightness(.97); }
+:root[data-theme="light"] button.ghost { background: var(--bg-elev); color: var(--text); border-color: var(--border); }
+:root[data-theme="light"] button.ghost:hover { background: #dce5ed; }
+:root[data-theme="light"] button.info { background: var(--info-bg); color: var(--info-text); border-color: var(--info-border); }
+:root[data-theme="light"] button.success { background: var(--success-bg); color: var(--green); border-color: var(--success-border); }
+:root[data-theme="light"] button.warning { background: var(--warning-bg); color: var(--yellow); border-color: var(--warning-border); }
+:root[data-theme="light"] button.danger { background: var(--danger-bg); color: var(--red); border-color: var(--danger-border); }
+:root[data-theme="light"] .interface-edit-actions button[type="submit"] { background: var(--accent); color: #fff; }
+:root[data-theme="light"] button.desktop-update-notice { background: transparent; color: var(--accent); border: 0; }
+:root[data-theme="light"] .client-card .client-name { background: transparent; color: var(--text); border: 0; }
+:root[data-theme="light"] button.tab { background: transparent; color: var(--muted); border-color: var(--border); }
+:root[data-theme="light"] button.tab.active,
+:root[data-theme="light"] .wireguard-subtabs [aria-selected="true"] { background: var(--success-bg); color: var(--green); border-color: var(--success-border); }
+:root[data-theme="light"] .wireguard-subtabs button:not([aria-selected="true"]) { background: transparent; color: var(--text); border-color: transparent; }
+:root[data-theme="light"] .tab-count { background: #18253610; }
+:root[data-theme="light"] :is(.account-actions, .peer-picker-menu, .relay-country-options, .dhcp-dns-list) { background: var(--card); color: var(--text); border-color: var(--border); box-shadow: var(--shadow); }
+:root[data-theme="light"] :is(#panelConfirmDialog, #peerResetDialog, #desktopUpdateDialog) { background: var(--card); }
+:root[data-theme="light"] :is(.peer-option, .relay-country-options button) { background: transparent; color: var(--text); }
+:root[data-theme="light"] :is(.peer-option:hover, .peer-option.active, .relay-country-options button:hover, .relay-country-options button[aria-pressed="true"], .dhcp-dns-list [role="option"]:hover, .dhcp-dns-list [role="option"].active) { background: var(--info-bg); }
+:root[data-theme="light"] :is(.credential-form, .relay-settings-panel, .exit-drop, .dhcp-form, .dhcp-server, .client-group, .client-card, .relay-change-option) { background: var(--card); color: var(--text); border-color: var(--border); }
+:root[data-theme="light"] :is(.exit-drop:hover, .exit-drop:focus-within, .exit-drop.is-drag, .relay-change-option:has(input:checked)) { background: var(--success-bg); border-color: var(--accent); }
+:root[data-theme="light"] :is(.stats-row, .client-chip, .client-metrics > div, .relay-metrics > div, .relay-traffic > div, .diag-check-item, .mtr-table th, th) { background: var(--card-inner); border-color: var(--border); }
+:root[data-theme="light"] .switch { background: var(--card); }
+:root[data-theme="light"] .switch-ui { background: #758597; }
+:root[data-theme="light"] .switch-ui::after { background: #fff; }
+:root[data-theme="light"] .switch input:checked + .switch-ui { background: var(--accent); }
+:root[data-theme="light"] :is(.user-bar strong, .peer-title, .speed-down, .test-result.ok, .mtr-loss-ok, .relay-tx, .tunnel-capacity strong) { color: var(--green); }
+:root[data-theme="light"] :is(.peer-card.bad .peer-title, .test-result.bad, .mtr-loss-high, .agent-enrollment-error, .peer-picker-btn.is-down .peer-picker-name, .peer-option.is-down .peer-option-name) { color: var(--red); }
+:root[data-theme="light"] :is(.speed-up, .relay-rx, .modal-head h3, .dhcp-dns-insert, .dhcp-range) { color: var(--info-text); }
+:root[data-theme="light"] :is(.endpoint, .peer-clients, .client-modem, .wireguard-peer-title strong) { color: var(--text); }
+:root[data-theme="light"] :is(.peer-picker-chevron, .peer-picker-meta, .peer-option-hs, .sep, .relay-metrics span, .relay-traffic span) { color: var(--muted); }
+:root[data-theme="light"] :is(#status, .dhcp-hint, .dhcp-dns-field [role="status"]) { color: var(--yellow); }
+:root[data-theme="light"] #pollStatus { color: var(--red); }
+:root[data-theme="light"] :is(.badge-direct, .relay-state, .relay-board-count, .badge.peer-node-badge, .dhcp-meta bdi) { background: var(--info-bg); color: var(--info-text); border-color: var(--info-border); }
+:root[data-theme="light"] :is(.badge-dns, .badge-vpn, .badge-ok, .badge[data-traffic-status="online"], .badge[data-peer-state="online"], .peer-count-badge, .peer-output-ip) { background: var(--success-bg); color: var(--green); border-color: var(--success-border); }
+:root[data-theme="light"] :is(.badge-warn, .badge[data-traffic-status="upload-only"]) { background: var(--warning-bg); color: var(--yellow); border-color: var(--warning-border); }
+:root[data-theme="light"] :is(.badge-bad, .badge[data-traffic-status="unreachable"]) { background: var(--danger-bg); color: var(--red); border-color: var(--danger-border); }
+:root[data-theme="light"] .relay-city { background: var(--card); color: var(--text); border-color: var(--border); }
+:root[data-theme="light"] .relay-city-header { background: var(--bg-elev); }
+:root[data-theme="light"] .relay-city::before { opacity: .07; }
+:root[data-theme="light"] .relay-city[data-presence="on"] { background: #f1faf5; border-color: var(--success-border); }
+:root[data-theme="light"] .relay-city[data-presence="on"] .relay-city-header { background: var(--success-bg); }
+:root[data-theme="light"] .relay-city[data-presence="off"] { background: #fff5f6; border-color: var(--danger-border); }
+:root[data-theme="light"] .relay-city[data-presence="off"] .relay-city-header { background: var(--danger-bg); }
+:root[data-theme="light"] .relay-city[data-presence="missing"] { background: var(--card-inner); color: var(--muted); border-color: var(--border); }
+:root[data-theme="light"] .relay-city[data-presence="missing"] .relay-city-header { background: var(--bg-elev); }
+:root[data-theme="light"] .relay-peer[data-presence] { color: var(--text); }
+:root[data-theme="light"] :is(.relay-city, .relay-peer)[data-presence="missing"] .relay-meta { color: var(--muted); }
+:root[data-theme="light"] .relay-peer[data-presence="on"] .relay-state { background: var(--success-bg); color: var(--green); }
+:root[data-theme="light"] .relay-peer[data-presence="off"] .relay-state { background: var(--danger-bg); color: var(--red); }
+:root[data-theme="light"] .relay-peer[data-presence="missing"] .relay-state { background: var(--bg-elev); color: var(--muted); }
+:root[data-theme="light"] .relay-icon[data-icon] { background: var(--info-bg); color: var(--info-text); border-color: var(--info-border); }
+:root[data-theme="light"] .relay-icon:is([data-icon="start"], [data-icon="add"], [data-icon="install"], [data-icon="extract"]) { background: var(--success-bg); color: var(--green); border-color: var(--success-border); }
+:root[data-theme="light"] .relay-icon:is([data-icon="power"], [data-icon="restart"], [data-icon="repair"]) { background: var(--warning-bg); color: var(--yellow); border-color: var(--warning-border); }
+:root[data-theme="light"] .relay-icon[data-icon="remove"] { background: var(--danger-bg); color: var(--red); border-color: var(--danger-border); }
+:root[data-theme="light"] :is(#interfacesReact, .client-card, #chrDhcpServers, .relay-actions) .relay-icon[aria-pressed="true"] { background: var(--success-bg); color: var(--green); border-color: var(--success-border); }
+:root[data-theme="light"] .relay-select-bar { background: var(--danger-bg); color: var(--red); border-color: var(--danger-border); box-shadow: var(--shadow); }
+:root[data-theme="light"] .relay-select-bar :is(.relay-select-ghost, .relay-select-cancel) { background: var(--card); color: var(--red); border-color: var(--danger-border); }
+:root[data-theme="light"] .relay-select-delete { background: #a52335; color: #fff; border-color: #a52335; }
+:root[data-theme="light"] .relay-peer[data-selected="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+:root[data-theme="light"] .relay-city:has(> .relay-peer[data-selected="true"]) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+:root[data-theme="light"] :is(.tunnel-capacity, #wireguardPeerFields, .wireguard-managed-peer) { background: var(--card-inner); border-color: var(--border); }
+:root[data-theme="light"] #wireguardPeerFields legend { color: var(--green); }
+:root[data-theme="light"] .tunnel-capacity :is(div, p) { border-color: var(--border); }
+:root[data-theme="light"] #relayChangeModal .modal-head h3 { color: var(--text); }
+:root[data-theme="light"] :is(.client-device-icon, .backup-icon) { background: var(--info-bg); color: var(--info-text); }
+:root[data-theme="light"] .client-card[data-uplink-interface].is-offline,
+:root[data-theme="light"] [data-relay-interface][data-health="problem"] { background: #fff5f6; border-color: var(--danger-border); }
+:root[data-theme="light"] .client-card[data-uplink-interface].is-offline [data-uplink-state],
+:root[data-theme="light"] [data-relay-interface][data-health="problem"] [data-relay-state] { color: var(--red); background: var(--danger-bg); }
+:root[data-theme="light"] .relay-toast { background: var(--success-bg); color: #164c31; border-color: var(--success-border); box-shadow: var(--shadow); }
+:root[data-theme="light"] .relay-toast span { color: #315e45; }
+:root[data-theme="light"] .relay-toast[data-failed="true"] { background: var(--danger-bg); color: var(--red); border-color: var(--danger-border); }
+:root[data-theme="light"] .relay-toast[data-failed="true"] span { color: #812330; }
+:root[data-theme="light"] .skeleton-block { background-image: linear-gradient(100deg, #dce4ed 25%, #edf2f7 50%, #dce4ed 75%); }

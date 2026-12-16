@@ -2,8 +2,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRoot } from 'react-dom/client';
 import { App } from './app/App';
 import { initializeDashboard } from './app/bootstrap.js';
+import { initializeTheme } from './features/theme/theme';
 import './styles.css';
 
+initializeTheme();
 initializeDashboard();
 
 const queryClient = new QueryClient({

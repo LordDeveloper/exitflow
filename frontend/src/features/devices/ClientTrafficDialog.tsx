@@ -60,7 +60,7 @@ export function ClientTrafficDialog({ ip, name, close }: { ip: string; name: str
     <div className="table-wrap" style={{ maxHeight: '55vh', overflow: 'auto' }}>
       <table className="mtr-table">
         <thead><tr>{['زمان', 'مبدأ', 'مقصد', 'پروتکل', 'وضعیت', 'ارسال / دریافت (بایت)'].map(title => <th key={title}>{title}</th>)}</tr></thead>
-        <tbody>{lines.slice(0, limit).map(({ id, at, row }) => <tr key={id} style={row.gameKind === 'fc' ? { background: '#16352a' } : undefined}>
+        <tbody>{lines.slice(0, limit).map(({ id, at, row }) => <tr key={id} style={row.gameKind === 'fc' ? { background: 'var(--success-bg, #16352a)' } : undefined}>
           <td>{at}</td><td dir="ltr">{endpoint(row['src-address'], row['src-port'])}</td><td dir="ltr">{endpoint(row['dst-address'], row['dst-port'])}
             {row.gameKind && <span title={row.gameKind === 'fc' ? 'EA Sports FC' : 'سرور بازی'}> ★</span>}</td>
           <td>{row.protocol || '—'}</td><td>{row['tcp-state'] || (String(row['seen-reply']) === 'true' || row['seen-reply'] === 'yes' ? 'پاسخ ثبت شد' : '—')}</td>

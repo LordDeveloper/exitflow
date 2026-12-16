@@ -4,10 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="dark">
+    <script>try { document.documentElement.dataset.theme = localStorage.getItem('mullvadDash.theme') === 'light' ? 'light' : 'dark'; document.documentElement.style.colorScheme = document.documentElement.dataset.theme; } catch { document.documentElement.dataset.theme = 'dark'; }</script>
     <title>داشبورد زنده مدیریت Mullvad در میکروتیک</title>
     <link rel="stylesheet" href="/frontend/src/styles/fonts.css">
     <link rel="stylesheet" href="/frontend/src/styles/layout.css">
     <link rel="stylesheet" href="/frontend/src/styles/panels.css">
+    <link rel="stylesheet" href="/frontend/src/styles/theme.css">
 </head>
 <body>
 <div id="root"></div>

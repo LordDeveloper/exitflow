@@ -1,0 +1,106 @@
+import { act } from 'react';
+import type { Root } from 'react-dom/client';
+import { ThemeToggle } from '../frontend/src/features/theme/ThemeToggle';
+import { currentTheme, initializeTheme, readTheme, setTheme } from '../frontend/src/features/theme/theme';
+
+function check(value: unknown, message: string): asserts value {
+  if (!value) throw new Error(message);
+}
+
+function contrast(element: HTMLElement) {
+  const rgba = (value: string) => value.match(/[\d.]+/g)!.map(Number);
+  const ancestors: HTMLElement[] = [];
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) ancestors.unshift(node);
+  let background = [255, 255, 255];
+  for (const node of ancestors) {
+    const color = rgba(getComputedStyle(node).backgroundColor);
+    const alpha = color[3] ?? 1;
+    background = background.map((channel, index) => channel * (1 - alpha) + color[index]! * alpha);
+  }
+  const luminance = (rgb: number[]) => rgb.slice(0, 3).map(channel => {
+    const value = channel / 255;
+    return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index]!, 0);
+  const foreground = luminance(rgba(getComputedStyle(element).color));
+  const backdrop = luminance(background);
+  return (Math.max(foreground, backdrop) + .05) / (Math.min(foreground, backdrop) + .05);
+}
+
+export async function themeRegressions(root: Root, container: HTMLElement) {
+  const saved = localStorage.getItem('mullvadDash.theme');
+  const bodyClass = document.body.className;
+  const links = ['layout', 'panels', 'theme'].map(name => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet'; link.href = `/frontend/src/styles/${name}.css`;
+    return link;
+  });
+  let cleanup = () => {};
+  try {
+    await Promise.all(links.map(link => new Promise<void>((resolve, reject) => {
+      link.onload = () => resolve(); link.onerror = () => reject(new Error('Theme stylesheet failed to load'));
+      document.head.append(link);
+    })));
+    document.body.classList.add('is-authenticated');
+    localStorage.setItem('mullvadDash.theme', 'invalid');
+    cleanup = initializeTheme();
+    check(currentTheme() === 'dark', 'Invalid preferences fall back to dark');
+    await act(async () => root.render(<>
+      <div className="container"><header className="page-head"><ThemeToggle /></header></div>
+      <div className="card"><p data-contrast>Primary text</p><p className="muted" data-contrast>Secondary text</p></div>
+      <div className="client-card"><strong data-contrast>Interface name</strong><p className="client-modem" data-contrast>Modem</p>
+        <div className="relay-metrics"><div><strong data-contrast>42</strong><span data-contrast>Clients</span></div></div>
+        <div className="relay-traffic"><div><strong className="relay-rx" data-contrast>Download</strong><strong className="relay-tx" data-contrast>Upload</strong></div></div>
+        <div className="relay-actions">{['power', 'start', 'ping', 'restart', 'traffic', 'trace', 'route', 'edit', 'remove', 'download', 'qr'].map(icon =>
+          <button key={icon} className="relay-icon" data-icon={icon} data-contrast>A</button>)}</div>
+      </div>
+      {['on', 'off', 'missing'].map(state => <div key={state} className="relay-city" data-presence={state}>
+        <header className="relay-city-header"><strong data-contrast>Relay</strong></header>
+        <div className="relay-peer" data-presence={state}><strong data-contrast>Interface</strong><span className="relay-state" data-contrast>Status</span><p className="relay-meta" data-contrast>Details</p></div>
+      </div>)}
+      <div className="account-actions"><button data-contrast>Account</button></div>
+      <div className="peer-picker-menu"><button className="peer-option"><span className="peer-option-name" data-contrast>Name</span><span className="peer-option-hs" data-contrast>Last handshake</span></button></div>
+      <div className="dhcp-form"><p className="dhcp-hint" data-contrast>Warning</p><p className="dhcp-range" data-contrast>Range</p></div>
+      <div className="tunnel-capacity"><div><strong data-contrast>10</strong><span data-contrast>Slots</span></div></div>
+      <div className="relay-select-bar"><strong data-contrast>Selected</strong><button className="relay-select-delete" data-contrast>Delete</button></div>
+      <div className="relay-toast"><strong data-contrast>Success</strong><span data-contrast>Details</span></div>
+      <div className="relay-toast" data-failed="true"><strong data-contrast>Error</strong><span data-contrast>Details</span></div>
+      {['direct', 'dns', 'vpn', 'warn', 'ok', 'bad'].map(kind => <span key={kind} className={`badge badge-${kind}`} data-contrast>State</span>)}
+      {['online', 'upload-only', 'unreachable'].map(state => <span key={state} className="badge" data-traffic-status={state} data-contrast>Traffic state</span>)}
+      {['ghost', 'info', 'success', 'warning', 'danger'].map(kind => <button key={kind} className={kind} data-contrast>Action</button>)}
+      <button className="tab active" data-contrast>Active tab</button><button className="tab" data-contrast>Inactive tab</button>
+      <input defaultValue="Input" data-contrast /><select defaultValue="value" data-contrast><option value="value">Select</option></select><textarea defaultValue="Config" data-contrast />
+      <table><thead><tr><th data-contrast>Column</th></tr></thead><tbody><tr><td data-contrast>Value</td></tr></tbody></table>
+      <dialog open className="interface-tool-dialog"><header><h2 data-contrast>Dialog</h2><p data-contrast>Hint</p></header><p data-contrast>Dialog text</p></dialog>
+    </>));
+    const toggle = container.querySelector<HTMLButtonElement>('.theme-toggle')!;
+    await act(async () => toggle.click());
+    check(currentTheme() === 'light' && readTheme() === 'light' && document.documentElement.style.colorScheme === 'light',
+      'The theme toggle applies and persists light mode');
+    check(toggle.getAttribute('aria-pressed') === 'true' && toggle.getAttribute('aria-label')?.includes('تیره'),
+      'The toggle exposes its state and the next action');
+    for (const element of container.querySelectorAll<HTMLElement>('[data-contrast]')) {
+      const ratio = contrast(element);
+      check(ratio >= 4.5, `Light theme contrast is ${ratio.toFixed(2)} for ${element.className || element.tagName}: ${element.textContent}`);
+    }
+    check(getComputedStyle(container.querySelector('select')!).colorScheme === 'light', 'Native form controls use light mode');
+    document.body.classList.remove('is-authenticated');
+    check(getComputedStyle(container.querySelector('.page-head')!).display !== 'none', 'The theme control stays available before login');
+    document.body.classList.add('is-authenticated');
+    await act(async () => {
+      localStorage.setItem('mullvadDash.theme', 'dark');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mullvadDash.theme' }));
+    });
+    check(currentTheme() === 'dark' && toggle.getAttribute('aria-pressed') === 'false', 'Other windows synchronize the selected theme');
+    await act(async () => setTheme('light'));
+    await act(async () => window.dispatchEvent(new Event('exitflow:factory-reset')));
+    check(currentTheme() === 'dark' && readTheme() === 'dark', 'Factory reset also resets the active appearance');
+  } finally {
+    await act(async () => root.render(null));
+    cleanup();
+    setTheme(saved === 'light' ? 'light' : 'dark');
+    if (saved === null) localStorage.removeItem('mullvadDash.theme');
+    else localStorage.setItem('mullvadDash.theme', saved);
+    document.body.className = bodyClass;
+    links.forEach(link => link.remove());
+  }
+}

@@ -25,9 +25,12 @@ Exitflow is a Python desktop application and React browser dashboard. Python own
 | `features/chr-backup/`, `features/browser-backup/` | Native encrypted router backups and browser backup/restore |
 | `features/desktop-update/` | Automatic version checks, profile-menu update controls, version/notice beside the account button and download progress |
 | `features/navigation/` | Navigation, panel loading/error state and retry |
+| `features/theme/` | Light/dark selection, browser preference, cross-window synchronization and reset |
 | `shared/feedback/` | React confirmation promises and toast lifecycle |
 | `shared/router/`, `shared/api/` | Router value utilities and common API mechanics |
 | `styles/`, `styles.css` | Existing visual styles and Tailwind utilities |
+
+`styles/theme.css` supplies the light palette and semantic component colors. The HTML head applies the saved theme before styles load; `features/theme/theme.ts` owns updates and factory reset. `ThemeToggle` remains available in the session header before login.
 
 Feature `register(runtime)` modules install cross-feature operations before initialization. Feature `service-startup.js` modules initialize state/services in the order listed by bootstrap. The private runtime holds live state and callbacks; feature-local typed Window contracts expose service operations and snapshots to React. These contracts no longer call implementations in root HTML.
 

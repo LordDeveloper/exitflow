@@ -37,34 +37,36 @@ export function SessionHeader() {
       <p>مدیریت تونل‌ها، رله‌ها و مسیر کلاینت‌ها</p>
     </div>
     <div className="head-right">
-      <ThemeToggle />
-      <div className="user-bar" id="userBar" hidden={!session.authenticated}>
-        <DesktopUpdate>{({ updateButton, version }) => <>
-          <details id="accountMenu" className="account-menu" ref={menu} open={open}
-            onToggle={event => setOpen(event.currentTarget.open)}
-            onKeyDown={event => {
-              if (event.key !== 'Escape' || !open) return;
-              event.preventDefault();
-              setOpen(false);
-              summary.current?.focus();
-            }}>
-            <summary ref={summary}><strong id="loggedUserLabel">{session.username || 'admin'}</strong><Icon name="chevron" size={15} className="summary-chevron" /></summary>
-            <div className="account-actions" onClick={event => {
-              if (event.target instanceof Element && event.target.closest('button')) setOpen(false);
-            }}>
-              {updateButton}
-              <button type="button" className="compact" disabled={session.busy} onClick={() => {
+      <div className="header-actions">
+        <ThemeToggle />
+        <div className="user-bar" id="userBar" hidden={!session.authenticated}>
+          <DesktopUpdate>{({ updateButton, version }) => <>
+            <details id="accountMenu" className="account-menu" ref={menu} open={open}
+              onToggle={event => setOpen(event.currentTarget.open)}
+              onKeyDown={event => {
+                if (event.key !== 'Escape' || !open) return;
+                event.preventDefault();
                 setOpen(false);
-                void window.exitflowSession.factoryReset();
-              }}>بازنشانی به تنظیمات کارخانه</button>
-              <button type="button" id="logoutBtn" className="compact" disabled={session.busy} onClick={() => {
-                setOpen(false);
-                window.exitflowSession.logout();
-              }}>خروج</button>
-            </div>
-          </details>
-          {version}
-        </>}</DesktopUpdate>
+                summary.current?.focus();
+              }}>
+              <summary ref={summary}><strong id="loggedUserLabel">{session.username || 'admin'}</strong><Icon name="chevron" size={15} className="summary-chevron" /></summary>
+              <div className="account-actions" onClick={event => {
+                if (event.target instanceof Element && event.target.closest('button')) setOpen(false);
+              }}>
+                {updateButton}
+                <button type="button" className="compact" disabled={session.busy} onClick={() => {
+                  setOpen(false);
+                  void window.exitflowSession.factoryReset();
+                }}>بازنشانی به تنظیمات کارخانه</button>
+                <button type="button" id="logoutBtn" className="compact" disabled={session.busy} onClick={() => {
+                  setOpen(false);
+                  window.exitflowSession.logout();
+                }}>خروج</button>
+              </div>
+            </details>
+            {version}
+          </>}</DesktopUpdate>
+        </div>
       </div>
       <div id="routerMeta">{session.routerMeta}</div>
     </div>

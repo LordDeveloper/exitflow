@@ -563,6 +563,12 @@
         }
         .interface-tool-dialog { width: min(520px, calc(100% - 24px)); }
         .interface-tool-dialog.node-peer-dialog { width: min(980px, calc(100% - 24px)); margin: auto; }
+        .interface-qr-dialog[open] { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); }
+        .interface-qr-dialog header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; }
+        .interface-qr-dialog header > div { min-width: 0; }
+        .interface-qr-body { display: grid; justify-items: center; gap: 16px; min-height: 0; padding: 20px; overflow: auto; text-align: center; }
+        .interface-qr-body svg { display: block; width: min(100%, 400px); height: auto; background: #fff; }
+        .interface-qr-body [role="alert"] { overflow-wrap: anywhere; }
         .node-peer-dialog[open] { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); }
         .node-peer-dialog .interface-edit-body { overflow: auto; min-height: 0; }
         .node-peer-dialog .client-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }

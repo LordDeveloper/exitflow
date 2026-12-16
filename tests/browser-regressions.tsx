@@ -78,6 +78,9 @@ async function interfaces() {
   const exports: [number, string][] = [];
   const downloads: { filename: string; url: string }[] = [];
   const content = '[Interface]\nPrivateKey = test-key\nAddress = 10.0.0.2/32\n';
+  let qrContent = content;
+  let holdExport = false;
+  let finishExport: (value: { filename: string; content: string }) => void = () => {};
   let failExport = false;
   const onDownload = (event: MouseEvent) => {
     if (event.target instanceof HTMLAnchorElement && event.target.download) {
@@ -92,7 +95,8 @@ async function interfaces() {
     exportConfig: async (session: number, name: string) => {
       exports.push([session, name]);
       if (failExport) throw new Error('WireGuard private key is unavailable.');
-      return { filename: name + '.conf', content };
+      if (holdExport) return new Promise<{ filename: string; content: string }>(resolve => { finishExport = resolve; });
+      return { filename: name + '.conf', content: qrContent };
     },
   } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -106,13 +110,51 @@ async function interfaces() {
     check(!article.querySelector('button[data-icon="peers"]'), `Peer management stays in the Nodes panel: ${card.name}`);
     const download = article.querySelector<HTMLButtonElement>('footer button[data-icon="download"]');
     check(download && !download.disabled && download.title === 'دانلود', `Download is available even for disabled interfaces: ${card.name}`);
+    const qr = article.querySelector<HTMLButtonElement>('footer button[data-icon="qr"]');
+    check(qr && !qr.disabled,
+      `QR export is available even for disabled interfaces: ${card.name}`);
   }
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="دانلود disabled-wg"]')!.click());
   check(JSON.stringify(exports) === JSON.stringify([[1, 'disabled-wg']]), 'Download captures the selected interface and router session');
   check(downloads[0]?.filename === 'disabled-wg.conf' && await (await fetch(downloads[0].url)).text() === content,
     'Download saves the exact exported configuration as a conf file');
   check(!document.querySelector('a[download]'), 'Temporary download links are removed');
+  const qrButton = container.querySelector<HTMLButtonElement>('button[aria-label="QR Code disabled-wg"]')!;
+  qrButton.focus();
+  await act(async () => qrButton.click());
+  const qrDialog = document.querySelector<HTMLDialogElement>('.interface-qr-dialog')!;
+  check(qrDialog?.open && qrDialog.textContent?.includes('disabled-wg'), 'QR button opens a modal for the selected interface');
+  const qrSvg = qrDialog.querySelector('svg[role="img"]');
+  check(qrSvg?.querySelector('path')?.getAttribute('d')?.length && qrSvg.querySelector('rect')?.getAttribute('fill') === '#fff'
+    && exports.at(-1)?.join(':') === '1:disabled-wg', 'QR is generated from the selected interface configuration with a white background');
+  check(!qrDialog.textContent?.includes('test-key') && !qrDialog.querySelector('img, iframe'),
+    'QR rendering does not expose raw keys or load a remote image');
+  await act(async () => qrDialog.dispatchEvent(new Event('cancel', { cancelable: true })));
+  check(!document.querySelector('.interface-qr-dialog') && document.activeElement === qrButton,
+    'Escape closes the QR modal and restores focus to its trigger');
+  await act(async () => qrButton.click());
+  await act(async () => document.querySelector<HTMLDialogElement>('.interface-qr-dialog')!.click());
+  check(!document.querySelector('.interface-qr-dialog'), 'Clicking the backdrop closes the QR modal');
+  qrContent = 'x'.repeat(4000);
+  await act(async () => qrButton.click());
+  check(document.querySelector('.interface-qr-dialog [role="alert"]')?.textContent?.includes('too large')
+    && !document.querySelector('.interface-qr-dialog svg[role="img"]'), 'Oversized configurations show an error instead of an invalid QR');
+  await act(async () => document.querySelector<HTMLButtonElement>('.interface-qr-dialog button')!.click());
+  qrContent = content;
+  holdExport = true;
+  await act(async () => qrButton.click());
+  check(document.querySelector('.interface-qr-dialog [role="status"]'), 'The QR modal shows loading while the configuration is fetched');
+  await act(async () => window.dispatchEvent(new CustomEvent('exitflow:interfaces', { detail: { ...snapshot, session: 2 } })));
+  check(!document.querySelector('.interface-qr-dialog'), 'Changing routers closes the QR modal');
+  await act(async () => finishExport({ filename: 'disabled-wg.conf', content }));
+  check(!document.querySelector('.interface-qr-dialog'), 'Late configuration results cannot reopen a closed QR modal');
+  holdExport = false;
+  await act(async () => window.dispatchEvent(new CustomEvent('exitflow:interfaces', { detail: snapshot })));
   failExport = true;
+  await act(async () => qrButton.click());
+  check(document.querySelector('.interface-qr-dialog [role="alert"]')?.textContent?.includes('private key is unavailable')
+    && !document.querySelector('.interface-qr-dialog svg[role="img"]'), 'Export failures show an error without a QR code');
+  await act(async () => document.querySelector<HTMLButtonElement>('.interface-qr-dialog button')!.click());
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="دانلود legacy-wg"]')!.click());
   check(downloads.length === 1 && container.textContent?.includes('WireGuard private key is unavailable.'),
     'Failed export shows an error without downloading an incomplete file');

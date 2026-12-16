@@ -7,6 +7,7 @@ import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
 import { Icon } from '../../shared/Icon';
 import { downloadInterfaceConfig } from '../interfaces/download';
+import { InterfaceQrButton } from '../interfaces/InterfaceQrButton';
 import type { InterfaceCard, InterfacesSnapshot } from '../interfaces/types';
 import type { AgentInventory, AgentParent, AgentPeer, AgentServer } from './types';
 
@@ -569,7 +570,7 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, se
     </div>
     {card && <PeerModem name={label(peer)} modem={card.modem} snapshot={snapshot}
       disabled={busy} change={value => action('modem', peer, value)} />}
-    <footer className="relay-actions">{actions.map(([kind, title, disabled]) =>
+    <footer className="relay-actions"><InterfaceQrButton session={snapshot.session} name={card?.name || peer.interface} disabled={busy || !card || !snapshot.connected} />{actions.map(([kind, title, disabled]) =>
       <button type="button" key={kind} className="relay-icon" data-icon={kind === 'power' && (!peer.enabled || card?.disabled) ? 'start' : kind} title={title}
         aria-label={`${title} ${label(peer)}`} disabled={busy || disabled}
         aria-pressed={kind === 'route' ? card?.selected : kind === 'power' ? peer.enabled && !card?.disabled : undefined}

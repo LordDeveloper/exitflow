@@ -57,6 +57,13 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
         <header className="relay-city-header"><strong data-contrast>Relay</strong></header>
         <div className="relay-peer" data-presence={state}><strong data-contrast>Interface</strong><span className="relay-state" data-contrast>Status</span><p className="relay-meta" data-contrast>Details</p></div>
       </div>)}
+      {['normal', 'offline', 'problem'].map(health => ['on', 'off', 'missing'].map(state => <article key={`interface-${health}-${state}`}
+        className={`client-card node-peer-card${health === 'offline' ? ' is-offline' : ''}`} data-presence={state}
+        data-uplink-interface={health === 'offline' ? 'wg-test' : undefined}
+        data-relay-interface={health === 'problem' ? 'wg-test' : undefined} data-health={health === 'problem' ? 'problem' : undefined}>
+        <header className="client-card-header"><strong data-contrast>WireGuard interface</strong><span className="badge" data-contrast>State</span></header>
+        <p className="muted" data-contrast>Interface details</p>
+      </article>))}
       <div className="account-actions"><button data-contrast>Account</button></div>
       <div className="peer-picker-menu"><button className="peer-option"><span className="peer-option-name" data-contrast>Name</span><span className="peer-option-hs" data-contrast>Last handshake</span></button></div>
       <div className="dhcp-form"><p className="dhcp-hint" data-contrast>Warning</p><p className="dhcp-range" data-contrast>Range</p></div>
@@ -72,6 +79,7 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
       <table><thead><tr><th data-contrast>Column</th></tr></thead><tbody><tr><td data-contrast>Value</td></tr></tbody></table>
       <dialog open className="interface-tool-dialog"><header><h2 data-contrast>Dialog</h2><p data-contrast>Hint</p></header><p data-contrast>Dialog text</p></dialog>
     </>));
+    const darkBackgrounds = Array.from(container.querySelectorAll<HTMLElement>('.client-card[data-presence]'), card => getComputedStyle(card).backgroundColor);
     const toggle = container.querySelector<HTMLButtonElement>('.theme-toggle')!;
     await act(async () => toggle.click());
     check(currentTheme() === 'light' && readTheme() === 'light' && document.documentElement.style.colorScheme === 'light',
@@ -89,6 +97,16 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
       check(ratio >= 4.5, `Light theme contrast is ${ratio.toFixed(2)} for ${target}: ${element.textContent}; foreground ${style.color}, background ${style.backgroundColor}`);
     }
     check(getComputedStyle(container.querySelector('select')!).colorScheme === 'light', 'Native form controls use light mode');
+    for (const [state, badge] of [['on', '.badge-ok'], ['off', '.badge-bad']] as const) {
+      const expected = getComputedStyle(container.querySelector(badge)!).backgroundColor;
+      for (const card of container.querySelectorAll<HTMLElement>(`.client-card[data-presence="${state}"], .relay-city[data-presence="${state}"]`)) {
+        check(getComputedStyle(card).backgroundColor === expected, `The ${state} interface background matches its light theme status color`);
+      }
+    }
+    const neutral = getComputedStyle(container.querySelector('.relay-metrics > div')!).backgroundColor;
+    for (const card of container.querySelectorAll<HTMLElement>('[data-presence="missing"]:is(.client-card, .relay-city)')) {
+      check(getComputedStyle(card).backgroundColor === neutral, 'Missing interfaces retain a neutral background');
+    }
     document.body.classList.remove('is-authenticated');
     check(getComputedStyle(container.querySelector('.page-head')!).display !== 'none', 'The theme control stays available before login');
     document.body.classList.add('is-authenticated');
@@ -97,6 +115,12 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
       window.dispatchEvent(new StorageEvent('storage', { key: 'mullvadDash.theme' }));
     });
     check(currentTheme() === 'dark' && toggle.getAttribute('aria-pressed') === 'false', 'Other windows synchronize the selected theme');
+    await Promise.all(container.getAnimations({ subtree: true })
+      .filter(animation => animation instanceof CSSTransition)
+      .map(animation => animation.finished));
+    Array.from(container.querySelectorAll<HTMLElement>('.client-card[data-presence]')).forEach((card, index) => {
+      check(getComputedStyle(card).backgroundColor === darkBackgrounds[index], 'Dark mode preserves the original interface backgrounds');
+    });
     await act(async () => setTheme('light'));
     await act(async () => window.dispatchEvent(new Event('exitflow:factory-reset')));
     check(currentTheme() === 'dark' && readTheme() === 'dark', 'Factory reset also resets the active appearance');

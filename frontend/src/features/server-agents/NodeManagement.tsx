@@ -546,6 +546,7 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, se
   if (card) actions.unshift(...routerActions.map(([kind, title]): [PeerAction, string, boolean] =>
     [kind, title, !snapshot.connected || card.disabled || (peer.allowed_mode === 'node' && (kind !== 'ping' || !node.local))]));
   return <article className={`client-card node-peer-card${card?.offline ? ' is-offline' : ''}`}
+    data-presence={!card ? 'missing' : !peer.enabled || card.disabled ? 'off' : 'on'}
     data-selected={selected} data-selectable={Boolean(toggle)} {...gestures}>
     <header className="client-card-header">
       <div><strong>{label(peer)}</strong><small className="muted" dir="ltr">{card?.name || peer.interface}</small></div>

@@ -88,11 +88,12 @@ a { color: var(--accent); }
 :root[data-theme="light"] .relay-city { background: var(--card); color: var(--text); border-color: var(--border); }
 :root[data-theme="light"] .relay-city-header { background: var(--bg-elev); }
 :root[data-theme="light"] .relay-city::before { opacity: .07; }
-:root[data-theme="light"] .relay-city[data-presence="on"] { background: #f1faf5; border-color: var(--success-border); }
+:root[data-theme="light"] :is(.relay-city, .client-card)[data-presence="on"] { background: var(--success-bg); border-color: var(--success-border); }
 :root[data-theme="light"] .relay-city[data-presence="on"] .relay-city-header { background: var(--success-bg); }
-:root[data-theme="light"] .relay-city[data-presence="off"] { background: #fff5f6; border-color: var(--danger-border); }
+:root[data-theme="light"] :is(.relay-city, .client-card)[data-presence="off"] { background: var(--danger-bg); border-color: var(--danger-border); }
 :root[data-theme="light"] .relay-city[data-presence="off"] .relay-city-header { background: var(--danger-bg); }
 :root[data-theme="light"] .relay-city[data-presence="missing"] { background: var(--card-inner); color: var(--muted); border-color: var(--border); }
+:root[data-theme="light"] .client-card[data-presence="missing"] { background: var(--card-inner); border-color: var(--border); }
 :root[data-theme="light"] .relay-city[data-presence="missing"] .relay-city-header { background: var(--bg-elev); }
 :root[data-theme="light"] .relay-peer[data-presence] { color: var(--text); }
 :root[data-theme="light"] :is(.relay-city, .relay-peer)[data-presence="missing"] .relay-meta { color: var(--muted); }
@@ -114,8 +115,8 @@ a { color: var(--accent); }
 :root[data-theme="light"] .tunnel-capacity :is(div, p) { border-color: var(--border); }
 :root[data-theme="light"] #relayChangeModal .modal-head h3 { color: var(--text); }
 :root[data-theme="light"] :is(.client-device-icon, .backup-icon) { background: var(--info-bg); color: var(--info-text); }
-:root[data-theme="light"] .client-card[data-uplink-interface].is-offline,
-:root[data-theme="light"] [data-relay-interface][data-health="problem"] { background: #fff5f6; border-color: var(--danger-border); }
+:root[data-theme="light"] .client-card[data-uplink-interface].is-offline:not([data-presence]),
+:root[data-theme="light"] [data-relay-interface][data-health="problem"]:not([data-presence]) { background: #fff5f6; border-color: var(--danger-border); }
 :root[data-theme="light"] .client-card[data-uplink-interface].is-offline [data-uplink-state],
 :root[data-theme="light"] [data-relay-interface][data-health="problem"] [data-relay-state] { color: var(--red); background: var(--danger-bg); }
 :root[data-theme="light"] .relay-toast { background: var(--success-bg); color: #164c31; border-color: var(--success-border); box-shadow: var(--shadow); }

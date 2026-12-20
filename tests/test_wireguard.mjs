@@ -19,6 +19,7 @@ import { register as modemSelection } from '../frontend/src/features/interfaces/
 import { register as modemActions } from '../frontend/src/features/interfaces/modem-actions.js';
 import { createTrafficSamples } from '../frontend/src/features/devices/monitoring/traffic.js';
 import { clientLinkType, createClientCollector } from '../frontend/src/features/devices/monitoring/clients.js';
+import { createClientNotifications } from '../frontend/src/features/devices/monitoring/notifications.js';
 import { modemAttachments, stabilizeModemStatus } from '../frontend/src/features/network/modem-status.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -56,6 +57,32 @@ const key = 'A'.repeat(43) + '=';
 const otherKey = 'B'.repeat(43) + '=';
 const managedComment = 'ExitFlow peer ef12345678 SNAT 203.0.113.8';
 
+test('client notifications track transitions, disappearance and stable MAC identities per session', () => {
+  const events = [];
+  const update = createClientNotifications((row, connected) => events.push([row.ip, connected]));
+  const device = { ip: '10.0.0.2', mac: 'AA:BB:CC:DD:EE:FF', connected: true };
+  update([device], 1);
+  update([device], 1);
+  assert.deepEqual(events, [], 'Initial and unchanged snapshots stay silent');
+  const moved = { ...device, ip: '10.0.0.3', mac: 'aa-bb-cc-dd-ee-ff' };
+  update([moved], 1);
+  assert.deepEqual(events, [], 'An address change does not disconnect the same device');
+  update([{ ...moved, connected: false }], 1);
+  update([{ ...moved, connected: false }], 1);
+  update([moved], 1);
+  update([], 1);
+  update([], 1);
+  assert.deepEqual(events, [['10.0.0.3', false], ['10.0.0.3', true], ['10.0.0.3', false]]);
+  events.length = 0;
+  update([device], 2);
+  update([{ ...device, connected: false }], 3);
+  assert.deepEqual(events, [], 'Changing router sessions resets the baseline');
+  update([device, { ...device, ip: '10.0.0.4' }], 3);
+  assert.equal(events.length, 1, 'Multiple addresses for the same MAC produce one event');
+  update([device, { ip: '10.0.0.5', connected: true }], 3);
+  assert.deepEqual(events.at(-1), ['10.0.0.5', true], 'Devices without MAC use their IP');
+});
+
 test('client inventory includes idle reachable devices and rejects stale lease and connection records', async () => {
   const runningDevice = '10.0.0.2', idleDevice = '10.0.0.3', expiredDevice = '10.0.0.4', tracked = '10.0.0.5';
   const mac = suffix => '02:00:00:00:00:0' + suffix;
@@ -71,7 +98,9 @@ test('client inventory includes idle reachable devices and rejects stale lease a
   const state = { ifaceModems: [{ gateway: '10.0.0.1' }], addressLists: [] };
   const session = { generation: 1 };
   const probes = [];
+  const events = [];
   const hooks = { state, ipOnly, isTrue, isIpv4: address => /^\d+\.\d+\.\d+\.\d+$/.test(address),
+    notifyClientChanges: createClientNotifications((row, connected) => events.push([row.ip, connected])),
     isPrivateLan: address => address.startsWith('10.'), cleanHost: text => text, isExitIfaceName: () => false,
     endpointParts: () => ({}), modemForClient: () => null, readIfaceModems: async () => undefined,
     readModemNames: async () => undefined, sampleModemConnections() {}, lanConfig: () => ({}),
@@ -101,6 +130,12 @@ test('client inventory includes idle reachable devices and rejects stale lease a
   activePing = '';
   await collector.loadClientsSection(22000, null, session);
   assert.deepEqual(online(), [runningDevice]);
+  assert.deepEqual(events, [[tracked, true], [tracked, false], [idleDevice, false]]);
+  tables['/ip/arp'] = [];
+  await collector.loadClientsSection(23000, false, session);
+  assert.equal(events.length, 3, 'Rejected route snapshots never produce notifications');
+  await collector.loadClientsSection(23000, null, session);
+  assert.deepEqual(events.at(-1), [runningDevice, false], 'Disappearing clients emit a disconnect');
 });
 
 test('Peer connection checks send one ICMP packet to the tunnel or endpoint', async () => {

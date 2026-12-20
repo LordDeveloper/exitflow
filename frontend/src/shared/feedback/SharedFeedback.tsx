@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { feedback } from './store.js';
+import { attachConnectionSound } from './connection-sound';
 import type { Confirmation } from './types';
 
 function ConfirmDialog({ confirmation }: { confirmation: Confirmation }) {
@@ -42,6 +43,7 @@ export function SharedFeedback() {
   const snapshot = useSyncExternalStore(feedback.subscribe, feedback.getSnapshot, feedback.getSnapshot);
   const toasts = useRef<HTMLDivElement>(null);
   useEffect(() => feedback.attach(), []);
+  useEffect(attachConnectionSound, []);
   useEffect(() => {
     const element = toasts.current!;
     const hide = () => { if (element.matches(':popover-open')) element.hidePopover(); };

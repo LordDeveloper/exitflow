@@ -1,4 +1,8 @@
 import type { InterfacesSnapshot } from '../frontend/src/features/interfaces/types';
+import { SharedFeedback } from '../frontend/src/shared/feedback/SharedFeedback';
+import { feedback } from '../frontend/src/shared/feedback/store.js';
+import { playConnectionSound } from '../frontend/src/shared/feedback/connection-sound';
+import { createClientNotifications } from '../frontend/src/features/devices/monitoring/notifications.js';
 import { ModemsPanel } from '../frontend/src/features/network/NetworkPanels';
 import type { NetworkSnapshot } from '../frontend/src/features/network/types';
 import { act } from 'react';
@@ -742,7 +746,53 @@ async function serverCards() {
   }
 }
 
+async function clientConnectionFeedback() {
+  const original = window.AudioContext;
+  const tones: number[][] = [];
+  let closed = false;
+  class TestAudioContext {
+    state = 'running';
+    currentTime = 0;
+    destination = {};
+    createGain() {
+      return { connect() {}, disconnect() {}, gain: { setValueAtTime() {}, linearRampToValueAtTime() {} } };
+    }
+    createOscillator() {
+      const frequencies: number[] = [];
+      return { connect() {}, disconnect() {}, start() { tones.push(frequencies); }, stop() {},
+        frequency: { setValueAtTime(value: number) { frequencies.push(value); } } };
+    }
+    close() { closed = true; return Promise.resolve(); }
+  }
+  Object.defineProperty(window, 'AudioContext', { configurable: true, writable: true, value: TestAudioContext });
+  try {
+    await act(async () => root.render(<SharedFeedback />));
+    const update = createClientNotifications((row: { host: string; ip: string }, connected: boolean) => {
+      feedback.toast(connected ? 'کلاینت متصل شد' : 'کلاینت قطع شد', `${row.host} · ${row.ip}`);
+      playConnectionSound(connected);
+    });
+    const device = { ip: '10.0.0.2', host: 'Test laptop', connected: false };
+    await act(async () => update([device], 1));
+    check(!document.querySelector('.relay-toast'), 'Initial client snapshot stays silent');
+    await act(async () => update([{ ...device, connected: true }], 1));
+    check(document.querySelector('.relay-toast')?.textContent?.includes('Test laptop · 10.0.0.2'), 'Connection toast identifies the client');
+    check(tones.length === 0, 'Audio waits for a user gesture');
+    document.dispatchEvent(new Event('pointerdown'));
+    await act(async () => update([device], 1));
+    check(document.querySelector('#relayToasts')?.textContent?.includes('کلاینت قطع شد'), 'Disconnection toast is visible');
+    await act(async () => update([{ ...device, connected: true }], 1));
+    check(JSON.stringify(tones) === '[[780,520],[520,780]]', 'Disconnect and connect sounds use distinct descending and ascending tones');
+    await act(async () => root.render(null));
+    check(closed, 'Audio resources are closed on unmount');
+    results.push('Client connection/disconnection toasts, gesture-gated distinct sounds and audio cleanup');
+  } finally {
+    await act(async () => root.render(null));
+    Object.defineProperty(window, 'AudioContext', { configurable: true, writable: true, value: original });
+  }
+}
+
 try {
+  await clientConnectionFeedback();
   await themeRegressions(root, container);
   results.push('Light theme preference, synchronization, factory reset and WCAG AA text contrast');
   await interfaces();

@@ -3,9 +3,16 @@ import { SSTP_ID } from '../../sstp/constants.js';
 import { readExitPolicy as readMvExitPolicy } from '../../relays/state.js';
 import { LAN_DHCP_NAME, LAN_DHCP_COMMENT } from '../../network/constants.js';
 import { createMonitoringService } from './service.js';
+import { createClientNotifications } from './notifications.js';
+import { feedback } from '../../../shared/feedback/store.js';
+import { playConnectionSound } from '../../../shared/feedback/connection-sound';
 
 export function initializeMonitoringservice(runtime) {
 runtime.monitoringService = createMonitoringService({
+      notifyClientChanges: createClientNotifications((row, connected) => {
+          feedback.toast(connected ? 'کلاینت متصل شد' : 'کلاینت قطع شد', `${row.host || row.ip} · ${row.ip}`);
+          playConnectionSound(connected);
+      }),
       state: {
           get upstreamInterfaces() { return runtime.upstreamInterfaces; }, set upstreamInterfaces(value) { runtime.upstreamInterfaces = value; },
           get mullvadUpstream() { return runtime.mullvadUpstream; }, get relayBusy() { return runtime.relayBusy; },

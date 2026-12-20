@@ -239,6 +239,7 @@ export function createClientCollector(hooks, requests, samples) {
       request.assertCurrent();
       if (loading !== loadId) return false;
     }
+    hooks.notifyClientChanges?.(clientRows, session.generation);
     hooks.renderClientCards();
     hooks.updateSummaryStatus();
   }

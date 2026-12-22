@@ -128,10 +128,15 @@ async function interfaces() {
     check(qr && !qr.disabled,
       `QR export is available even for disabled interfaces: ${card.name}`);
   }
-  const dnsCards = [...container.querySelectorAll<HTMLButtonElement>('.ui-dns-address')];
-  check(dnsCards.length === 2 && dnsCards.every(card => card.classList.contains('relay-metric-wide')),
-    'DNS addresses each have a full-width metric card');
-  check(dnsCards[0].dataset.active === undefined && dnsCards[1].dataset.active === 'true',
+  const dnsCard = container.querySelector('.ui-dns-card')!;
+  const dnsAddresses = [...dnsCard.querySelectorAll<HTMLButtonElement>('.ui-dns-address')];
+  const modem = dnsCard.closest('article')!.querySelector('.uplink-modem')!;
+  check(dnsAddresses.length === 2 && dnsCard.classList.contains('relay-metric-wide')
+    && Boolean(dnsCard.compareDocumentPosition(modem) & Node.DOCUMENT_POSITION_FOLLOWING),
+    'Both DNS addresses share one full-width card above the modem controls');
+  check(dnsAddresses.map(button => button.textContent).join(' ') === '172.31.253.11 172.31.253.12',
+    'The merged DNS card displays the addresses without slot labels');
+  check(dnsAddresses[0].dataset.active === undefined && dnsAddresses[1].dataset.active === 'true',
     'Only the DNS address with observed traffic has active styling');
   await act(async () => container.querySelector<HTMLButtonElement>('footer button[data-icon="dns"]')!.click());
   const dnsDialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
@@ -551,7 +556,8 @@ async function agentNodeLifecycle() {
       'Peer cards show cached public IP, compact tunnel address and saved allocation before a probe');
     check(allPeers[0]?.querySelector('footer button[data-icon="dns"]') &&
       allPeers[0]?.querySelector('.ui-dns-address[data-active="true"]')?.textContent?.includes('172.31.253.1') &&
-      !allPeers[1]?.querySelector('footer button[data-icon="dns"]'),
+      !allPeers[1]?.querySelector('footer button[data-icon="dns"]') &&
+      allPeers[0]?.querySelector('.uplink-dns + .uplink-modem'),
       'Only the linked internet peer shows the DNS configuration action and active DNS metric');
     check(allPeers[0]?.textContent?.includes('UTEL #2مودم متصل'), 'Smart Peer cards show the resolved modem name');
     check(!allPeers[0]?.textContent?.includes('Traffic diagnostic detail')

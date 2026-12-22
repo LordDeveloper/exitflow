@@ -5,7 +5,7 @@ import type { InterfaceCard } from './types';
 
 const title = 'پیکربندی DNS';
 
-export function InterfaceDnsCards({ card }: { card: InterfaceCard }) {
+export function InterfaceDnsCard({ card }: { card: InterfaceCard }) {
   const [message, setMessage] = useState('');
   const copy = useRef<HTMLTextAreaElement>(null);
   const dns = card.dns || {};
@@ -26,15 +26,16 @@ export function InterfaceDnsCards({ card }: { card: InterfaceCard }) {
   }
   return <div className="uplink-dns">
     <div className="relay-metrics">
-      {addresses.map((ip, index) => {
-        const active = !card.disabled && card.dnsActiveIps?.includes(ip);
-        const label = index ? 'DNS ثانویه' : 'DNS اصلی';
-        return <button key={ip} type="button" className="relay-metric-wide ui-dns-address" data-active={active || undefined}
-          aria-label={`کپی ${label} ${ip}${active ? '، در حال استفاده' : ''}`}
-          onClick={event => { event.stopPropagation(); void copyAddress(ip); }}>
-          <strong dir="ltr">{ip}</strong><span>{label}{active ? ' · در حال استفاده' : ''}</span>
-        </button>;
-      })}
+      {addresses.length > 0 && <div className="relay-metric-wide ui-dns-card" role="group" aria-label="DNS">
+        {addresses.map(ip => {
+          const active = !card.disabled && card.dnsActiveIps?.includes(ip);
+          return <button key={ip} type="button" className="ui-dns-address" data-active={active || undefined}
+            aria-label={`کپی DNS ${ip}${active ? '، در حال استفاده' : ''}`}
+            onClick={event => { event.stopPropagation(); void copyAddress(ip); }}>
+            <strong dir="ltr">{ip}</strong>
+          </button>;
+        })}
+      </div>}
       {!addresses.length && <div className="relay-metric-wide"><strong>DNS</strong><span>{dns.state === 'pending'
         ? 'در حال ساخت…' : dns.state === 'error' ? 'ناموفق' : 'پیکربندی نشده'}</span></div>}
     </div>

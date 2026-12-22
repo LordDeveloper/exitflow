@@ -4,7 +4,7 @@ import { InterfaceDialogs } from './InterfaceDialogs';
 import { InterfaceTools } from './InterfaceTools';
 import { Icon } from '../../shared/Icon';
 import { downloadInterfaceConfig } from './download';
-import { InterfaceDnsButton, InterfaceDnsCards } from './InterfaceDns';
+import { InterfaceDnsButton, InterfaceDnsCard } from './InterfaceDns';
 import { InterfaceQrButton } from './InterfaceQrButton';
 import type { InterfaceDraft, InterfacesBridge, PeerDraft, ToolDraft } from './types';
 
@@ -71,8 +71,8 @@ export function InterfacesPanel() {
         <header className="client-card-header"><div><strong dir="ltr">{card.name}</strong></div><span className="badge">{card.state}</span></header><div className="relay-meta" dir="ltr">MTU {card.mtu} · UDP {card.port}</div>
         <div className="relay-metrics"><div><strong title={card.pingTitle}>{card.ping}</strong><span>آخرین پینگ</span></div><div><strong dir="ltr">{card.publicIp}</strong><span>آخرین IP خروجی</span></div><div className="relay-metric-wide"><strong>{card.handshake}</strong><span>آخرین هندشیک</span></div><div className="relay-metric-wide"><strong dir="ltr">{card.endpoint}</strong><span>Endpoint</span></div></div>
         <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دریافت</span><strong>{card.rxSpeed}</strong><small>{card.rx}</small></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> ارسال</span><strong>{card.txSpeed}</strong><small>{card.tx}</small></div></div>{card.test && <div className="relay-meta">{card.test}</div>}
+        <InterfaceDnsCard card={card} />
         <label className="uplink-modem">مودم خروجی<select aria-label={`مودم خروجی ${card.name}`} value={card.modem} disabled={locked || snapshot.pingAllBusy || !snapshot.connected} onChange={(event) => { void act('modem', card.name, event.target.value); }}><option value="">مودم پیش‌فرض</option><option value="smart">انتخاب هوشمند</option>{snapshot.modems.map((modem) => <option key={modem.value} value={modem.value}>{modem.label}</option>)}{card.modem && card.modem !== 'smart' && !snapshot.modems.some((modem) => modem.value === card.modem) && <option value={card.modem}>{card.modem.replace('%', ' · ')} (در دسترس نیست)</option>}</select><small>{card.modemNote}</small></label>
-        <InterfaceDnsCards card={card} />
           <footer className="relay-actions">{card.dnsConfigurable && <InterfaceDnsButton session={snapshot.session} name={card.name} disabled={locked || !snapshot.connected} />}<InterfaceQrButton session={snapshot.session} name={card.name} disabled={locked || !snapshot.connected} />{actions.map(([action, label]) => <button type="button" key={action} className="relay-icon" data-icon={action === 'remove' ? 'remove' : action} title={label} aria-label={`${label} ${card.name}`} aria-pressed={action === 'route' ? card.selected : action === 'power' ? !card.disabled : undefined} disabled={locked || !snapshot.connected || (card.disabled && !['power', 'mtu', 'download', 'edit', 'remove'].includes(action)) || (['ping', 'traffic'].includes(action) && (card.pingRunning || card.trafficRunning || snapshot.pingAllBusy))} onClick={() => { void (action === 'edit' ? openEditor(card.name) : act(action, card.name)); }}><Icon name={action} /></button>)}</footer>
         </article>)}{!snapshot?.cards.some((card) => !/^mv-wg-/i.test(card.name) && !card.serverNode && !card.nodeOnlyPeer) && <p className="empty">اینترفیس WireGuard قدیمی وجود ندارد.</p>}</div>
      </section>

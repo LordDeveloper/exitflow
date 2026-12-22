@@ -511,13 +511,12 @@
         #interfacesReact .relay-icon[aria-pressed="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; opacity: 1; }
         .uplink-dns { display: grid; gap: 4px; min-width: 0; }
         .uplink-dns small { color: var(--muted); font-size: 12px; }
-        .relay-metrics > .ui-dns-address {
-            display: grid; gap: 2px; place-content: center; width: 100%; min-height: 48px;
-            padding: 6px 4px; text-align: center; border: 1px solid #2a2426;
-            border-radius: 10px; background: #120e10; font-variant-numeric: tabular-nums;
+        .relay-metrics > .ui-dns-card { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 4px; min-height: 36px; }
+        .ui-dns-card > .ui-dns-address {
+            width: auto; min-height: 28px; padding: 4px 8px; border: 1px solid transparent;
+            border-radius: 6px; background: transparent; color: inherit; font-variant-numeric: tabular-nums;
         }
-        .relay-metrics > .ui-dns-address[data-active="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
-        .relay-metrics > .ui-dns-address[data-active="true"] span { color: inherit; }
+        .ui-dns-card > .ui-dns-address[data-active="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
         #interfaceEditor, .interface-tool-dialog {
             width: min(720px, calc(100% - 24px));
             max-height: calc(100% - 24px);

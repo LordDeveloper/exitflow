@@ -2,6 +2,51 @@ import { isTrue, isIpv4, ipOnly } from '../../shared/router/utilities.js';
 import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
 export function register(runtime) {
+runtime.readConsoleDnsSettings = async function readConsoleDnsSettings(iface, session) {
+    const { apiList } = runtime.interfaceRequests(session);
+    const rows = await apiList('/ip/address?.proplist=address,comment,interface');
+    const config = runtime.consoleDnsConfiguration(iface);
+    const addresses = runtime.consoleDnsComments(iface.name).map(comment => ipOnly(
+        rows.find(row => row.comment === comment && row.interface === runtime.CONSOLE_DNS_BRIDGE)?.address
+    ));
+    return { enabled: config?.enabled !== false, created: addresses.some(Boolean),
+        addresses: config?.addresses?.length ? config.addresses : addresses };
+};
+
+runtime.validateConsoleDnsAddresses = async function validateConsoleDnsAddresses(iface, values, session) {
+    const { apiList } = runtime.interfaceRequests(session);
+    const [addresses, pools, leases] = await Promise.all([
+        apiList('/ip/address?.proplist=address,comment,interface'),
+        apiList('/ip/pool?.proplist=ranges'),
+        apiList('/ip/dhcp-server/lease?.proplist=address,active-address')
+    ]);
+    const comments = runtime.consoleDnsComments(iface.name);
+    const number = ip => ip.split('.').reduce((n, octet) => n * 256 + Number(octet), 0);
+    const conflict = (ip, index) => addresses.some(row => !(comments[index] === row.comment && row.interface === runtime.CONSOLE_DNS_BRIDGE)
+            && runtime.prefixContainsIp(row.address, ip))
+        || leases.some(row => row.address === ip || row['active-address'] === ip)
+        || pools.some(row => String(row.ranges || '').split(',').some(range => {
+            const [first, last = first] = range.trim().split('-').map(value => value.trim());
+            return isIpv4(first) && isIpv4(last) && number(first) <= number(ip) && number(ip) <= number(last);
+        }));
+    const selected = [];
+    for (const [index, requested] of values.entries()) {
+        const existing = ipOnly(addresses.find(row => row.comment === comments[index] && row.interface === runtime.CONSOLE_DNS_BRIDGE)?.address);
+        let ip = requested;
+        if (!ip && existing && !selected.includes(existing) && !conflict(existing, index)) ip = existing;
+        for (let host = 1; !ip && host <= 254; host++) {
+            const candidate = runtime.CONSOLE_DNS_NET + host;
+            if (!selected.includes(candidate) && !conflict(candidate, index)) ip = candidate;
+        }
+        if (!ip) throw new Error('آدرس آزادی برای DNS در محدودهٔ خودکار وجود ندارد.');
+        if (selected.includes(ip) || conflict(ip, index)) {
+            throw new Error('آدرس DNS تکراری است یا با شبکه یا محدودهٔ DHCP تداخل دارد: ' + ip);
+        }
+        selected.push(ip);
+    }
+    return selected;
+};
+
 runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session = runtime.interfaceToolSession(null), onlyName) {
     const { apiList, deleteById } = runtime.interfaceRequests(session);
     const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name)
@@ -23,21 +68,39 @@ runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session =
     const result = new Map();
     for (const iface of uplinks) {
         if (onlyName && iface.name !== onlyName) continue;
-        const disabled = isTrue(iface.disabled);
+        const config = runtime.consoleDnsConfiguration?.(iface);
+        const disabled = isTrue(iface.disabled) || config?.enabled === false;
         try {
             const slots = [];
+            const requested = config?.addresses || [];
+            if (requested.length) await runtime.validateConsoleDnsAddresses(iface, requested, session);
+            if (config?.enabled === false && !requested.length && !addresses.some(row => runtime.consoleDnsComments(iface.name).includes(row.comment))) {
+                result.set(iface.name, { ips: [], state: 'off' });
+                continue;
+            }
             for (const slot of runtime.wireguardDnsSlots(iface)) {
-                const ip = await runtime.ensureConsoleDnsAddress(iface.name, addresses, slot.secondary, session);
+                const ip = await runtime.ensureConsoleDnsAddress(iface.name, addresses, slot.secondary, session, requested[Number(slot.secondary)]);
                 const comment = runtime.consoleDnsComment(iface.name, slot.secondary);
                 await runtime.ensureConsoleDnsVip(iface.name, ip, lists, comment, session);
                 slots.push({ ...slot, ip, comment });
             }
             const ips = slots.map(slot => slot.ip);
+            const byComment = new Map(slots.map(slot => [slot.comment, slot.ip]));
+            let ipChanged = false;
+            for (const [path, rows] of [['/ip/firewall/mangle', mangles], ['/ip/firewall/nat', nats], ['/ip/firewall/raw', raws]]) {
+                for (const row of rows) {
+                    if (row['.id'] && row['dst-address'] && byComment.has(row.comment) && ipOnly(row['dst-address']) !== byComment.get(row.comment)) {
+                        await deleteById(path, row['.id']);
+                        ipChanged = true;
+                    }
+                }
+            }
+            if (ipChanged) await runtime.deleteDnsGameRules(iface.name, 'all', session);
             if (disabled) {
                 for (const slot of slots) await runtime.ensureDnsDown(slot.comment, slot.ip, raws, session);
                 await runtime.deleteConsoleDnsRules(iface.name, null, ['/ip/firewall/mangle', '/ip/firewall/nat', '/ip/firewall/filter'], session);
-                await runtime.deleteDnsGameRules(iface.name, 'route', session);
-                result.set(iface.name, { ips, ip: ips[0], state: 'off', detail: 'اینترفیس خاموش است و این DNS جواب نمی‌دهد' });
+                await runtime.deleteDnsGameRules(iface.name, config?.enabled === false ? 'all' : 'route', session);
+                result.set(iface.name, { ips, ip: ips[0], state: 'off', detail: config?.enabled === false ? 'DNS غیرفعال است' : 'اینترفیس خاموش است و این DNS جواب نمی‌دهد' });
                 continue;
             }
             const comments = new Set(slots.map(slot => slot.comment));
@@ -94,7 +157,7 @@ runtime.loadSavedConsoleDns = async function loadSavedConsoleDns(interfaces, rou
         const ips = runtime.consoleDnsComments(iface.name).map(comment => ipOnly(
             addresses.find(row => row.comment === comment && !isTrue(row.disabled))?.address
         )).filter(isIpv4);
-        return [iface.name, { ips, ip: ips[0], state: isTrue(iface.disabled) ? 'off' : ips.length ? 'ready' : 'missing' }];
+        return [iface.name, { ips, ip: ips[0], state: isTrue(iface.disabled) || runtime.consoleDnsConfiguration?.(iface)?.enabled === false ? 'off' : ips.length ? 'ready' : 'missing' }];
     }));
     runtime.publishInterfaces();
 };
@@ -104,7 +167,7 @@ runtime.provisionConsoleDns = async function provisionConsoleDns(interfaces, rou
     const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name)
         && !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface));
     const signature = 'dns5|' + uplinks.map(iface => iface.name + ':' + (isTrue(iface.disabled) ? '0' : '1')
-        + ':' + runtime.wireguardDnsSlots(iface).map(slot => slot.upstream).join(',')).sort().join('|');
+        + ':' + JSON.stringify(runtime.consoleDnsConfiguration?.(iface)) + ':' + runtime.wireguardDnsSlots(iface).map(slot => slot.upstream).join(',')).sort().join('|');
     if (signature === runtime.consoleDnsSignature) return true;
     const ticket = ++runtime.consoleDnsTicket;
     const current = () => ticket === runtime.consoleDnsTicket && runtime.interfaceToolConnected(session) && runtime.getBaseUrl() === router;

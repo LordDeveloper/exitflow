@@ -74,18 +74,25 @@ runtime.ensureMarkedDnsRules = async function ensureMarkedDnsRules(name, slots, 
     }
 };
 
-runtime.ensureConsoleDnsAddress = async function ensureConsoleDnsAddress(name, addresses, secondary, session = runtime.interfaceToolSession(null)) {
-    const { deleteById } = runtime.interfaceRequests(session);
+runtime.ensureConsoleDnsAddress = async function ensureConsoleDnsAddress(name, addresses, secondary, session = runtime.interfaceToolSession(null), requested) {
+    const { apiFetch, deleteById } = runtime.interfaceRequests(session);
     const comment = runtime.consoleDnsComment(name, secondary);
     const owned = addresses.filter(row => row.comment === comment && isIpv4(ipOnly(row.address)));
     const keeper = owned[0];
     for (const extra of owned.slice(1)) {
         if (extra['.id']) await deleteById('/ip/address', extra['.id']);
     }
-    if (keeper) return ipOnly(keeper.address);
+    if (keeper) {
+        const ip = ipOnly(keeper.address);
+        if (!requested || ip === requested) return ip;
+        const address = requested + '/32';
+        await apiFetch('/ip/address/' + assertId(keeper['.id']), 'PATCH', { address });
+        keeper.address = address;
+        return requested;
+    }
     const used = new Set(addresses.map(row => ipOnly(row.address)));
-    let ip = '';
-    for (let host = 1; host <= 254; host += 1) {
+    let ip = requested || '';
+    for (let host = 1; !ip && host <= 254; host += 1) {
         const candidate = runtime.CONSOLE_DNS_NET + host;
         if (!used.has(candidate)) {
             ip = candidate;

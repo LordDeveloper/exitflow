@@ -47,8 +47,8 @@ export interface InterfacesBridge {
   managedPeer(token: number): Promise<void>;
   import(session: number, files: File[], name: string, keepalive: string, progress: (text: string) => void): Promise<File[]>;
   release(token: number): void;
-  dnsSettings(session: number, name: string): Promise<{ token: number; servers: string[] }>;
-  saveDnsSettings(token: number, servers: string[]): Promise<void>;
+  dnsSettings(session: number, name: string): Promise<{ token: number; enabled: boolean; created: boolean; addresses: string[] }>;
+  saveDnsSettings(token: number, settings: { enabled: boolean; addresses: string[] }): Promise<void>;
   tool(session: number, name: string, kind: ToolDraft['kind']): Promise<ToolDraft>;
   toolPing(token: number, address: string, size?: number): Promise<{ received: number; avg: string; milliseconds: number | null }>;
   toolMtu(token: number, mtu: number): Promise<void>;

@@ -7,7 +7,7 @@ import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
 import { Icon } from '../../shared/Icon';
 import { downloadInterfaceConfig } from '../interfaces/download';
-import { InterfaceDnsButton, InterfaceDnsCard } from '../interfaces/InterfaceDns';
+import { InterfaceDnsButton, InterfaceDnsCard, InterfaceDnsUsage } from '../interfaces/InterfaceDns';
 import { InterfaceQrButton } from '../interfaces/InterfaceQrButton';
 import type { InterfaceCard, InterfacesSnapshot } from '../interfaces/types';
 import type { AgentInventory, AgentParent, AgentPeer, AgentServer } from './types';
@@ -552,6 +552,7 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, se
     <header className="client-card-header">
       <div><strong>{label(peer)}</strong><small className="muted" dir="ltr">{card?.name || peer.interface}</small></div>
       <div className="card-header-badges">
+        <InterfaceDnsUsage card={card} />
         <span className="badge" title={!card ? linkMessage(routerRead, snapshot.connected) : undefined} data-peer-state={card?.online ? 'online' : undefined}>
           {peer.activation_pending ? 'در انتظار تکمیل' : card?.online ? 'آنلاین' : card?.state
             || (snapshot.connected ? 'خروجی متصل نیست' : 'وضعیت CHR نامشخص')}

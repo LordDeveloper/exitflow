@@ -10,7 +10,7 @@ export function createDeviceDnsMembership(hooks, requests) {
     const rows = existing || await apiList('/ip/firewall/address-list?.proplist=.id,list,address,comment,disabled');
     const wanted = new Set();
     for (const row of rows) {
-      if (hooks.isTrue(row.disabled) || !hooks.isClientAddressList(row.list)) continue;
+      if (hooks.isTrue(row.disabled) || !hooks.isClientAddressList(row.list) || hooks.clientModemKey?.(row.list)) continue;
       const ip = hooks.ipOnly(row.address);
       if (hooks.isIpv4(ip)) wanted.add(ip);
     }

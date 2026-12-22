@@ -516,7 +516,7 @@
             width: auto; min-height: 28px; padding: 4px 8px; border: 1px solid transparent;
             border-radius: 6px; background: transparent; color: inherit; font-variant-numeric: tabular-nums;
         }
-        .ui-dns-card > .ui-dns-address[data-active="true"] { background: #1e4432; color: #87ecb8; border-color: #43855b; }
+        .ui-dns-card > .ui-dns-address[data-active="true"] { color: #87ecb8; }
         #interfaceEditor, .interface-tool-dialog {
             width: min(720px, calc(100% - 24px));
             max-height: calc(100% - 24px);

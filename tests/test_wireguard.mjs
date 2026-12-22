@@ -1933,6 +1933,11 @@ test('DNS settings save only the selected peer and preserve its metadata', async
     hooks: {
       ...f.runtime, isIpv4, assertId, publishInterfaces() {}, showRelayToast() {},
       readToolInterface: async () => row, isManagedWireguardInterface: () => true,
+      readConsoleDnsSettings: async () => ({ addresses: ['', ''], created: false, enabled: true }),
+      validateConsoleDnsAddresses: async (_row, addresses) => {
+        if (addresses.includes('172.31.253.3')) throw new Error('conflict');
+        return addresses;
+      },
       applySingleInterfaceDns: async config => { writes.push(config.name); },
       apiFetch: async (path, method, fields) => {
         assert.equal(path, wg + '/' + row['.id']);
@@ -1942,8 +1947,43 @@ test('DNS settings save only the selected peer and preserve its metadata', async
     },
   });
   const draft = await bridge.dnsSettings(1, row.name);
-  await assert.rejects(bridge.saveDnsSettings(draft.token, ['no', '9.9.9.9']), /IPv4/);
-  await bridge.saveDnsSettings(draft.token, ['1.1.1.1', '9.9.9.9']);
-  assert.deepEqual(JSON.parse(row.comment.slice(tag.length + 1)), { ...metadata, dns: ['1.1.1.1', '9.9.9.9'] });
+  await assert.rejects(bridge.saveDnsSettings(draft.token, { enabled: true, addresses: ['172.31.253.1', '172.31.253.1'] }), /IPv4/);
+  await assert.rejects(bridge.saveDnsSettings(draft.token, { enabled: true, addresses: ['172.31.253.1', '172.31.253.3'] }), /conflict/);
+  const localDns = { enabled: false, addresses: ['172.31.253.1', '172.31.253.2'] };
+  await bridge.saveDnsSettings(draft.token, localDns);
+  assert.deepEqual(JSON.parse(row.comment.slice(tag.length + 1)), { ...metadata, localDns });
   assert.deepEqual(writes, [row.name]);
+});
+
+
+test('local DNS skips DHCP pools and keeps modem clients eligible', async () => {
+  const listPath = '/ip/firewall/address-list';
+  const provisional = fixture({
+    '/ip/pool': [{ ranges: '172.31.253.1-172.31.253.10' }],
+    [listPath]: [
+      { '.id': '*1', list: 'modem:direct', address: '192.168.10.2' },
+      { '.id': '*2', list: 'mv-wg-test', address: '192.168.10.3' },
+      { '.id': '*3', list: 'ef-vpn-clients', address: '192.168.10.2' },
+    ],
+  });
+  const { runtime, session, tables } = provisional;
+  runtime.isClientAddressList = name => ['modem:direct', 'mv-wg-test'].includes(name);
+  runtime.clientModemKey = name => name.startsWith('modem:') ? name.slice(6) : '';
+  const addresses = await runtime.validateConsoleDnsAddresses(iface, ['', ''], session);
+  assert.deepEqual(addresses, ['172.31.253.11', '172.31.253.12']);
+  await assert.rejects(runtime.validateConsoleDnsAddresses(iface, ['172.31.253.5', addresses[1]], session), /DHCP/);
+  const config = enabled => ({ ...iface, comment: runtime.consoleDnsSettingsComment(
+    { ...iface, comment: runtime.newWireguardInterfaceTag }, { enabled, addresses }
+  ) });
+  const on = (await runtime.ensureConsoleDns([config(true)], session, iface.name)).get(iface.name);
+  assert.deepEqual(on.ips, addresses);
+  const denied = tables.get(listPath).filter(row => row.list === runtime.CONSOLE_DNS_VPN_LIST && !isTrue(row.disabled));
+  assert.deepEqual(denied.map(row => row.address), ['192.168.10.3']);
+  const off = (await runtime.ensureConsoleDns([config(false)], session, iface.name)).get(iface.name);
+  assert.equal(off.state, 'off');
+  assert.equal(tables.get(nat).filter(row => row.chain === 'dstnat').length, 0);
+  assert.equal(tables.get('/ip/firewall/raw').filter(row => addresses.includes(row['dst-address'])).length, 4);
+  const restored = (await runtime.ensureConsoleDns([config(true)], session, iface.name)).get(iface.name);
+  assert.deepEqual(restored.ips, addresses);
+  assert.equal(tables.get(nat).filter(row => row.chain === 'dstnat').length, 4);
 });

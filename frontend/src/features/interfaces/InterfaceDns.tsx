@@ -5,6 +5,11 @@ import type { InterfaceCard } from './types';
 
 const title = 'پیکربندی DNS';
 
+export function InterfaceDnsUsage({ card }: { card?: InterfaceCard }) {
+  return card && !card.disabled && card.dns?.state !== 'off' && card.dnsActiveIps?.length
+    ? <span className="badge badge-ok">DNS در حال استفاده</span> : null;
+}
+
 export function InterfaceDnsCard({ card }: { card: InterfaceCard }) {
   const [message, setMessage] = useState('');
   const copy = useRef<HTMLTextAreaElement>(null);
@@ -28,7 +33,7 @@ export function InterfaceDnsCard({ card }: { card: InterfaceCard }) {
     <div className="relay-metrics">
       {addresses.length > 0 && <div className="relay-metric-wide ui-dns-card" role="group" aria-label="DNS">
         {addresses.map(ip => {
-          const active = !card.disabled && card.dnsActiveIps?.includes(ip);
+          const active = !card.disabled && dns.state !== 'off' && card.dnsActiveIps?.includes(ip);
           return <button key={ip} type="button" className="ui-dns-address" data-active={active || undefined}
             aria-label={`کپی DNS ${ip}${active ? '، در حال استفاده' : ''}`}
             onClick={event => { event.stopPropagation(); void copyAddress(ip); }}>
@@ -61,7 +66,7 @@ function DnsDialog({ session, name, close }: { session: number; name: string; cl
   const current = useRef(false);
   const onClose = useRef(close);
   onClose.current = close;
-  const [servers, setServers] = useState<string[] | null>(null);
+  const [settings, setSettings] = useState<{ enabled: boolean; created: boolean; addresses: string[] } | null>(null);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
   useEffect(() => {
@@ -78,7 +83,7 @@ function DnsDialog({ session, name, close }: { session: number; name: string; cl
     window.addEventListener('exitflow:tabchange', dismiss);
     void window.exitflowInterfaces.dnsSettings(session, name).then(draft => {
       if (!active) window.exitflowInterfaces.release(draft.token);
-      else { token.current = draft.token; setServers(draft.servers); }
+      else { token.current = draft.token; setSettings(draft); }
     }).catch(error => { if (active) setStatus(error instanceof Error ? error.message : String(error)); });
     return () => {
       active = false;
@@ -98,7 +103,7 @@ function DnsDialog({ session, name, close }: { session: number; name: string; cl
     setSaving(true);
     setStatus('در حال ذخیره روی روتر…');
     try {
-      await window.exitflowInterfaces.saveDnsSettings(token.current, values);
+      await window.exitflowInterfaces.saveDnsSettings(token.current, { enabled: data.has('enabled'), addresses: values });
       if (current.current) onClose.current();
     } catch (error) {
       if (current.current) { setStatus(error instanceof Error ? error.message : String(error)); setSaving(false); }
@@ -110,13 +115,15 @@ function DnsDialog({ session, name, close }: { session: number; name: string; cl
     <form onSubmit={event => { event.preventDefault(); void save(event.currentTarget); }}>
       <header><h2 id={titleId}>{title}</h2><p dir="ltr">{name}</p></header>
       <div className="interface-edit-body">
-        {servers ? <div className="interface-fields">
-          <label>DNS بالادستی اصلی<input name="primary" required dir="ltr" maxLength={15} defaultValue={servers[0]} disabled={saving} /></label>
-          <label>DNS بالادستی ثانویه<input name="secondary" required dir="ltr" maxLength={15} defaultValue={servers[1]} disabled={saving} /></label>
+        {settings ? <div className="interface-fields">
+          <label className="interface-checkbox interface-wide"><input type="checkbox" name="enabled" defaultChecked={settings.enabled} disabled={saving} /> فعال‌سازی DNS</label>
+          <label>آدرس DNS<input name="primary" dir="ltr" maxLength={15} defaultValue={settings.addresses[0]} disabled={saving} /></label>
+          <label>آدرس DNS دوم<input name="secondary" dir="ltr" maxLength={15} defaultValue={settings.addresses[1]} disabled={saving} /></label>
+          {!settings.created && <small className="interface-wide">برای تخصیص خودکار، هر دو آدرس را خالی بگذارید.</small>}
         </div> : !status && <p role="status">در حال خواندن تنظیمات…</p>}
       </div>
       <footer className="interface-edit-footer"><p role="status">{status}</p><div className="interface-edit-actions">
-        <button type="submit" disabled={!servers || saving}>ذخیره</button>
+        <button type="submit" disabled={!settings || saving}>{settings?.created ? 'ذخیره' : 'ایجاد DNS'}</button>
         <button type="button" disabled={saving} onClick={close}>بستن</button>
       </div></footer>
     </form>

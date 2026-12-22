@@ -98,7 +98,7 @@ a { color: var(--accent); }
 :root[data-theme="light"] .relay-peer[data-presence] { color: var(--text); }
 :root[data-theme="light"] :is(.relay-city, .relay-peer)[data-presence="missing"] .relay-meta { color: var(--muted); }
 :root[data-theme="light"] .ui-dns-card > .ui-dns-address { background: transparent; color: inherit; border-color: transparent; }
-:root[data-theme="light"] .ui-dns-card > .ui-dns-address[data-active="true"] { background: var(--success-bg); color: var(--green); border-color: var(--success-border); }
+:root[data-theme="light"] .ui-dns-card > .ui-dns-address[data-active="true"] { color: var(--green); }
 :root[data-theme="light"] .relay-peer[data-presence="on"] .relay-state { background: var(--success-bg); color: var(--green); }
 :root[data-theme="light"] .relay-peer[data-presence="off"] .relay-state { background: var(--danger-bg); color: var(--red); }
 :root[data-theme="light"] .relay-peer[data-presence="missing"] .relay-state { background: var(--bg-elev); color: var(--muted); }

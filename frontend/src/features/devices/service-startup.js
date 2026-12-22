@@ -90,7 +90,7 @@ runtime.deviceGamePath = createDeviceGamePath({
           udpPorts: runtime.GAME_UDP_PORTS, tcpPorts: runtime.GAME_TCP_PORTS, dnsZones: runtime.XBOX_DNS_ZONES })
   }, runtime.deviceRequests, runtime.deviceAssignment, runtime.devicePeerPath);
 runtime.deviceDnsMembership = createDeviceDnsMembership({
-      isTrue, isClientAddressList: runtime.isClientAddressList, ipOnly, isIpv4, assertId,
+      isTrue, isClientAddressList: runtime.isClientAddressList, clientModemKey: runtime.clientModemKey, ipOnly, isIpv4, assertId,
       config: () => ({ list: runtime.CONSOLE_DNS_VPN_LIST, anchor: runtime.CONSOLE_DNS_ANCHOR })
   }, runtime.deviceRequests);
 runtime.iranPath = createIranPath({

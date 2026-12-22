@@ -1,3 +1,4 @@
+import { isPrivateLan } from '../../shared/router/utilities.js';
 import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 import { matchesAgentPeer } from '../server-agents/peer-link.js';
 
@@ -108,18 +109,27 @@ export function createInterfaceController(ctx) {
       if (/^mv-wg-/i.test(name) || isNodeOnlyPeer(row) || isServerNodeInterface(row) || !hooks.isManagedWireguardInterface(row)) {
         throw new Error('تنظیم DNS برای این اینترفیس در دسترس نیست.');
       }
-      return { token: remember(session, row), servers: hooks.wireguardDnsSlots(row).map(slot => slot.upstream) };
+      const settings = await hooks.readConsoleDnsSettings(row, session);
+      return { token: remember(session, row), ...settings };
     },
-    async saveDnsSettings(token, servers) {
+    async saveDnsSettings(token, settings) {
       const { session } = getDraft(token);
-      if (!Array.isArray(servers) || servers.length !== 2 || !servers.every(hooks.isIpv4)) {
-        throw new Error('دو آدرس IPv4 معتبر وارد کنید.');
+      const addresses = settings?.addresses;
+      if (typeof settings?.enabled !== 'boolean' || !Array.isArray(addresses) || addresses.length !== 2) {
+        throw new Error('تنظیمات DNS نامعتبر است.');
+      }
+      const manual = addresses.some(Boolean);
+      if (manual && (!addresses.every(ip => isPrivateLan(ip) && String(ip).split('.').every(part => String(Number(part)) === part))
+          || new Set(addresses).size !== 2)) {
+        throw new Error('دو آدرس IPv4 خصوصی و متفاوت وارد کنید یا هر دو فیلد را خالی بگذارید.');
       }
       await operation(session, async () => {
         const row = await hooks.readToolInterface(session);
         check(session);
         if (isNodeOnlyPeer(row) || isServerNodeInterface(row)) throw new Error('نوع اینترفیس تغییر کرده است.');
-        const comment = hooks.consoleDnsSettingsComment(row, servers);
+        const resolved = manual || settings.enabled ? await hooks.validateConsoleDnsAddresses(row, addresses, session) : [];
+        const config = { enabled: settings.enabled, addresses: resolved };
+        const comment = hooks.consoleDnsSettingsComment(row, config);
         if (comment !== row.comment) {
           await hooks.apiFetch('/interface/wireguard/' + hooks.assertId(row['.id']), 'PATCH', { comment }, 8000, session);
           if ((await hooks.readToolInterface(session)).comment !== comment) throw new Error('تنظیمات DNS روی روتر تأیید نشد.');

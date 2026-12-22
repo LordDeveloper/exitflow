@@ -88,7 +88,7 @@ async function interfaces() {
   let holdExport = false;
   let finishExport: (value: { filename: string; content: string }) => void = () => {};
   let failExport = false;
-  const dnsSaves: [number, string[]][] = [];
+  const dnsSaves: [number, { enabled: boolean; addresses: string[] }][] = [];
   const onDownload = (event: MouseEvent) => {
     if (event.target instanceof HTMLAnchorElement && event.target.download) {
       event.preventDefault();
@@ -101,9 +101,9 @@ async function interfaces() {
     release() {},
     dnsSettings: async (session: number, name: string) => {
       check(session === 1 && name === 'legacy-wg', 'DNS settings read the selected interface and session');
-      return { token: 42, servers: ['1.1.1.1', '1.0.0.1'] };
+      return { token: 42, created: true, enabled: true, addresses: ['172.31.253.11', '172.31.253.12'] };
     },
-    saveDnsSettings: async (token: number, servers: string[]) => { dnsSaves.push([token, servers]); },
+    saveDnsSettings: async (token: number, settings: { enabled: boolean; addresses: string[] }) => { dnsSaves.push([token, settings]); },
     exportConfig: async (session: number, name: string) => {
       exports.push([session, name]);
       if (failExport) throw new Error('WireGuard private key is unavailable.');
@@ -136,15 +136,18 @@ async function interfaces() {
     'Both DNS addresses share one full-width card above the modem controls');
   check(dnsAddresses.map(button => button.textContent).join(' ') === '172.31.253.11 172.31.253.12',
     'The merged DNS card displays the addresses without slot labels');
+  check(dnsCard.closest('article')?.querySelector('header .badge-ok')?.textContent === 'DNS در حال استفاده',
+    'Active DNS is shown in the card header');
   check(dnsAddresses[0].dataset.active === undefined && dnsAddresses[1].dataset.active === 'true',
     'Only the DNS address with observed traffic has active styling');
   await act(async () => container.querySelector<HTMLButtonElement>('footer button[data-icon="dns"]')!.click());
   const dnsDialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
   const primary = dnsDialog.querySelector<HTMLInputElement>('input[name="primary"]')!;
-  check(dnsDialog.open && primary.value === '1.1.1.1', 'DNS footer action opens the saved settings');
-  primary.value = '9.9.9.9';
+  check(dnsDialog.open && primary.value === '172.31.253.11', 'DNS footer action opens the saved settings');
+  primary.value = '172.31.253.13';
+  await act(async () => dnsDialog.querySelector<HTMLInputElement>('input[name=enabled]')!.click());
   await act(async () => dnsDialog.querySelector('form')!.requestSubmit());
-  check(JSON.stringify(dnsSaves) === JSON.stringify([[42, ['9.9.9.9', '1.0.0.1']]]) && !dnsDialog.open,
+  check(JSON.stringify(dnsSaves) === JSON.stringify([[42, { enabled: false, addresses: ['172.31.253.13', '172.31.253.12'] }]]) && !dnsDialog.open,
     'Saving DNS submits the edited values for the opened interface and closes the modal');
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="دانلود disabled-wg"]')!.click());
   check(JSON.stringify(exports) === JSON.stringify([[1, 'disabled-wg']]), 'Download captures the selected interface and router session');

@@ -11,7 +11,7 @@ runtime.syncConsoleDnsClients = async function syncConsoleDnsClients(existing, s
     const rows = existing || await apiList('/ip/firewall/address-list?.proplist=.id,list,address,comment,disabled');
     const wanted = new Set();
     for (const row of rows) {
-        if (isTrue(row.disabled) || !runtime.isClientAddressList(row.list)) continue;
+        if (isTrue(row.disabled) || !runtime.isClientAddressList(row.list) || runtime.clientModemKey?.(row.list)) continue;
         const ip = ipOnly(row.address);
         if (isIpv4(ip)) wanted.add(ip);
     }

@@ -4,7 +4,7 @@ import { InterfaceDialogs } from './InterfaceDialogs';
 import { InterfaceTools } from './InterfaceTools';
 import { Icon } from '../../shared/Icon';
 import { downloadInterfaceConfig } from './download';
-import { InterfaceDnsButton, InterfaceDnsCard } from './InterfaceDns';
+import { InterfaceDnsButton, InterfaceDnsCard, InterfaceDnsUsage } from './InterfaceDns';
 import { InterfaceQrButton } from './InterfaceQrButton';
 import type { InterfaceDraft, InterfacesBridge, PeerDraft, ToolDraft } from './types';
 
@@ -68,7 +68,7 @@ export function InterfacesPanel() {
         </form><button type="button" disabled={locked || !snapshot?.connected} onClick={() => { void act('dns'); }}>اعمال تنظیمات DNS کنسول</button>
        </>
         <div className="client-cards">{snapshot?.cards.filter((card) => !/^mv-wg-/i.test(card.name) && !card.serverNode && !card.nodeOnlyPeer).map((card) => <article key={card.id} className={`client-card${card.offline ? ' is-offline' : ''}`} data-presence={card.disabled ? 'off' : 'on'}>
-        <header className="client-card-header"><div><strong dir="ltr">{card.name}</strong></div><span className="badge">{card.state}</span></header><div className="relay-meta" dir="ltr">MTU {card.mtu} · UDP {card.port}</div>
+        <header className="client-card-header"><div><strong dir="ltr">{card.name}</strong></div><div className="card-header-badges"><InterfaceDnsUsage card={card} /><span className="badge">{card.state}</span></div></header><div className="relay-meta" dir="ltr">MTU {card.mtu} · UDP {card.port}</div>
         <div className="relay-metrics"><div><strong title={card.pingTitle}>{card.ping}</strong><span>آخرین پینگ</span></div><div><strong dir="ltr">{card.publicIp}</strong><span>آخرین IP خروجی</span></div><div className="relay-metric-wide"><strong>{card.handshake}</strong><span>آخرین هندشیک</span></div><div className="relay-metric-wide"><strong dir="ltr">{card.endpoint}</strong><span>Endpoint</span></div></div>
         <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دریافت</span><strong>{card.rxSpeed}</strong><small>{card.rx}</small></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> ارسال</span><strong>{card.txSpeed}</strong><small>{card.tx}</small></div></div>{card.test && <div className="relay-meta">{card.test}</div>}
         <InterfaceDnsCard card={card} />

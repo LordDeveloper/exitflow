@@ -13,13 +13,20 @@ runtime.wireguardDnsSlots = function wireguardDnsSlots(iface) {
     return runtime.CONSOLE_DNS_SLOTS;
 };
 
-runtime.consoleDnsSettingsComment = function consoleDnsSettingsComment(iface, servers) {
+runtime.consoleDnsConfiguration = function consoleDnsConfiguration(iface) {
+    const comment = String(iface.comment || '');
+    const start = comment.indexOf(' {');
+    try { return start < 0 ? null : JSON.parse(comment.slice(start + 1)).localDns || null; }
+    catch { return null; }
+};
+
+runtime.consoleDnsSettingsComment = function consoleDnsSettingsComment(iface, settings) {
     const comment = String(iface.comment || '');
     const tag = [runtime.newWireguardInterfaceTag, runtime.upstreamInterfaceTag]
         .find(value => value && (comment === value || comment.startsWith(value + ' ')));
     if (!tag) throw new Error('اینترفیس برای تنظیم DNS باید تحت مدیریت ExitFlow باشد.');
     const metadata = comment === tag ? {} : JSON.parse(comment.slice(tag.length + 1));
-    return tag + ' ' + JSON.stringify({ ...metadata, dns: servers });
+    return tag + ' ' + JSON.stringify({ ...metadata, localDns: settings });
 };
 
 runtime.consoleDnsComment = function consoleDnsComment(name, secondary = false) {

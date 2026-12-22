@@ -24,7 +24,7 @@ export function createWireguardCollector(hooks, requests, samples) {
       request.apiList('/interface/wireguard?.proplist=.id,name,comment,disabled,running,listen-port'),
       request.apiList('/interface?.proplist=name,comment,rx-byte,tx-byte,running,disabled'),
       request.apiList('/interface/wireguard/peers?.proplist=.id,interface,public-key,endpoint-address,endpoint-port,current-endpoint-address,current-endpoint-port,last-handshake,rx,tx,disabled'),
-      request.apiList('/ip/firewall/mangle?.proplist=.id,chain,action,new-routing-mark,routing-mark,bytes,comment,src-address-list,dst-address,protocol,src-port,disabled'),
+      request.apiList('/ip/firewall/mangle?.proplist=.id,chain,action,new-routing-mark,routing-mark,bytes,comment,src-address-list,dst-address,dst-port,protocol,src-port,disabled'),
       readAddressLists(request, session),
     ]);
     request.assertCurrent();
@@ -89,7 +89,8 @@ export function createWireguardCollector(hooks, requests, samples) {
     let upstreamMangleBytes = 0;
     for (const rule of mangleRules) {
       if (rule.action === 'mark-connection' && !isTrue(rule.disabled)
-          && /^Exitflow dns [A-Za-z0-9_.-]+(?: secondary)?$/.test(rule.comment || '')) {
+          && (/^Exitflow dns [A-Za-z0-9_.-]+(?: secondary)?$/.test(rule.comment || '')
+            || (String(rule.comment || '').startsWith('Exitflow smart DNS ') && String(rule['dst-port']) === '53'))) {
         const address = ipOnly(rule['dst-address']);
         if (isIpv4(address)) dnsBytes.set(address, (dnsBytes.get(address) || 0) + (Number(rule.bytes) || 0));
       }

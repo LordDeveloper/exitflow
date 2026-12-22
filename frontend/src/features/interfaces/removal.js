@@ -131,6 +131,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
         ))) {
             await deleteById('/ip/firewall/nat', nat['.id']);
         }
+        if (runtime.consoleDnsConfiguration?.(iface)?.mode === 'smart') await runtime.removeSmartDns(iface, session);
         await runtime.removeConsoleDns(iface.name, session);
         for (const row of mangles.filter(row => row.comment === 'client via ' + iface.name
             && row.chain === 'prerouting' && row.action === 'mark-routing' && row['src-address-list'] === iface.name

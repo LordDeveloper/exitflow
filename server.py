@@ -284,6 +284,18 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         content_len = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_len) if content_len > 0 else None
 
+        timeout = 15
+        if method == "POST" and urlsplit(target_url).path == "/rest/tool/fetch" and body:
+            try:
+                fetch_payload = json.loads(body)
+                if isinstance(fetch_payload, dict) and fetch_payload.get("url") in (
+                    "https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-smart-dns-amd64.tar",
+                    "https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-smart-dns-arm64.tar",
+                ):
+                    timeout = 175
+            except (ValueError, UnicodeError):
+                pass
+
         req = urllib.request.Request(target_url, data=body, method=method)
         if "Authorization" in self.headers:
             req.add_header("Authorization", self.headers["Authorization"])
@@ -297,7 +309,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         opener = urllib.request.build_opener(*handlers)
 
         try:
-            with opener.open(req, timeout=15) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 resp_data = resp.read()
                 if sstp and resp_data:
                     resp_data = filter_sstp_response(resp_data)

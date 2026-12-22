@@ -37,11 +37,24 @@ the CHR and the profile container are running.
   destination IPs, another address family configured outside the resolver, or
   hard-coded IPs. Smart DNS does not guarantee protection from account bans.
 
-## Integration status
+## Install from ExitFlow
 
-This branch contains the container runtime, image definition and a CHR
-firewall rule model. It does not configure live RouterOS devices. Provisioning
-still needs to create and reconcile the container, veth, IPs, eligible client
-list, routing table and firewall rules, including placement ahead of legacy
-DNS, policy and FastTrack rules. The dashboard and peer lifecycle hooks are
-pending.
+In the interface card footer, open **Install and Configure DNS**, leave both
+address fields empty for automatic allocation or enter two available private
+IPv4 addresses, and submit with DNS enabled.
+
+The router needs the RouterOS Container package, permission to run containers
+in device mode, storage for the image, and HTTPS access to GitHub. ExitFlow
+selects the release image for the CHR architecture, creates a dedicated bridge
+and veth, imports the image, and sets it to start on boot. A managed ExitFlow
+LAN is preferred, with an unambiguous DHCP LAN as a fallback. Only that LAN is
+allowed to send DNS or TLS traffic to the profile. Tunnel-routed clients are
+excluded by the existing ExitFlow membership list.
+
+Both DNS addresses share one isolated container and the selected WireGuard
+egress. ExitFlow checks the container listener from the router before switching the DNS addresses. Disabling DNS closes the profile's client ports and stops the container.
+Profile removal removes its managed RouterOS resources. Enable Container device
+mode on CHR before installation if RouterOS requires a physical power cycle.
+
+The automated tests use a RouterOS REST fixture. Validate actual forwarding
+and Xbox sign-in on the target CHR before relying on the profile.

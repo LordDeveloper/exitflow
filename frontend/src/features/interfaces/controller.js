@@ -127,8 +127,10 @@ export function createInterfaceController(ctx) {
         const row = await hooks.readToolInterface(session);
         check(session);
         if (isNodeOnlyPeer(row) || isServerNodeInterface(row)) throw new Error('نوع اینترفیس تغییر کرده است.');
+        if (settings.enabled) await hooks.checkSmartDnsContainer?.(session);
         const resolved = manual || settings.enabled ? await hooks.validateConsoleDnsAddresses(row, addresses, session) : [];
-        const config = { enabled: settings.enabled, addresses: resolved };
+        const smart = settings.enabled || hooks.consoleDnsConfiguration?.(row)?.mode === 'smart';
+        const config = { enabled: settings.enabled, addresses: resolved, ...(smart ? { mode: 'smart' } : {}) };
         const comment = hooks.consoleDnsSettingsComment(row, config);
         if (comment !== row.comment) {
           await hooks.apiFetch('/interface/wireguard/' + hooks.assertId(row['.id']), 'PATCH', { comment }, 8000, session);

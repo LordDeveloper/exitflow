@@ -11,7 +11,7 @@ runtime.availableWireGuardPort = function availableWireGuardPort(interfaces) {
 
 runtime.setPeerDisabledState = async function setPeerDisabledState(ifaceName, disable, ifaces, session = runtime.interfaceToolSession(null)) {
     const { apiFetch, apiList } = runtime.interfaceRequests(session);
-    ifaces ??= await apiList('/interface/wireguard?.proplist=.id,name,listen-port');
+    ifaces ??= await apiList('/interface/wireguard?.proplist=.id,name,listen-port,comment');
     const target = ifaces.find((item) => item.name === ifaceName);
     if (!target || !target['.id']) {
         throw new Error(`اینترفیس ${ifaceName} در روتر پیدا نشد`);
@@ -25,6 +25,9 @@ runtime.setPeerDisabledState = async function setPeerDisabledState(ifaceName, di
     }
     await apiFetch(`/interface/wireguard/${assertId(target['.id'])}`, 'PATCH', changes);
     Object.assign(target, changes);
+    if (runtime.consoleDnsConfiguration?.(target)?.mode === 'smart') {
+        await runtime.applySingleInterfaceDns(target, session);
+    }
 };
 
 runtime.bounceWireGuardInterface = async function bounceWireGuardInterface(ifaceName, session = runtime.interfaceToolSession(null)) {

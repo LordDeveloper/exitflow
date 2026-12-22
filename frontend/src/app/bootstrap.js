@@ -26,6 +26,7 @@ import { register as registerDiagnosticsEntryRuntime } from '../features/diagnos
 import { register as registerSharedApiDashboard } from '../shared/api/dashboard.js';
 import { register as registerRelaysEntryRuntime } from '../features/relays/entry-runtime.js';
 import { register as registerCredentialsEntryRuntime } from '../features/credentials/entry-runtime.js';
+import { register as registerSmartDnsInstall } from '../features/interfaces/smart-dns-install.js';
 import { register as registerInterfacesDnsModel } from '../features/interfaces/dns-model.js';
 import { register as registerInterfacesDnsMembership } from '../features/interfaces/dns-membership.js';
 import { register as registerInterfacesDnsRules } from '../features/interfaces/dns-rules.js';
@@ -72,6 +73,7 @@ export function initializeDashboard() {
   registerRelaysEntryRuntime(runtime);
   registerCredentialsEntryRuntime(runtime);
   registerInterfacesDnsModel(runtime);
+  registerSmartDnsInstall(runtime);
   registerInterfacesDnsMembership(runtime);
   registerInterfacesDnsRules(runtime);
   registerInterfacesDnsCleanup(runtime);

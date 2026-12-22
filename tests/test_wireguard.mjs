@@ -405,6 +405,9 @@ function fixture(seed = {}) {
       calls.push({ path, method, body, session: captured });
       if (runtime.beforeRequest) await runtime.beforeRequest(path, method, body);
       const base = path.split('?')[0];
+      if (base === '/tool/fetch' && method === 'POST' && body?.output === 'user' && body.url.endsWith('/health')) {
+        return tables.get(base) || [];
+      }
       if (method === 'GET') return structuredClone(tables.get(base) || []);
       if (method === 'PUT') {
         const row = { ...body, '.id': '*' + (++next).toString(16).toUpperCase() };
@@ -1995,4 +1998,53 @@ test('local DNS skips DHCP pools and keeps modem clients eligible', async () => 
   const restored = (await runtime.ensureConsoleDns([config(true)], session, iface.name)).get(iface.name);
   assert.deepEqual(restored.ips, addresses);
   assert.equal(tables.get(nat).filter(row => row.chain === 'dstnat').length, 4);
+});
+
+test('Smart DNS install boots one container and migrates both DNS addresses to it', async () => {
+  const { register } = await import('../frontend/src/features/interfaces/smart-dns-install.js');
+  const f = fixture({
+    '/system/resource': [{ 'architecture-name': 'x86_64' }],
+    '/tool/fetch': [{ data: 'exitflow-smart-dns-ready' }],
+    '/ip/dhcp-server': [{ name: 'exitflow-lan', interface: 'bridge-lan' }],
+    '/ip/address': [{ '.id': '*1', address: '192.168.10.1/24', interface: 'bridge-lan' }],
+    '/interface/wireguard/peers': [{ interface: iface.name, 'allowed-address': '0.0.0.0/0' }],
+  });
+  const { runtime, session, tables, calls } = f;
+  register(runtime);
+  runtime.beforeRequest = (path, method, fields) => {
+    if (method === 'PUT' && path === '/container') fields.status = 'stopped';
+    if (path === '/container/start' || path === '/container/stop') {
+      const row = tables.get('/container').find(item => item['.id'] === fields.numbers);
+      row.status = path.endsWith('start') ? 'running' : 'stopped';
+    }
+  };
+  const existing = (await runtime.ensureConsoleDns([iface], session, iface.name)).get(iface.name);
+  assert.notEqual(existing.state, 'error');
+  const profile = { ...iface, comment: runtime.consoleDnsSettingsComment(
+    { ...iface, comment: runtime.newWireguardInterfaceTag },
+    { mode: 'smart', enabled: true, addresses: existing.ips }
+  ) };
+  const sync = async row => (await runtime.ensureConsoleDns([row], session, row.name)).get(row.name);
+  const installed = await sync(profile);
+  assert.equal(installed.state, 'ready', installed.detail);
+  const containerRows = tables.get('/container');
+  assert.equal(containerRows.length, 1);
+  assert.equal(containerRows[0].status, 'running');
+  assert.equal(containerRows[0]['start-on-boot'], 'yes');
+  assert.ok(calls.some(call => call.path === '/tool/fetch' && call.body.url.endsWith('/exitflow-smart-dns-amd64.tar')));
+  const dnsRedirects = tables.get(nat).filter(row => row.chain === 'dstnat' && row['dst-port'] === '53');
+  assert.equal(dnsRedirects.length, 4);
+  assert.ok(dnsRedirects.every(row => row['to-addresses'] === '172.30.0.2' && row['in-interface'] === 'bridge-lan'));
+  assert.ok(!tables.get(nat).some(row => /^Exitflow dns wg-test(?: secondary)?$/.test(row.comment || '')));
+  assert.ok(tables.get('/ip/firewall/filter').some(row => row.action === 'drop' && row['out-interface'] === '!' + iface.name));
+  assert.equal((await sync(profile)).state, 'ready');
+  assert.equal(calls.filter(call => call.path === '/tool/fetch' && call.body.url.endsWith('.tar')).length, 1, 'Reconciliation reuses the installed image and container');
+  assert.equal(tables.get(nat).filter(row => row.chain === 'dstnat' && row['dst-port'] === '53').length, 4);
+  assert.equal((await sync({ ...profile, disabled: 'true' })).state, 'off');
+  assert.equal(containerRows[0].status, 'stopped');
+  assert.equal((await sync(profile)).state, 'ready');
+  assert.equal(containerRows[0].status, 'running');
+  await runtime.removeSmartDns(profile, session);
+  assert.equal(tables.get('/container').length, 0);
+  assert.equal(tables.get('/interface/veth').length, 0);
 });

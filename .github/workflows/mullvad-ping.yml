@@ -293,9 +293,16 @@ jobs:
           compression-level: 0
 
   smart-dns-candidate:
-    if: github.event_name == 'workflow_dispatch' && inputs.full_build
+    if: (github.event_name == 'workflow_dispatch' && inputs.full_build) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     needs: changes
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -309,11 +316,11 @@ jobs:
           docker build --file packaging/smart-dns/Dockerfile --tag "$image" .
           docker run --rm --network none --volume "$PWD/tests:/tests:ro" --entrypoint python "$image" \
             -m unittest discover -s /tests -p 'test_smart_dns*.py'
-          docker save --output "exitflow-smart-dns-${version}-amd64.tar" "$image"
+          docker save --output "exitflow-smart-dns-${{ matrix.arch }}.tar" "$image"
       - uses: actions/upload-artifact@v4
         with:
-          name: exitflow-smart-dns-amd64
-          path: exitflow-smart-dns-*-amd64.tar
+          name: exitflow-smart-dns-${{ matrix.arch }}
+          path: exitflow-smart-dns-${{ matrix.arch }}.tar
           if-no-files-found: error
 
   desktop:
@@ -396,7 +403,7 @@ jobs:
     permissions:
       contents: write
       actions: read
-    needs: [changes, pipeline-tests, frontend, python-tests, ping, agent, desktop, dashboard-update, inventory]
+    needs: [changes, pipeline-tests, frontend, python-tests, ping, agent, desktop, dashboard-update, inventory, smart-dns-candidate]
     if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.inventory.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     steps:
@@ -409,6 +416,11 @@ jobs:
         with:
           pattern: component-*
           path: components
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: exitflow-smart-dns-*
+          path: release-files
           merge-multiple: true
       - name: Verify release inventory, component hashes and current dashboard
         run: python packaging/component_artifacts.py assemble

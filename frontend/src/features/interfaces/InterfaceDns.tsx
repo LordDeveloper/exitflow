@@ -4,7 +4,7 @@ import { ToggleSwitch } from '../../shared/ToggleSwitch';
 import { Icon } from '../../shared/Icon';
 import type { InterfaceCard } from './types';
 
-const title = 'پیکربندی DNS';
+const title = 'نصب و پیکربندی DNS';
 
 export function InterfaceDnsUsage({ card }: { card?: InterfaceCard }) {
   return card && !card.disabled && card.dns?.state !== 'off' && card.dnsActiveIps?.length
@@ -102,7 +102,7 @@ function DnsDialog({ session, name, close }: { session: number; name: string; cl
     const data = new FormData(form);
     const values = ['primary', 'secondary'].map(key => String(data.get(key) || '').trim());
     setSaving(true);
-    setStatus('در حال ذخیره روی روتر…');
+    setStatus('در حال نصب و اعمال تنظیمات روی CHR…');
     try {
       await window.exitflowInterfaces.saveDnsSettings(token.current, { enabled: data.has('enabled'), addresses: values });
       if (current.current) onClose.current();

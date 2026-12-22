@@ -9,7 +9,7 @@ runtime.readConsoleDnsSettings = async function readConsoleDnsSettings(iface, se
     const addresses = runtime.consoleDnsComments(iface.name).map(comment => ipOnly(
         rows.find(row => row.comment === comment && row.interface === runtime.CONSOLE_DNS_BRIDGE)?.address
     ));
-    return { enabled: config?.enabled !== false, created: addresses.some(Boolean),
+    return { enabled: config?.enabled !== false, created: config?.mode === 'smart' && addresses.some(Boolean),
         addresses: config?.addresses?.length ? config.addresses : addresses };
 };
 
@@ -70,11 +70,16 @@ runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session =
         if (onlyName && iface.name !== onlyName) continue;
         const config = runtime.consoleDnsConfiguration?.(iface);
         const disabled = isTrue(iface.disabled) || config?.enabled === false;
+        const removeLegacy = async () => {
+            await runtime.deleteConsoleDnsRules(iface.name, null, null, session);
+            await runtime.deleteDnsGameRules(iface.name, 'all', session);
+        };
         try {
             const slots = [];
             const requested = config?.addresses || [];
             if (requested.length) await runtime.validateConsoleDnsAddresses(iface, requested, session);
             if (config?.enabled === false && !requested.length && !addresses.some(row => runtime.consoleDnsComments(iface.name).includes(row.comment))) {
+                if (config.mode === 'smart') await runtime.reconcileSmartDns(iface, [], false, session, { removeLegacy });
                 result.set(iface.name, { ips: [], state: 'off' });
                 continue;
             }
@@ -96,6 +101,12 @@ runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session =
                 }
             }
             if (ipChanged) await runtime.deleteDnsGameRules(iface.name, 'all', session);
+            if (config?.mode === 'smart') {
+                if (!disabled) await runtime.ensureConsoleDnsExit(iface.name, snapshot, session);
+                await runtime.reconcileSmartDns(iface, slots, !disabled, session, { removeLegacy });
+                result.set(iface.name, { ips, ip: ips[0], state: disabled ? 'off' : 'ready' });
+                continue;
+            }
             if (disabled) {
                 for (const slot of slots) await runtime.ensureDnsDown(slot.comment, slot.ip, raws, session);
                 await runtime.deleteConsoleDnsRules(iface.name, null, ['/ip/firewall/mangle', '/ip/firewall/nat', '/ip/firewall/filter'], session);
@@ -150,14 +161,22 @@ runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session =
 
 runtime.loadSavedConsoleDns = async function loadSavedConsoleDns(interfaces, router, session = runtime.interfaceToolSession(null)) {
     const { apiList } = runtime.interfaceRequests(session);
-    const addresses = await apiList('/ip/address?.proplist=address,comment,disabled').catch(() => []);
+    const [addresses, containers] = await Promise.all([
+        apiList('/ip/address?.proplist=address,comment,disabled').catch(() => []),
+        interfaces.some(iface => runtime.consoleDnsConfiguration?.(iface)?.mode === 'smart')
+            ? apiList('/container?.proplist=comment,status,running').catch(() => []) : []
+    ]);
     runtime.assertInterfaceSession(session);
     if (!runtime.monitoring || runtime.getBaseUrl() !== router) return;
     runtime.interfaceDnsByName = new Map(interfaces.map(iface => {
         const ips = runtime.consoleDnsComments(iface.name).map(comment => ipOnly(
             addresses.find(row => row.comment === comment && !isTrue(row.disabled))?.address
         )).filter(isIpv4);
-        return [iface.name, { ips, ip: ips[0], state: isTrue(iface.disabled) || runtime.consoleDnsConfiguration?.(iface)?.enabled === false ? 'off' : ips.length ? 'ready' : 'missing' }];
+        const config = runtime.consoleDnsConfiguration?.(iface);
+        const off = isTrue(iface.disabled) || config?.enabled === false;
+        const running = config?.mode !== 'smart' || runtime.smartDnsContainerRunning?.(iface, containers);
+        return [iface.name, { ips, ip: ips[0], state: off ? 'off' : !ips.length ? 'missing' : running ? 'ready' : 'error',
+            ...(!off && !running && ips.length ? { detail: 'کانتینر Smart DNS در حال اجرا نیست.' } : {}) }];
     }));
     runtime.publishInterfaces();
 };

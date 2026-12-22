@@ -129,6 +129,26 @@ class DnsDatagrams(asyncio.DatagramProtocol):
             task.cancel()
 
 
+async def health_reply(reader, writer, router):
+    try:
+        if writer.get_extra_info("peername")[0] != router:
+            return
+        async with asyncio.timeout(3):
+            headers = await reader.readuntil(b"\r\n\r\n")
+            if headers.split(b"\r\n", 1)[0].split()[:2] != [b"GET", b"/health"]:
+                return
+            body = b"exitflow-smart-dns-ready"
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+                + f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
+            )
+            await writer.drain()
+    except (OSError, EOFError, ValueError, asyncio.LimitOverrunError):
+        pass
+    finally:
+        writer.close()
+
+
 async def serve():
     bind = str(ipaddress.IPv4Address(os.environ["EXITFLOW_LISTEN_IP"]))
     router = os.environ["EXITFLOW_ROUTER_IP"]
@@ -143,7 +163,10 @@ async def serve():
                 lambda: DnsDatagrams(service), local_addr=(bind, 53)
             )
             try:
-                await asyncio.gather(dns_tcp.serve_forever(), proxy.serve_forever())
+                async with await asyncio.start_server(
+                    lambda reader, writer: health_reply(reader, writer, service.router), bind, 8080, limit=1024
+                ) as health:
+                    await asyncio.gather(dns_tcp.serve_forever(), proxy.serve_forever(), health.serve_forever())
             finally:
                 udp.close()
                 await relay.close_sessions()

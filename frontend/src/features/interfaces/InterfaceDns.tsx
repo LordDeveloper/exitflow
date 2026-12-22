@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ToggleSwitch } from '../../shared/ToggleSwitch';
 import { Icon } from '../../shared/Icon';
 import type { InterfaceCard } from './types';
 
@@ -10,7 +11,7 @@ export function InterfaceDnsUsage({ card }: { card?: InterfaceCard }) {
     ? <span className="badge badge-ok">DNS در حال استفاده</span> : null;
 }
 
-export function InterfaceDnsCard({ card }: { card: InterfaceCard }) {
+export function InterfaceDnsCard({ card }: { card: Pick<InterfaceCard, 'dns' | 'disabled' | 'dnsActiveIps'> }) {
   const [message, setMessage] = useState('');
   const copy = useRef<HTMLTextAreaElement>(null);
   const dns = card.dns || {};
@@ -116,7 +117,7 @@ function DnsDialog({ session, name, close }: { session: number; name: string; cl
       <header><h2 id={titleId}>{title}</h2><p dir="ltr">{name}</p></header>
       <div className="interface-edit-body">
         {settings ? <div className="interface-fields">
-          <label className="interface-checkbox interface-wide"><input type="checkbox" name="enabled" defaultChecked={settings.enabled} disabled={saving} /> فعال‌سازی DNS</label>
+          <ToggleSwitch className="interface-wide" name="enabled" defaultChecked={settings.enabled} disabled={saving}>فعال‌سازی DNS</ToggleSwitch>
           <label>آدرس DNS<input name="primary" dir="ltr" maxLength={15} defaultValue={settings.addresses[0]} disabled={saving} /></label>
           <label>آدرس DNS دوم<input name="secondary" dir="ltr" maxLength={15} defaultValue={settings.addresses[1]} disabled={saving} /></label>
           {!settings.created && <small className="interface-wide">برای تخصیص خودکار، هر دو آدرس را خالی بگذارید.</small>}

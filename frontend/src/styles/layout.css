@@ -314,6 +314,22 @@
         .switch input:checked + .switch-ui { background: #047857; }
         .switch input:checked + .switch-ui::after { transform: translateX(-16px); }
         .switch input:focus-visible + .switch-ui { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .switch.switch-compact {
+            display: inline-flex; width: fit-content; justify-self: start;
+            align-items: center; gap: 7px; padding: 3px 4px; background: transparent; border: 0;
+        }
+        .switch.switch-compact .switch-ui { width: 30px; height: 16px; }
+        .switch.switch-compact .switch-ui::after {
+            right: auto; inset-inline-start: 2px; width: 12px; height: 12px;
+        }
+        .switch.switch-compact input:checked + .switch-ui::after { transform: translateX(14px); }
+        .switch.switch-compact:dir(rtl) input:checked + .switch-ui::after { transform: translateX(-14px); }
+        .switch.switch-compact input { min-height: 0; }
+        .switch.switch-compact:has(input:disabled) { opacity: .6; cursor: default; }
+        .switch.switch-compact input:disabled { cursor: default; }
+        @media (prefers-reduced-motion: reduce) {
+            .switch.switch-compact .switch-ui::after { transition: none; }
+        }
         .switch-count { color: var(--muted); font-variant-numeric: tabular-nums; }
         .tab-bar {
             display: flex;

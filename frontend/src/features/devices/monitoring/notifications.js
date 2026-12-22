@@ -1,24 +1,39 @@
-// Compare only complete, current snapshots. A new router session starts silently.
+const STABILITY_MS = 5000;
+
+// Confirm transitions against a later complete snapshot from the same router.
 export function createClientNotifications(notify) {
   let generation;
-  let previous = null;
+  let connected = new Map();
+  const candidates = new Map();
   const keyOf = row => row.mac
     ? 'mac:' + row.mac.toLowerCase().replace(/[:-]/g, '') : 'ip:' + row.ip;
-  return (rows, sessionGeneration) => {
+  return (rows, sessionGeneration, now = Date.now()) => {
     const current = new Map();
     for (const row of rows) {
       const key = keyOf(row);
       if (!current.has(key) || row.connected) current.set(key, row);
     }
-    if (previous && generation === sessionGeneration) {
-      for (const [key, row] of current) {
-        if (Boolean(previous.get(key)?.connected) !== Boolean(row.connected)) notify(row, Boolean(row.connected));
-      }
-      for (const [key, row] of previous) {
-        if (row.connected && !current.has(key)) notify(row, false);
-      }
+    if (generation !== sessionGeneration) {
+      generation = sessionGeneration;
+      connected = new Map([...current].filter(([, row]) => row.connected));
+      candidates.clear();
+      return;
     }
-    previous = current;
-    generation = sessionGeneration;
+    for (const key of new Set([...connected.keys(), ...current.keys(), ...candidates.keys()])) {
+      const row = current.get(key);
+      const online = Boolean(row?.connected);
+      if (online === connected.has(key)) {
+        candidates.delete(key);
+        if (online) connected.set(key, row);
+        continue;
+      }
+      if (!candidates.has(key)) candidates.set(key, now);
+      if (now - candidates.get(key) < STABILITY_MS) continue;
+      const changed = row || connected.get(key);
+      if (online) connected.set(key, row);
+      else connected.delete(key);
+      candidates.delete(key);
+      notify(changed, online);
+    }
   };
 }

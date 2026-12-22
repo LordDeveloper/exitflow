@@ -1,5 +1,6 @@
 import { act } from 'react';
 import type { Root } from 'react-dom/client';
+import { InterfaceDnsCard } from '../frontend/src/features/interfaces/InterfaceDns';
 import { ThemeToggle } from '../frontend/src/features/theme/ThemeToggle';
 import { SstpPanel } from '../frontend/src/features/sstp/SstpPanel';
 import { currentTheme, initializeTheme, readTheme, setTheme } from '../frontend/src/features/theme/theme';
@@ -53,6 +54,7 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
     window.exitflowSstp = { ...sstpBridge, getSnapshot: () => ({ monitoring: true, busy: false, cards: sstpCards }) };
     await act(async () => root.render(<>
       <div className="container"><header className="page-head"><ThemeToggle /></header></div>
+      <InterfaceDnsCard card={{ disabled: false, dns: { ips: ['172.31.253.1', '172.31.253.2'] }, dnsActiveIps: ['172.31.253.1'] }} />
       <div data-sstp-cards><SstpPanel /></div>
       <div className="card"><p data-contrast>Primary text</p><p className="muted" data-contrast>Secondary text</p></div>
       <div className="client-card"><strong data-contrast>Interface name</strong><p className="client-modem" data-contrast>Modem</p>
@@ -87,6 +89,13 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
       <table><thead><tr><th data-contrast>Column</th></tr></thead><tbody><tr><td data-contrast>Value</td></tr></tbody></table>
       <dialog open className="interface-tool-dialog"><header><h2 data-contrast>Dialog</h2><p data-contrast>Hint</p></header><p data-contrast>Dialog text</p></dialog>
     </>));
+    const activeDns = container.querySelector('.ui-dns-address[data-active="true"] > strong')!;
+    const idleDns = container.querySelector('.ui-dns-address:not([data-active]) > strong')!;
+    const greenDns = () => {
+      const [red, green, blue] = getComputedStyle(activeDns).color.match(/\d+/g)!.map(Number);
+      return green > Math.max(red, blue) && getComputedStyle(activeDns).color !== getComputedStyle(idleDns).color;
+    };
+    check(greenDns(), 'Active DNS text is green in dark mode');
     const darkBackgrounds = Array.from(container.querySelectorAll<HTMLElement>('.client-card[data-presence]'), card => getComputedStyle(card).backgroundColor);
     const renderedSstpCards = container.querySelectorAll<HTMLElement>('[data-sstp-cards] .client-card');
     check(renderedSstpCards[0]?.dataset.presence === 'on' && renderedSstpCards[1]?.dataset.presence === 'off',
@@ -114,6 +123,7 @@ export async function themeRegressions(root: Root, container: HTMLElement) {
         check(getComputedStyle(card).backgroundColor === expected, `The ${state} interface background matches its light theme status color`);
       }
     }
+    check(greenDns(), 'Active DNS text is green in light mode');
     const neutral = getComputedStyle(container.querySelector('.relay-metrics > div')!).backgroundColor;
     for (const card of container.querySelectorAll<HTMLElement>('[data-presence="missing"]:is(.client-card, .relay-city)')) {
       check(getComputedStyle(card).backgroundColor === neutral, 'Missing interfaces retain a neutral background');

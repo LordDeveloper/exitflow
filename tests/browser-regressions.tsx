@@ -142,6 +142,8 @@ async function interfaces() {
     'Only the DNS address with observed traffic has active styling');
   await act(async () => container.querySelector<HTMLButtonElement>('footer button[data-icon="dns"]')!.click());
   const dnsDialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+  check(dnsDialog.querySelector('input[role="switch"][name="enabled"] + .switch-ui'),
+    'The DNS dialog uses the shared compact switch');
   const primary = dnsDialog.querySelector<HTMLInputElement>('input[name="primary"]')!;
   check(dnsDialog.open && primary.value === '172.31.253.11', 'DNS footer action opens the saved settings');
   primary.value = '172.31.253.13';
@@ -826,15 +828,21 @@ async function clientConnectionFeedback() {
       playConnectionSound(connected);
     });
     const device = { ip: '10.0.0.2', host: 'Test laptop', connected: false };
-    await act(async () => update([device], 1));
+    await act(async () => update([device], 1, 0));
     check(!document.querySelector('.relay-toast'), 'Initial client snapshot stays silent');
-    await act(async () => update([{ ...device, connected: true }], 1));
+    const online = { ...device, connected: true };
+    await act(async () => { update([online], 1, 1000); update([online], 1, 5999); });
+    check(!document.querySelector('.relay-toast'), 'Connection waits at least five seconds');
+    await act(async () => update([online], 1, 6000));
     check(document.querySelector('.relay-toast')?.textContent?.includes('Test laptop · 10.0.0.2'), 'Connection toast identifies the client');
     check(tones.length === 0, 'Audio waits for a user gesture');
     document.dispatchEvent(new Event('pointerdown'));
-    await act(async () => update([device], 1));
+    await act(async () => { update([device], 1, 7000); update([online], 1, 11999); });
+    check(tones.length === 0 && !document.querySelector('#relayToasts')?.textContent?.includes('کلاینت قطع شد'),
+      'Brief disconnection produces neither toast nor sound');
+    await act(async () => { update([device], 1, 12000); update([device], 1, 17000); });
     check(document.querySelector('#relayToasts')?.textContent?.includes('کلاینت قطع شد'), 'Disconnection toast is visible');
-    await act(async () => update([{ ...device, connected: true }], 1));
+    await act(async () => { update([online], 1, 18000); update([online], 1, 23000); });
     check(JSON.stringify(tones) === '[[780,520],[520,780]]', 'Disconnect and connect sounds use distinct descending and ascending tones');
     await act(async () => root.render(null));
     check(closed, 'Audio resources are closed on unmount');

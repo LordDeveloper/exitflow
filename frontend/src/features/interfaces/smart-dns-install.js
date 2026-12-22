@@ -1,3 +1,4 @@
+import { prepareSmartDnsContainer } from './smart-dns-prerequisites.js';
 import { asId, asList, assertId, ipOnly, isIpv4, isPrivateLan, isTrue } from '../../shared/router/utilities.js';
 import { smartDnsRules } from './smart-dns-rules.js';
 import { LAN_DHCP_COMMENT, LAN_DHCP_NAME } from '../network/constants.js';
@@ -34,14 +35,7 @@ async function waitForContainer(apiList, id, ready) {
 }
 
 export function register(runtime) {
-    runtime.checkSmartDnsContainer = async function checkSmartDnsContainer(session) {
-        const { apiList } = runtime.interfaceRequests(session);
-        try { await apiList(containerPath + '?.proplist=.id'); }
-        catch (error) {
-            runtime.assertInterfaceSession(session);
-            throw new Error('بستهٔ Container روی CHR در دسترس نیست یا دسترسی به آن رد شد. ' + error.message);
-        }
-    };
+    runtime.checkSmartDnsContainer = (session, action) => prepareSmartDnsContainer(runtime.interfaceRequests(session), action);
     runtime.smartDnsContainerRunning = (iface, rows) => rows.some(row => row.comment === identity(iface).tag && running(row));
 
     runtime.removeSmartDns = async function removeSmartDns(iface, session) {

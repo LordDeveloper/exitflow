@@ -112,7 +112,13 @@ export function createInterfaceController(ctx) {
       const settings = await hooks.readConsoleDnsSettings(row, session);
       return { token: remember(session, row), ...settings };
     },
-    async saveDnsSettings(token, settings) {
+    async dnsSetupStatus(token) {
+      const { session } = getDraft(token);
+      const stage = await hooks.checkSmartDnsContainer(session);
+      check(session);
+      return stage;
+    },
+    async saveDnsSettings(token, settings, setupAction) {
       const { session } = getDraft(token);
       const addresses = settings?.addresses;
       if (typeof settings?.enabled !== 'boolean' || !Array.isArray(addresses) || addresses.length !== 2) {
@@ -123,11 +129,14 @@ export function createInterfaceController(ctx) {
           || new Set(addresses).size !== 2)) {
         throw new Error('دو آدرس IPv4 خصوصی و متفاوت وارد کنید یا هر دو فیلد را خالی بگذارید.');
       }
-      await operation(session, async () => {
+      return operation(session, async () => {
         const row = await hooks.readToolInterface(session);
         check(session);
         if (isNodeOnlyPeer(row) || isServerNodeInterface(row)) throw new Error('نوع اینترفیس تغییر کرده است.');
-        if (settings.enabled) await hooks.checkSmartDnsContainer?.(session);
+        if (settings.enabled) {
+          const stage = await hooks.checkSmartDnsContainer?.(session, setupAction);
+          if (stage && stage !== 'ready') return { stage };
+        }
         const resolved = manual || settings.enabled ? await hooks.validateConsoleDnsAddresses(row, addresses, session) : [];
         const smart = settings.enabled || hooks.consoleDnsConfiguration?.(row)?.mode === 'smart';
         const config = { enabled: settings.enabled, addresses: resolved, ...(smart ? { mode: 'smart' } : {}) };

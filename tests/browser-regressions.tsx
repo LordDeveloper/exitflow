@@ -89,6 +89,9 @@ async function interfaces() {
   let finishExport: (value: { filename: string; content: string }) => void = () => {};
   let failExport = false;
   const dnsSaves: [number, { enabled: boolean; addresses: string[] }][] = [];
+  let needsContainer = false;
+  const setupActions: string[] = [];
+
   const onDownload = (event: MouseEvent) => {
     if (event.target instanceof HTMLAnchorElement && event.target.download) {
       event.preventDefault();
@@ -103,7 +106,14 @@ async function interfaces() {
       check(session === 1 && name === 'legacy-wg', 'DNS settings read the selected interface and session');
       return { token: 42, created: true, enabled: true, addresses: ['172.31.253.11', '172.31.253.12'] };
     },
-    saveDnsSettings: async (token: number, settings: { enabled: boolean; addresses: string[] }) => { dnsSaves.push([token, settings]); },
+    saveDnsSettings: async (token: number, settings: { enabled: boolean; addresses: string[] }, action?: string) => {
+      if (needsContainer) {
+        if (!action) return { stage: 'package' };
+        setupActions.push(action);
+        return { stage: 'package-reboot' };
+      }
+      dnsSaves.push([token, settings]);
+    },
     exportConfig: async (session: number, name: string) => {
       exports.push([session, name]);
       if (failExport) throw new Error('WireGuard private key is unavailable.');
@@ -151,6 +161,17 @@ async function interfaces() {
   await act(async () => dnsDialog.querySelector('form')!.requestSubmit());
   check(JSON.stringify(dnsSaves) === JSON.stringify([[42, { enabled: false, addresses: ['172.31.253.13', '172.31.253.12'] }]]) && !dnsDialog.open,
     'Saving DNS submits the edited values for the opened interface and closes the modal');
+  needsContainer = true;
+  await act(async () => container.querySelector<HTMLButtonElement>('footer button[data-icon="dns"]')!.click());
+  const setupDialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+  await act(async () => setupDialog.querySelector('form')!.requestSubmit());
+  const install = [...setupDialog.querySelectorAll('button')].find(button => button.textContent === 'نصب بسته و راه‌اندازی مجدد')!;
+  check(install && !setupActions.length, 'DNS presents package installation and restart in its existing modal before taking action');
+  await act(async () => install.click());
+  check(setupActions.join(',') === 'package' && setupDialog.textContent?.includes('در انتظار راه‌اندازی مجدد'),
+    'The confirmed action shows the automatic restart waiting state');
+  await act(async () => [...setupDialog.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
+  needsContainer = false;
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="دانلود disabled-wg"]')!.click());
   check(JSON.stringify(exports) === JSON.stringify([[1, 'disabled-wg']]), 'Download captures the selected interface and router session');
   check(downloads[0]?.filename === 'disabled-wg.conf' && await (await fetch(downloads[0].url)).text() === content,

@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ToggleSwitch } from '../../shared/ToggleSwitch';
 import { Icon } from '../../shared/Icon';
-import type { InterfaceCard } from './types';
+import type { DnsSetupAction, DnsSetupStage, InterfaceCard } from './types';
 
 const title = 'نصب و پیکربندی DNS';
 
@@ -70,6 +70,10 @@ function DnsDialog({ session, name, close }: { session: number; name: string; cl
   const [settings, setSettings] = useState<{ enabled: boolean; created: boolean; addresses: string[] } | null>(null);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
+  const [stage, setStage] = useState<DnsSetupStage | null>(null);
+  const draft = useRef<{ enabled: boolean; addresses: string[] } | null>(null);
+  const submitting = useRef(false);
+  const waiting = stage === 'package-reboot' || stage === 'cold-reboot';
   useEffect(() => {
     current.current = true;
     let active = true;
@@ -97,34 +101,92 @@ function DnsDialog({ session, name, close }: { session: number; name: string; cl
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, [session, name]);
-  async function save(form: HTMLFormElement) {
-    if (saving || token.current === null) return;
-    const data = new FormData(form);
-    const values = ['primary', 'secondary'].map(key => String(data.get(key) || '').trim());
+  const apply = useCallback(async (input: { enabled: boolean; addresses: string[] }, action?: DnsSetupAction) => {
+    if (submitting.current || token.current === null) return;
+    submitting.current = true;
     setSaving(true);
-    setStatus('در حال نصب و اعمال تنظیمات روی CHR…');
+    setStatus(action === 'package' ? 'در حال آماده‌سازی نصب Container…'
+      : action === 'device-mode' ? 'در حال ارسال درخواست Device Mode…' : 'در حال نصب و اعمال تنظیمات DNS…');
     try {
-      await window.exitflowInterfaces.saveDnsSettings(token.current, { enabled: data.has('enabled'), addresses: values });
-      if (current.current) onClose.current();
+      const result = await window.exitflowInterfaces.saveDnsSettings(token.current, input, action);
+      if (!current.current) return;
+      if (!result) { onClose.current(); return; }
+      setStage(result.stage);
+      setStatus('');
     } catch (error) {
-      if (current.current) { setStatus(error instanceof Error ? error.message : String(error)); setSaving(false); }
+      if (current.current) { setStage(null); setStatus(error instanceof Error ? error.message : String(error)); }
+    } finally {
+      submitting.current = false;
+      if (current.current) setSaving(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (!waiting) return;
+    const tokenAtStart = token.current;
+    const input = draft.current;
+    if (tokenAtStart === null || !input) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = Date.now() + (stage === 'cold-reboot' ? 600_000 : 180_000);
+    const poll = async () => {
+      try {
+        const next = await window.exitflowInterfaces.dnsSetupStatus(tokenAtStart);
+        if (!active) return;
+        if (next === 'ready') {
+          setStage(null);
+          await apply(input);
+          return;
+        }
+        if (stage === 'package-reboot' && next === 'device-mode') {
+          setStage(next);
+          return;
+        }
+      } catch {
+        // A reboot can temporarily interrupt REST. Resume against the captured session only.
+      }
+      if (!active) return;
+      if (Date.now() >= deadline) {
+        setStage(null);
+        setStatus('تأیید CHR در زمان انتظار دریافت نشد. وضعیت روتر را بررسی کنید و دوباره ایجاد DNS را بزنید.');
+      } else timer = setTimeout(poll, 4000);
+    };
+    timer = setTimeout(poll, 5000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [apply, stage, waiting]);
+
+  function save(form: HTMLFormElement) {
+    const data = new FormData(form);
+    const input = { enabled: data.has('enabled'), addresses: ['primary', 'secondary'].map(key => String(data.get(key) || '').trim()) };
+    draft.current = input;
+    void apply(input);
   }
+
   return createPortal(<dialog ref={dialog} className="interface-tool-dialog" aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); if (!saving) close(); }}
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
-    <form onSubmit={event => { event.preventDefault(); void save(event.currentTarget); }}>
+    <form onSubmit={event => { event.preventDefault(); save(event.currentTarget); }}>
       <header><h2 id={titleId}>{title}</h2><p dir="ltr">{name}</p></header>
       <div className="interface-edit-body">
         {settings ? <div className="interface-fields">
-          <ToggleSwitch className="interface-wide" name="enabled" defaultChecked={settings.enabled} disabled={saving}>فعال‌سازی DNS</ToggleSwitch>
-          <label>آدرس DNS<input name="primary" dir="ltr" maxLength={15} defaultValue={settings.addresses[0]} disabled={saving} /></label>
-          <label>آدرس DNS دوم<input name="secondary" dir="ltr" maxLength={15} defaultValue={settings.addresses[1]} disabled={saving} /></label>
+          <ToggleSwitch className="interface-wide" name="enabled" defaultChecked={settings.enabled} disabled={saving || stage !== null}>فعال‌سازی DNS</ToggleSwitch>
+          <label>آدرس DNS<input name="primary" dir="ltr" maxLength={15} defaultValue={settings.addresses[0]} disabled={saving || stage !== null} /></label>
+          <label>آدرس DNS دوم<input name="secondary" dir="ltr" maxLength={15} defaultValue={settings.addresses[1]} disabled={saving || stage !== null} /></label>
           {!settings.created && <small className="interface-wide">برای تخصیص خودکار، هر دو آدرس را خالی بگذارید.</small>}
         </div> : !status && <p role="status">در حال خواندن تنظیمات…</p>}
       </div>
+      {stage && <div className="interface-edit-body" role="status">
+        {stage === 'package' && <p>بستهٔ Container لازم است. ExitFlow بستهٔ همین نسخهٔ RouterOS را نصب می‌کند و CHR را برای اعمال آن راه‌اندازی مجدد می‌کند. اتصال شبکه موقتاً قطع می‌شود.</p>}
+        {stage === 'package-reboot' && <p>در انتظار راه‌اندازی مجدد CHR هستیم. پس از برقراری اتصال، نصب DNS ادامه پیدا می‌کند.</p>}
+        {stage === 'device-mode' && <p>RouterOS برای اجرای کانتینر تأیید Device Mode می‌خواهد. درخواست را از همین‌جا ارسال کنید.</p>}
+        {stage === 'cold-reboot' && <p>از پنل میزبان، CHR را کامل خاموش و دوباره روشن کنید. پس از تأیید Device Mode، نصب DNS در همین پنجره ادامه می‌یابد.</p>}
+      </div>}
       <footer className="interface-edit-footer"><p role="status">{status}</p><div className="interface-edit-actions">
-        <button type="submit" disabled={!settings || saving}>{settings?.created ? 'ذخیره' : 'ایجاد DNS'}</button>
+        {stage === 'package' || stage === 'device-mode'
+          ? <button type="button" disabled={saving} onClick={() => { if (draft.current) void apply(draft.current, stage); }}>
+            {stage === 'package' ? 'نصب بسته و راه‌اندازی مجدد' : 'ارسال درخواست فعال‌سازی Container'}
+          </button>
+          : <button type="submit" disabled={!settings || saving || waiting}>{settings?.created ? 'ذخیره' : 'ایجاد DNS'}</button>}
         <button type="button" disabled={saving} onClick={close}>بستن</button>
       </div></footer>
     </form>

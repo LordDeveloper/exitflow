@@ -28,6 +28,8 @@ export interface InterfaceSave {
   token: number; name: string; mode: 'manual' | 'file'; file?: File;
   values: Record<string, string | boolean>; peers: ManualPeer[];
 }
+export type DnsSetupAction = 'package' | 'device-mode';
+export type DnsSetupStage = DnsSetupAction | 'package-reboot' | 'cold-reboot';
 export interface InterfacesBridge {
   snapshot(): InterfacesSnapshot;
   refresh(session: number): Promise<boolean>;
@@ -48,7 +50,8 @@ export interface InterfacesBridge {
   import(session: number, files: File[], name: string, keepalive: string, progress: (text: string) => void): Promise<File[]>;
   release(token: number): void;
   dnsSettings(session: number, name: string): Promise<{ token: number; enabled: boolean; created: boolean; addresses: string[] }>;
-  saveDnsSettings(token: number, settings: { enabled: boolean; addresses: string[] }): Promise<void>;
+  dnsSetupStatus(token: number): Promise<'ready' | DnsSetupAction>;
+  saveDnsSettings(token: number, settings: { enabled: boolean; addresses: string[] }, action?: DnsSetupAction): Promise<{ stage: DnsSetupStage } | void>;
   tool(session: number, name: string, kind: ToolDraft['kind']): Promise<ToolDraft>;
   toolPing(token: number, address: string, size?: number): Promise<{ received: number; avg: string; milliseconds: number | null }>;
   toolMtu(token: number, mtu: number): Promise<void>;

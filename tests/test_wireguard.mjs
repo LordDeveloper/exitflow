@@ -2048,3 +2048,62 @@ test('Smart DNS install boots one container and migrates both DNS addresses to i
   assert.equal(tables.get('/container').length, 0);
   assert.equal(tables.get('/interface/veth').length, 0);
 });
+
+test('DNS setup installs only Container, waits for reboot, and requests Device Mode separately', async () => {
+  const { prepareSmartDnsContainer } = await import('../frontend/src/features/interfaces/smart-dns-prerequisites.js');
+  const packagePath = '/system/package';
+  const actions = [];
+  let installed = false;
+  let listed = false;
+  let scheduled = '';
+  let allowed = false;
+  const router = {
+    async apiList(path) {
+      if (path.startsWith('/container')) {
+        if (!installed) throw new Error('HTTP 400: no such command or directory (container)');
+        return [];
+      }
+      if (path === '/system/device-mode') return [{ container: allowed ? 'yes' : 'no', 'attempt-count': '0' }];
+      if (path.startsWith(packagePath)) return [{ '.id': '*1', name: 'routeros', version: '7.25.2' },
+        ...(listed ? [{ '.id': '*2', name: 'container', available: !installed, version: '7.25.2', scheduled }] : [])];
+      throw new Error(path);
+    },
+    async apiFetch(path, method, body) {
+      actions.push([path, method, body]);
+      if (path.endsWith('/check-for-updates')) listed = true;
+      if (path.endsWith('/enable')) scheduled = 'Use "apply-changes" to proceed with install';
+      if (path.endsWith('/apply-changes')) throw new Error('زمان اتصال به روتر تمام شد');
+    }
+  };
+  assert.equal(await prepareSmartDnsContainer(router), 'package');
+  assert.deepEqual(actions, []);
+  assert.equal(await prepareSmartDnsContainer(router, 'package'), 'package-reboot');
+  assert.deepEqual(actions.map(action => action[0]), [
+    packagePath + '/update/check-for-updates', packagePath + '/enable', packagePath + '/apply-changes'
+  ]);
+  assert.deepEqual(actions[1][2], { numbers: '*2' });
+  installed = true;
+  assert.equal(await prepareSmartDnsContainer(router), 'device-mode');
+  assert.equal(await prepareSmartDnsContainer(router, 'device-mode'), 'cold-reboot');
+  assert.deepEqual(actions.at(-1), ['/system/device-mode/update', 'POST', { container: 'yes', 'activation-timeout': '10m' }]);
+  assert.equal(await prepareSmartDnsContainer(router), 'device-mode', 'Polling does not repeat the pending request');
+  allowed = true;
+  assert.equal(await prepareSmartDnsContainer(router), 'ready');
+  assert.equal(actions.length, 4);
+});
+
+test('DNS package setup does not reboot when another package change is queued', async () => {
+  const { prepareSmartDnsContainer } = await import('../frontend/src/features/interfaces/smart-dns-prerequisites.js');
+  const actions = [];
+  const router = {
+    async apiList(path) {
+      if (path.startsWith('/container')) throw new Error('no such command');
+      return [{ '.id': '*1', name: 'routeros', version: '7.25.2' },
+        { '.id': '*2', name: 'container', available: 'yes' },
+        { '.id': '*3', name: 'iot', scheduled: 'scheduled for disable' }];
+    },
+    async apiFetch(...args) { actions.push(args); }
+  };
+  await assert.rejects(prepareSmartDnsContainer(router, 'package'), /بسته‌های دیگری/);
+  assert.deepEqual(actions, []);
+});

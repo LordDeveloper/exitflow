@@ -43,9 +43,15 @@ In the interface card footer, open **Install and Configure DNS**, leave both
 address fields empty for automatic allocation or enter two available private
 IPv4 addresses, and submit with DNS enabled.
 
-The router needs the RouterOS Container package, permission to run containers
-in device mode, storage for the image, and HTTPS access to GitHub. ExitFlow
-selects the release image for the CHR architecture, creates a dedicated bridge
+When the Container package is missing, ExitFlow can ask RouterOS to schedule it
+from the MikroTik package server and apply the changes after you confirm the
+temporary network interruption. If Device Mode blocks containers, the same
+dialog sends the enable request, then waits for RouterOS to report the new
+permission. A cold power cycle from the hypervisor is required by RouterOS.
+The dashboard can continue once CHR reconnects and confirms the permission.
+
+CHR needs storage for the image and HTTPS access to GitHub. ExitFlow selects
+the release image for the CHR architecture, creates a dedicated bridge
 and veth, imports the image, and sets it to start on boot. A managed ExitFlow
 LAN is preferred, with an unambiguous DHCP LAN as a fallback. Only that LAN is
 allowed to send DNS or TLS traffic to the profile. Tunnel-routed clients are
@@ -53,8 +59,7 @@ excluded by the existing ExitFlow membership list.
 
 Both DNS addresses share one isolated container and the selected WireGuard
 egress. ExitFlow checks the container listener from the router before switching the DNS addresses. Disabling DNS closes the profile's client ports and stops the container.
-Profile removal removes its managed RouterOS resources. Enable Container device
-mode on CHR before installation if RouterOS requires a physical power cycle.
+Profile removal removes its managed RouterOS resources.
 
 The automated tests use a RouterOS REST fixture. Validate actual forwarding
 and Xbox sign-in on the target CHR before relying on the profile.

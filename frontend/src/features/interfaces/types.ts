@@ -8,7 +8,7 @@ export interface InterfaceCard {
   ping: string; pingTitle: string; pingRunning: boolean; publicIp: string;
   handshake: string; endpoint: string; rxSpeed: string; txSpeed: string;
   rx: string; tx: string; test: string; trafficRunning: boolean;
-  modem: string; modemName?: string; modemNote: string; dns: { ips?: string[]; ip?: string; state?: string; detail?: string }; dnsLive: boolean;
+  modem: string; modemName?: string; modemNote: string; dns: { ips?: string[]; ip?: string; state?: string; detail?: string }; dnsActiveIps?: string[]; dnsConfigurable?: boolean;
   serverId?: string; serverHost?: string; serverPort?: number;
   serverExitId?: string; serverPeerId?: string; serverParentExitId?: string;
   serverNode?: boolean; nodeOnlyPeer?: boolean;
@@ -47,6 +47,8 @@ export interface InterfacesBridge {
   managedPeer(token: number): Promise<void>;
   import(session: number, files: File[], name: string, keepalive: string, progress: (text: string) => void): Promise<File[]>;
   release(token: number): void;
+  dnsSettings(session: number, name: string): Promise<{ token: number; servers: string[] }>;
+  saveDnsSettings(token: number, servers: string[]): Promise<void>;
   tool(session: number, name: string, kind: ToolDraft['kind']): Promise<ToolDraft>;
   toolPing(token: number, address: string, size?: number): Promise<{ received: number; avg: string; milliseconds: number | null }>;
   toolMtu(token: number, mtu: number): Promise<void>;

@@ -1,3 +1,4 @@
+import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 import { matchesAgentPeer } from '../server-agents/peer-link.js';
 
 export function createInterfaceController(ctx) {
@@ -100,6 +101,34 @@ export function createInterfaceController(ctx) {
     async import(generation, files, name, keepalive, progress) {
       const session = capture(generation);
       return operation(session, () => hooks.importInterfaceFiles(files, name, keepalive, progress, session));
+    },
+    async dnsSettings(generation, name) {
+      const session = capture(generation); session.iface = target(name);
+      const row = await hooks.readToolInterface(session);
+      if (/^mv-wg-/i.test(name) || isNodeOnlyPeer(row) || isServerNodeInterface(row) || !hooks.isManagedWireguardInterface(row)) {
+        throw new Error('تنظیم DNS برای این اینترفیس در دسترس نیست.');
+      }
+      return { token: remember(session, row), servers: hooks.wireguardDnsSlots(row).map(slot => slot.upstream) };
+    },
+    async saveDnsSettings(token, servers) {
+      const { session } = getDraft(token);
+      if (!Array.isArray(servers) || servers.length !== 2 || !servers.every(hooks.isIpv4)) {
+        throw new Error('دو آدرس IPv4 معتبر وارد کنید.');
+      }
+      await operation(session, async () => {
+        const row = await hooks.readToolInterface(session);
+        check(session);
+        if (isNodeOnlyPeer(row) || isServerNodeInterface(row)) throw new Error('نوع اینترفیس تغییر کرده است.');
+        const comment = hooks.consoleDnsSettingsComment(row, servers);
+        if (comment !== row.comment) {
+          await hooks.apiFetch('/interface/wireguard/' + hooks.assertId(row['.id']), 'PATCH', { comment }, 8000, session);
+          if ((await hooks.readToolInterface(session)).comment !== comment) throw new Error('تنظیمات DNS روی روتر تأیید نشد.');
+        }
+        check(session);
+        await hooks.applySingleInterfaceDns({ ...row, comment }, session);
+        check(session);
+        hooks.showRelayToast('تنظیمات DNS ذخیره شد', row.name);
+      });
     },
     async tool(generation, name, kind) {
       const session = capture(generation); session.iface = target(name);

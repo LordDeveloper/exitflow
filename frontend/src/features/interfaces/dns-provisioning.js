@@ -2,7 +2,7 @@ import { isTrue, isIpv4, ipOnly } from '../../shared/router/utilities.js';
 import { isNodeOnlyPeer, isServerNodeInterface } from '../server-agents/routing.js';
 
 export function register(runtime) {
-runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session = runtime.interfaceToolSession(null)) {
+runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session = runtime.interfaceToolSession(null), onlyName) {
     const { apiList, deleteById } = runtime.interfaceRequests(session);
     const uplinks = interfaces.filter(iface => iface.name && !/^mv-wg-/i.test(iface.name)
         && !isNodeOnlyPeer(iface) && !isServerNodeInterface(iface));
@@ -22,6 +22,7 @@ runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session =
     const snapshot = { routes, rules, nats, mangles, filters };
     const result = new Map();
     for (const iface of uplinks) {
+        if (onlyName && iface.name !== onlyName) continue;
         const disabled = isTrue(iface.disabled);
         try {
             const slots = [];
@@ -57,6 +58,7 @@ runtime.ensureConsoleDns = async function ensureConsoleDns(interfaces, session =
         }
     }
     await runtime.ensureDirectOnlyDnsDrops(raws, session);
+    if (onlyName) return result;
     const names = new Set(uplinks.map(iface => iface.name));
     const staleComment = comment => {
         const match = /^Exitflow dns ([A-Za-z0-9_.-]+)(?: secondary)?$/.exec(comment || '');
@@ -89,9 +91,9 @@ runtime.loadSavedConsoleDns = async function loadSavedConsoleDns(interfaces, rou
     runtime.assertInterfaceSession(session);
     if (!runtime.monitoring || runtime.getBaseUrl() !== router) return;
     runtime.interfaceDnsByName = new Map(interfaces.map(iface => {
-        const tags = new Set(runtime.consoleDnsComments(iface.name));
-        const ips = addresses.filter(row => tags.has(row.comment) && !isTrue(row.disabled))
-            .map(row => ipOnly(row.address)).filter(isIpv4);
+        const ips = runtime.consoleDnsComments(iface.name).map(comment => ipOnly(
+            addresses.find(row => row.comment === comment && !isTrue(row.disabled))?.address
+        )).filter(isIpv4);
         return [iface.name, { ips, ip: ips[0], state: isTrue(iface.disabled) ? 'off' : ips.length ? 'ready' : 'missing' }];
     }));
     runtime.publishInterfaces();

@@ -87,6 +87,8 @@ runtime.interfaceController = createInterfaceController({
           readInterfaceDraft: runtime.readInterfaceDraft, saveInterfaceDraft: runtime.saveInterfaceDraft, readInterfacePeers: runtime.readInterfacePeers, saveInterfacePeer: runtime.saveInterfacePeer, removeWireguardPeer: runtime.removeWireguardPeer,
           importInterfaceFiles: runtime.importInterfaceFiles, readToolInterface: runtime.readToolInterface, isIpv4, ipOnly, parseWireGuardAddress: runtime.parseWireGuardAddress, isTrue,
           pingToolInterface: runtime.pingToolInterface, summarizePing: runtime.summarizePing, pingMilliseconds: runtime.pingMilliseconds, apiFetch: runtime.apiFetch, assertId, loadInterfacePanel: runtime.loadInterfacePanel,
+          isManagedWireguardInterface: runtime.isManagedWireguardInterface, wireguardDnsSlots: runtime.wireguardDnsSlots,
+          consoleDnsSettingsComment: runtime.consoleDnsSettingsComment, applySingleInterfaceDns: runtime.applySingleInterfaceDns,
           showRelayToast: runtime.showRelayToast, applyInterfaceDns: runtime.applyInterfaceDns, pingAllInterfaces: runtime.pingAllInterfaces, changeInterfaceModem: runtime.changeInterfaceModem, testUplinkInternetPing: runtime.testUplinkInternetPing,
           testPeerTraffic: runtime.testPeerTraffic, testUplinkPublicIp: runtime.testUplinkPublicIp, saveMullvadUpstream: runtime.saveMullvadUpstream, setPeerDisabledState: runtime.setPeerDisabledState,
            bounceWireGuardInterface: runtime.bounceWireGuardInterface, removeUplink: runtime.removeUplink, refreshAll: (...args) => runtime.refreshAll(...args), loadWireguardSection: runtime.loadWireguardSection, setPollStatus: runtime.setPollStatus,

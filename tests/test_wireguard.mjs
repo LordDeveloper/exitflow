@@ -1907,3 +1907,43 @@ test('Smart DNS plans per-peer policy routing and rejects cross-egress fallback'
     const firstComments = new Set(rules.map(rule => rule.comment));
     assert.ok(second.every(({ rule }) => !firstComments.has(rule.comment)));
 });
+
+test('DNS usage follows each address and expires after its counter stops', () => {
+  const runtime = { consoleDnsUse: new Map(), CONSOLE_DNS_USE_MS: 20_000, publishInterfaces() {} };
+  dnsModel(runtime);
+  runtime.noteConsoleDnsUse(new Map([['172.31.253.1', 500], ['172.31.253.2', 200]]), 1000);
+  assert.equal(runtime.consoleDnsRecentlyUsed('172.31.253.1', 1000), false);
+  runtime.noteConsoleDnsUse(new Map([['172.31.253.1', 500], ['172.31.253.2', 300]]), 2000);
+  assert.equal(runtime.consoleDnsRecentlyUsed('172.31.253.1', 2000), false);
+  assert.equal(runtime.consoleDnsRecentlyUsed('172.31.253.2', 2000), true);
+  assert.equal(runtime.consoleDnsRecentlyUsed('172.31.253.2', 22000), false);
+  runtime.noteConsoleDnsUse(new Map(), 3000);
+  assert.equal(runtime.consoleDnsRecentlyUsed('172.31.253.2', 3000), false);
+});
+
+test('DNS settings save only the selected peer and preserve its metadata', async () => {
+  const f = fixture();
+  const tag = f.runtime.newWireguardInterfaceTag;
+  const metadata = { serverExit: { id: 'efpeer01', parent_id: 'efparent01' }, peerAddress: '192.0.2.1' };
+  let row = { ...iface, comment: tag + ' ' + JSON.stringify(metadata) };
+  const writes = [];
+  dnsModel(f.runtime);
+  const { bridge } = createInterfaceController({
+    state: { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [row] },
+    hooks: {
+      ...f.runtime, isIpv4, assertId, publishInterfaces() {}, showRelayToast() {},
+      readToolInterface: async () => row, isManagedWireguardInterface: () => true,
+      applySingleInterfaceDns: async config => { writes.push(config.name); },
+      apiFetch: async (path, method, fields) => {
+        assert.equal(path, wg + '/' + row['.id']);
+        assert.equal(method, 'PATCH');
+        row = { ...row, ...fields };
+      },
+    },
+  });
+  const draft = await bridge.dnsSettings(1, row.name);
+  await assert.rejects(bridge.saveDnsSettings(draft.token, ['no', '9.9.9.9']), /IPv4/);
+  await bridge.saveDnsSettings(draft.token, ['1.1.1.1', '9.9.9.9']);
+  assert.deepEqual(JSON.parse(row.comment.slice(tag.length + 1)), { ...metadata, dns: ['1.1.1.1', '9.9.9.9'] });
+  assert.deepEqual(writes, [row.name]);
+});

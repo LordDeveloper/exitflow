@@ -4,6 +4,7 @@ import { InterfaceDialogs } from './InterfaceDialogs';
 import { InterfaceTools } from './InterfaceTools';
 import { Icon } from '../../shared/Icon';
 import { downloadInterfaceConfig } from './download';
+import { InterfaceDnsButton, InterfaceDnsCards } from './InterfaceDns';
 import { InterfaceQrButton } from './InterfaceQrButton';
 import type { InterfaceDraft, InterfacesBridge, PeerDraft, ToolDraft } from './types';
 
@@ -30,7 +31,6 @@ export function InterfacesPanel() {
   const [drag, setDrag] = useState(false);
   const lock = useRef(false);
   const alive = useRef(true);
-  const copy = useRef<HTMLTextAreaElement>(null);
   const snapshot = query.data;
   useEffect(() => {
     alive.current = true;
@@ -46,13 +46,6 @@ export function InterfacesPanel() {
     finally { lock.current = false; if (alive.current) { setBusy(false); void query.refetch(); } }
   }
   function choose(next: File[]) { setFiles(next); setName(next.length === 1 && next[0] ? fileName(next[0]) : ''); }
-  async function copyDns(ip: string) {
-    try {
-      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(ip);
-      else if (copy.current) { copy.current.value = ip; copy.current.hidden = false; copy.current.select(); const copied = document.execCommand('copy'); copy.current.hidden = true; if (!copied) throw new Error('Copy failed'); }
-      if (alive.current) setStatus(`DNS کنسول کپی شد: ${ip}`);
-    } catch { if (copy.current) copy.current.hidden = true; if (alive.current) setStatus(`آدرس DNS: ${ip}`); }
-  }
   const locked = busy || Boolean(snapshot?.busy);
   const act = (action: Parameters<InterfacesBridge['action']>[0] | 'download', name?: string, value?: string) => run(async () => {
     if (action === 'download' && name) await downloadInterfaceConfig(snapshot!.session, name);
@@ -62,7 +55,6 @@ export function InterfacesPanel() {
   });
   const openEditor = (name?: string) => run(async () => { const value = await window.exitflowInterfaces.editor(snapshot!.session, name); if (alive.current) setDraft(value); });
   return <section className="card" aria-busy={locked}>
-    <textarea ref={copy} hidden readOnly aria-hidden="true" tabIndex={-1} />
      <section className="relay-settings-panel" aria-label="تنظیمات خروجی"><div className="relay-board-head"><h2>WireGuard Interfaces</h2><div className="wireguard-tab-actions"><button type="button" className="success compact" disabled={locked || !snapshot?.connected} onClick={() => { void openEditor(); }}>ایجاد اینترفیس جدید</button><button type="button" className="info compact" disabled={locked || !snapshot?.connected || snapshot.pingAllBusy || !snapshot.cards.some((card) => !card.disabled && !card.isNew)} onClick={() => { void act('pingAll'); }}>پینگ همگانی</button></div></div></section>
     <p role="status">{status || snapshot?.status || query.error?.message}</p>
      <section id="wireguard-legacy-panel" className="wireguard-group" role="tabpanel" tabIndex={0}>
@@ -80,8 +72,8 @@ export function InterfacesPanel() {
         <div className="relay-metrics"><div><strong title={card.pingTitle}>{card.ping}</strong><span>آخرین پینگ</span></div><div><strong dir="ltr">{card.publicIp}</strong><span>آخرین IP خروجی</span></div><div className="relay-metric-wide"><strong>{card.handshake}</strong><span>آخرین هندشیک</span></div><div className="relay-metric-wide"><strong dir="ltr">{card.endpoint}</strong><span>Endpoint</span></div></div>
         <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دریافت</span><strong>{card.rxSpeed}</strong><small>{card.rx}</small></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> ارسال</span><strong>{card.txSpeed}</strong><small>{card.tx}</small></div></div>{card.test && <div className="relay-meta">{card.test}</div>}
         <label className="uplink-modem">مودم خروجی<select aria-label={`مودم خروجی ${card.name}`} value={card.modem} disabled={locked || snapshot.pingAllBusy || !snapshot.connected} onChange={(event) => { void act('modem', card.name, event.target.value); }}><option value="">مودم پیش‌فرض</option><option value="smart">انتخاب هوشمند</option>{snapshot.modems.map((modem) => <option key={modem.value} value={modem.value}>{modem.label}</option>)}{card.modem && card.modem !== 'smart' && !snapshot.modems.some((modem) => modem.value === card.modem) && <option value={card.modem}>{card.modem.replace('%', ' · ')} (در دسترس نیست)</option>}</select><small>{card.modemNote}</small></label>
-        <div className={`uplink-dns${card.dnsLive ? ' is-live' : ''}`}><div className="uplink-dns-head"><span>DNS کنسول</span><span className="uplink-dns-live" title="کلاینت در حال استفاده از این DNS" /></div><div className="uplink-dns-addresses">{(card.dns.ips?.length ? card.dns.ips : card.dns.ip ? [card.dns.ip] : []).map((ip, index) => <button key={ip} type="button" className="ghost compact" dir="ltr" aria-label={`کپی DNS ${index + 1} ${ip}`} onClick={() => { void copyDns(ip); }}>{ip}</button>)}{!card.dns.ips?.length && !card.dns.ip && <button type="button" disabled>{card.dns.state === 'pending' ? 'در حال ساخت…' : card.dns.state === 'error' ? 'ناموفق' : 'ساخته نشده'}</button>}</div><small>{card.dns.detail || (card.dns.ips?.length ? 'اینترنت عادی می‌ماند · سرورهای بازی از همین خروجی می‌روند' : 'فقط برای کلاینت با اینترنت عادی')}</small></div>
-          <footer className="relay-actions"><InterfaceQrButton session={snapshot.session} name={card.name} disabled={locked || !snapshot.connected} />{actions.map(([action, label]) => <button type="button" key={action} className="relay-icon" data-icon={action === 'remove' ? 'remove' : action} title={label} aria-label={`${label} ${card.name}`} aria-pressed={action === 'route' ? card.selected : action === 'power' ? !card.disabled : undefined} disabled={locked || !snapshot.connected || (card.disabled && !['power', 'mtu', 'download', 'edit', 'remove'].includes(action)) || (['ping', 'traffic'].includes(action) && (card.pingRunning || card.trafficRunning || snapshot.pingAllBusy))} onClick={() => { void (action === 'edit' ? openEditor(card.name) : act(action, card.name)); }}><Icon name={action} /></button>)}</footer>
+        <InterfaceDnsCards card={card} />
+          <footer className="relay-actions">{card.dnsConfigurable && <InterfaceDnsButton session={snapshot.session} name={card.name} disabled={locked || !snapshot.connected} />}<InterfaceQrButton session={snapshot.session} name={card.name} disabled={locked || !snapshot.connected} />{actions.map(([action, label]) => <button type="button" key={action} className="relay-icon" data-icon={action === 'remove' ? 'remove' : action} title={label} aria-label={`${label} ${card.name}`} aria-pressed={action === 'route' ? card.selected : action === 'power' ? !card.disabled : undefined} disabled={locked || !snapshot.connected || (card.disabled && !['power', 'mtu', 'download', 'edit', 'remove'].includes(action)) || (['ping', 'traffic'].includes(action) && (card.pingRunning || card.trafficRunning || snapshot.pingAllBusy))} onClick={() => { void (action === 'edit' ? openEditor(card.name) : act(action, card.name)); }}><Icon name={action} /></button>)}</footer>
         </article>)}{!snapshot?.cards.some((card) => !/^mv-wg-/i.test(card.name) && !card.serverNode && !card.nodeOnlyPeer) && <p className="empty">اینترفیس WireGuard قدیمی وجود ندارد.</p>}</div>
      </section>
     {(draft || peers) && <InterfaceDialogs key={(draft || peers)!.token} draft={draft} peers={peers} close={() => { setDraft(null); setPeers(null); }} />}

@@ -112,6 +112,18 @@ runtime.testUplinkInternetPing = function testUplinkInternetPing(name, quiet = f
     return runtime.testPeerPath(name, null, target, { quiet });
 };
 
+runtime.applySingleInterfaceDns = async function applySingleInterfaceDns(row, session) {
+    runtime.assertInterfaceSession(session);
+    runtime.consoleDnsSignature = '';
+    const results = await runtime.ensureConsoleDns([row], session, row.name);
+    runtime.assertInterfaceSession(session);
+    const info = results.get(row.name);
+    if (!info) throw new Error('پیکربندی DNS روی این اینترفیس در دسترس نیست.');
+    runtime.interfaceDnsByName.set(row.name, info);
+    runtime.publishInterfaces();
+    if (info.state === 'error') throw new Error(info.detail);
+};
+
 runtime.applyInterfaceDns = async function applyInterfaceDns(session = runtime.interfaceToolSession(null)) {
     runtime.assertInterfaceSession(session);
     await runtime.runInterfaceAction(async () => {

@@ -78,7 +78,8 @@ async function interfaces() {
     { id: '*F', name: 'chr-peer', isNew: true, serverExitId: 'ef12345680', serverPeerId: 'ef12345680',
       serverParentExitId: 'efparent01', serverNode: false, nodeOnlyPeer: false },
     { id: '*G', name: 'server-node', isNew: true, serverExitId: 'ef12345681', serverNode: true },
-  ].map(card => ({ ...card, dns: {}, modem: '', state: 'ready' }));
+  ].map(card => ({ ...card, dns: card.name === 'legacy-wg' ? { ips: ['172.31.253.11', '172.31.253.12'] } : {},
+    dnsConfigurable: card.name === 'legacy-wg', dnsActiveIps: ['172.31.253.12'], modem: '', state: 'ready' }));
   const snapshot = { session: 1, connected: true, cards, modems: [], busy: false };
   const exports: [number, string][] = [];
   const downloads: { filename: string; url: string }[] = [];
@@ -87,6 +88,7 @@ async function interfaces() {
   let holdExport = false;
   let finishExport: (value: { filename: string; content: string }) => void = () => {};
   let failExport = false;
+  const dnsSaves: [number, string[]][] = [];
   const onDownload = (event: MouseEvent) => {
     if (event.target instanceof HTMLAnchorElement && event.target.download) {
       event.preventDefault();
@@ -97,6 +99,11 @@ async function interfaces() {
   Object.assign(window, { exitflowInterfaces: {
     snapshot: async () => snapshot,
     release() {},
+    dnsSettings: async (session: number, name: string) => {
+      check(session === 1 && name === 'legacy-wg', 'DNS settings read the selected interface and session');
+      return { token: 42, servers: ['1.1.1.1', '1.0.0.1'] };
+    },
+    saveDnsSettings: async (token: number, servers: string[]) => { dnsSaves.push([token, servers]); },
     exportConfig: async (session: number, name: string) => {
       exports.push([session, name]);
       if (failExport) throw new Error('WireGuard private key is unavailable.');
@@ -121,6 +128,19 @@ async function interfaces() {
     check(qr && !qr.disabled,
       `QR export is available even for disabled interfaces: ${card.name}`);
   }
+  const dnsCards = [...container.querySelectorAll<HTMLButtonElement>('.ui-dns-address')];
+  check(dnsCards.length === 2 && dnsCards.every(card => card.classList.contains('relay-metric-wide')),
+    'DNS addresses each have a full-width metric card');
+  check(dnsCards[0].dataset.active === undefined && dnsCards[1].dataset.active === 'true',
+    'Only the DNS address with observed traffic has active styling');
+  await act(async () => container.querySelector<HTMLButtonElement>('footer button[data-icon="dns"]')!.click());
+  const dnsDialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+  const primary = dnsDialog.querySelector<HTMLInputElement>('input[name="primary"]')!;
+  check(dnsDialog.open && primary.value === '1.1.1.1', 'DNS footer action opens the saved settings');
+  primary.value = '9.9.9.9';
+  await act(async () => dnsDialog.querySelector('form')!.requestSubmit());
+  check(JSON.stringify(dnsSaves) === JSON.stringify([[42, ['9.9.9.9', '1.0.0.1']]]) && !dnsDialog.open,
+    'Saving DNS submits the edited values for the opened interface and closes the modal');
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="دانلود disabled-wg"]')!.click());
   check(JSON.stringify(exports) === JSON.stringify([[1, 'disabled-wg']]), 'Download captures the selected interface and router session');
   check(downloads[0]?.filename === 'disabled-wg.conf' && await (await fetch(downloads[0].url)).text() === content,
@@ -461,6 +481,7 @@ async function agentNodeLifecycle() {
       routerSnapshot.cards = [{
         id: '*1', name: 'ef87654321', serverId: servers[0]!.id, serverHost: 'old.example', serverPort: 9443,
         serverPeerId: peer.id, serverParentExitId: parent.id, handshake: '10s', online: true, clientCount: 3, mullvadCount: 2,
+        dnsConfigurable: true, dns: { ips: ['172.31.253.1'] }, dnsActiveIps: ['172.31.253.1'],
         publicIp: '203.0.113.20', modem: 'smart', modemName: 'UTEL #2', modemNote: 'Diagnostic modem note', test: 'Traffic diagnostic detail',
       }] as InterfacesSnapshot['cards'];
       window.dispatchEvent(new CustomEvent('exitflow:interfaces', { detail: { ...routerSnapshot } }));
@@ -528,6 +549,10 @@ async function agentNodeLifecycle() {
     check(allPeers[0]?.textContent?.includes('203.0.113.20IP خروجی') &&
       allPeers[0]?.textContent?.includes('10.0.0.2آدرس آیپی') && allPeers[1]?.textContent?.includes('203.0.113.9IP خروجی'),
       'Peer cards show cached public IP, compact tunnel address and saved allocation before a probe');
+    check(allPeers[0]?.querySelector('footer button[data-icon="dns"]') &&
+      allPeers[0]?.querySelector('.ui-dns-address[data-active="true"]')?.textContent?.includes('172.31.253.1') &&
+      !allPeers[1]?.querySelector('footer button[data-icon="dns"]'),
+      'Only the linked internet peer shows the DNS configuration action and active DNS metric');
     check(allPeers[0]?.textContent?.includes('UTEL #2مودم متصل'), 'Smart Peer cards show the resolved modem name');
     check(!allPeers[0]?.textContent?.includes('Traffic diagnostic detail')
       && !allPeers[0]?.textContent?.includes('مودم خروجی CHR'), 'Peer cards leave test details to toasts and use the shorter modem label');

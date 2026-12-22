@@ -13,6 +13,15 @@ runtime.wireguardDnsSlots = function wireguardDnsSlots(iface) {
     return runtime.CONSOLE_DNS_SLOTS;
 };
 
+runtime.consoleDnsSettingsComment = function consoleDnsSettingsComment(iface, servers) {
+    const comment = String(iface.comment || '');
+    const tag = [runtime.newWireguardInterfaceTag, runtime.upstreamInterfaceTag]
+        .find(value => value && (comment === value || comment.startsWith(value + ' ')));
+    if (!tag) throw new Error('اینترفیس برای تنظیم DNS باید تحت مدیریت ExitFlow باشد.');
+    const metadata = comment === tag ? {} : JSON.parse(comment.slice(tag.length + 1));
+    return tag + ' ' + JSON.stringify({ ...metadata, dns: servers });
+};
+
 runtime.consoleDnsComment = function consoleDnsComment(name, secondary = false) {
     return 'Exitflow dns ' + name + (secondary ? ' secondary' : '');
 };
@@ -21,18 +30,20 @@ runtime.consoleDnsComments = function consoleDnsComments(name) {
     return runtime.CONSOLE_DNS_SLOTS.map(slot => runtime.consoleDnsComment(name, slot.secondary));
 };
 
-runtime.consoleDnsRecentlyUsed = function consoleDnsRecentlyUsed(name, now = Date.now()) {
-    const seen = runtime.consoleDnsUse.get(name)?.seenAt || 0;
-    return Boolean(seen) && now - seen < runtime.CONSOLE_DNS_USE_MS;
+runtime.consoleDnsRecentlyUsed = function consoleDnsRecentlyUsed(ip, now = Date.now()) {
+    const seen = runtime.consoleDnsUse.get(ip)?.seenAt;
+    return seen != null && now - seen < runtime.CONSOLE_DNS_USE_MS;
 };
 
 runtime.noteConsoleDnsUse = function noteConsoleDnsUse(totals, now) {
-    const active = new Set();
-    totals.forEach((bytes, name) => {
-        const previous = runtime.consoleDnsUse.get(name);
-        const seenAt = previous && bytes > previous.bytes ? now : (previous?.seenAt || 0);
-        runtime.consoleDnsUse.set(name, { bytes, seenAt });
-        if (runtime.consoleDnsRecentlyUsed(name, now)) active.add(name);
+    for (const ip of runtime.consoleDnsUse.keys()) {
+        if (!totals.has(ip)) runtime.consoleDnsUse.delete(ip);
+    }
+    totals.forEach((bytes, ip) => {
+        const previous = runtime.consoleDnsUse.get(ip);
+        const seenAt = previous && bytes > previous.bytes ? now
+            : previous && bytes === previous.bytes ? previous.seenAt : undefined;
+        runtime.consoleDnsUse.set(ip, { bytes, seenAt });
     });
     runtime.publishInterfaces();
 };

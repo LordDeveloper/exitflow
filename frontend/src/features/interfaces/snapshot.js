@@ -72,7 +72,10 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
             state: disabled ? 'غیرفعال' : offline ? model?.health.text || 'آفلاین' : model || isTrue(iface.running) ? 'فعال' : 'متوقف',
             modem: runtime.SMART_MODEM_PREFIX && saved.startsWith(runtime.SMART_MODEM_PREFIX) ? runtime.SMART_MODEM_OPTION : saved, modemNote: runtime.ifaceModemNote?.(name) || '',
             modemName: modem ? runtime.modemDisplayName(modem) : '',
-            dns: runtime.interfaceDnsByName?.get(name) || {}, dnsLive: runtime.consoleDnsRecentlyUsed?.(name) || false,
+            dnsConfigurable: runtime.isManagedWireguardInterface?.(iface) || false,
+            dns: runtime.interfaceDnsByName?.get(name) || {},
+            dnsActiveIps: disabled ? [] : (runtime.interfaceDnsByName?.get(name)?.ips || [])
+                .filter(ip => runtime.consoleDnsRecentlyUsed?.(ip)),
             pingRunning: ping?.state === 'running', trafficRunning: Boolean(traffic?.running),
             pingTitle: [shown?.state === 'running' ? '' : shown?.text, shown?.checkedAt && shown.state !== 'running' ? new Date(shown.checkedAt).toLocaleString('fa-IR') : '', ping?.state === 'running' ? 'پینگ تازه در حال اجراست' : ''].filter(Boolean).join(' · '),
             ping: runtime.interfacePingText(ping),

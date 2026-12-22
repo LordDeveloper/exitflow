@@ -1,6 +1,6 @@
 import {
   Activity, ArrowDown, ArrowDownUp, ArrowLeftRight, ArrowUp, Check, ChevronDown, CircleAlert, Download, Gamepad2, Globe,
-  Pencil, Play, Power, QrCode, RotateCw, Route, Ruler, Trash2, Upload,
+  Pencil, Play, Power, QrCode, RotateCw, Route, Ruler, Server, Trash2, Upload,
   UserRoundPlus, Waypoints, Wrench, X, type LucideIcon,
 } from 'lucide-react';
 
@@ -29,6 +29,7 @@ const icons: Record<string, LucideIcon> = {
   install: Download,
   download: Download,
   qr: QrCode,
+  dns: Server,
   extract: Upload,
   remove: Trash2,
 };

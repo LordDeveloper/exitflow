@@ -55,6 +55,43 @@ def filter_sstp_response(data):
     return json.dumps(clean(json.loads(data))).encode("utf-8")
 
 
+SMART_DNS_IMAGE_BASE = "https://github.com/LordDeveloper/exitflow/releases/latest/download/"
+SMART_DNS_IMAGE_NAMES = ("exitflow-smart-dns-amd64.tar", "exitflow-smart-dns-arm64.tar")
+
+
+class AssetRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def resolve_smart_dns_asset(url):
+    """Resolve GitHub's release redirects on the desktop, away from RouterOS fetch."""
+    if url not in tuple(SMART_DNS_IMAGE_BASE + name for name in SMART_DNS_IMAGE_NAMES):
+        raise ValueError("Invalid Smart DNS image URL")
+    filename = url.rsplit("/", 1)[-1]
+    opener = urllib.request.build_opener(AssetRedirect())
+    for _ in range(3):
+        try:
+            with opener.open(urllib.request.Request(url, method="HEAD"), timeout=8):
+                break
+        except urllib.error.HTTPError as error:
+            location = error.headers.get("Location", "")
+            status = error.code
+            error.close()
+            if status not in (301, 302, 303, 307, 308) or not location:
+                break
+            parts = urlsplit(location)
+            if parts.scheme != "https" or parts.username or parts.password or parts.port not in (None, 443):
+                break
+            if parts.hostname == "release-assets.githubusercontent.com" and parts.path.startswith("/github-production-release-asset/"):
+                return location
+            version_path = r"/LordDeveloper/exitflow/releases/download/v\d+\.\d+\.\d+/" + re.escape(filename)
+            if parts.hostname != "github.com" or not re.fullmatch(version_path, parts.path) or parts.query or parts.fragment:
+                break
+            url = location
+    raise ValueError("GitHub did not return a Smart DNS release image download URL")
+
+
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
@@ -285,16 +322,23 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(content_len) if content_len > 0 else None
 
         timeout = 15
+        smart_dns_asset = None
         if method == "POST" and urlsplit(target_url).path == "/rest/tool/fetch" and body:
             try:
                 fetch_payload = json.loads(body)
-                if isinstance(fetch_payload, dict) and fetch_payload.get("url") in (
-                    "https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-smart-dns-amd64.tar",
-                    "https://github.com/LordDeveloper/exitflow/releases/latest/download/exitflow-smart-dns-arm64.tar",
-                ):
-                    timeout = 175
-            except (ValueError, UnicodeError):
-                pass
+            except ValueError:
+                fetch_payload = None
+            if isinstance(fetch_payload, dict) and fetch_payload.get("url") in tuple(
+                SMART_DNS_IMAGE_BASE + name for name in SMART_DNS_IMAGE_NAMES
+            ):
+                try:
+                    smart_dns_asset = resolve_smart_dns_asset(fetch_payload["url"])
+                except (OSError, ValueError):
+                    self.send_error(502, "Could not resolve the Smart DNS image on GitHub")
+                    return
+                fetch_payload.update({"url": smart_dns_asset, "http-max-redirect-count": "0"})
+                body = json.dumps(fetch_payload).encode("utf-8")
+                timeout = 175
 
         req = urllib.request.Request(target_url, data=body, method=method)
         if "Authorization" in self.headers:
@@ -311,6 +355,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         try:
             with opener.open(req, timeout=timeout) as resp:
                 resp_data = resp.read()
+                if smart_dns_asset:
+                    resp_data = resp_data.replace(smart_dns_asset.encode("utf-8"), b"[release image URL]")
                 if sstp and resp_data:
                     resp_data = filter_sstp_response(resp_data)
                 self.send_response(resp.status)
@@ -322,7 +368,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(e.code)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            self.wfile.write(b'{"error":"SSTP request failed"}' if sstp else e.read())
+            data = b'{"error":"SSTP request failed"}' if sstp else e.read()
+            if smart_dns_asset:
+                data = data.replace(smart_dns_asset.encode("utf-8"), b"[release image URL]")
+            self.wfile.write(data)
         except Exception as e:
             self.send_response(502)
             self.send_header("Content-Type", "text/plain; charset=utf-8")

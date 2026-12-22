@@ -1884,3 +1884,26 @@ test('Iran bypass uses the actual modem table and follows reassignment without t
   assert.deepEqual(flushed, [ip, ip, ip, ip]);
   assert.deepEqual(scriptActions, ['stage', 'run', 'remove']);
 });
+
+test('Smart DNS plans per-peer policy routing and rejects cross-egress fallback', async () => {
+    const { smartDnsRules } = await import('../frontend/src/features/interfaces/smart-dns-rules.js');
+    const config = {
+        peer: 'efpeer1', veth: 'ef-dns-a', container: '10.78.1.2', gateway: '10.78.1.1',
+        addresses: ['172.31.253.1', '172.31.253.2'], eligible: 'ef-dns-eligible'
+    };
+    const rules = smartDnsRules(config).map(({ rule }) => rule);
+    const marks = rules.filter(rule => rule.action === 'mark-routing');
+    assert.equal(marks.length, 1);
+    assert.equal(marks[0]['new-routing-mark'], 'efpeer1');
+    assert.equal(marks[0]['dst-port'], '443');
+    assert.equal(marks[0]['in-interface'], 'ef-dns-a');
+    assert.ok(rules.some(rule => rule.action === 'drop' && rule['out-interface'] === '!efpeer1'));
+    assert.equal(rules.filter(rule => rule.action === 'dst-nat' && rule['dst-port'] === '53').length, 4);
+    assert.ok(rules.filter(rule => rule.action === 'dst-nat')
+        .every(rule => rule['src-address-list'] === 'ef-dns-eligible'));
+    assert.ok(rules.filter(rule => rule.action === 'drop' && rule.protocol === 'udp' && rule['dst-port'] === '443')
+        .every(rule => config.addresses.includes(rule['dst-address'])));
+    const second = smartDnsRules({ ...config, veth: 'ef-dns-b', peer: 'efpeer2' });
+    const firstComments = new Set(rules.map(rule => rule.comment));
+    assert.ok(second.every(({ rule }) => !firstComments.has(rule.comment)));
+});

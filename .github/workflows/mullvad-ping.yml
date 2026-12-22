@@ -292,6 +292,27 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  smart-dns-candidate:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+    needs: changes
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify CHR container
+        env:
+          CANDIDATE: ${{ inputs.release_version }}
+        run: |
+          image="exitflow-smart-dns:${CANDIDATE}"
+          docker build --file packaging/smart-dns/Dockerfile --tag "$image" .
+          docker run --rm --network none --volume "$PWD/tests:/tests:ro" --entrypoint python "$image" \
+            -m unittest discover -s /tests -p 'test_smart_dns*.py'
+          docker save --output "exitflow-smart-dns-${CANDIDATE}-amd64.tar" "$image"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exitflow-smart-dns-amd64
+          path: exitflow-smart-dns-*-amd64.tar
+          if-no-files-found: error
+
   desktop:
     needs: [changes, frontend, python-tests, pipeline-tests]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && (needs.frontend.result == 'success' || needs.frontend.result == 'skipped') && (needs.python-tests.result == 'success' || needs.python-tests.result == 'skipped') && (needs.pipeline-tests.result == 'success' || needs.pipeline-tests.result == 'skipped') }}

@@ -74,7 +74,20 @@ export async function startDesktopInstaller(version: string, install: boolean): 
 }
 
 export async function applyDesktopUpdate(version: string): Promise<void> {
-  await updateRequest('apply', version);
+  const servedVersion = window.exitflowDesktopVersion;
+  try {
+    await updateRequest('apply', version);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'Confirm or roll back the active dashboard before another update') throw error;
+    if (!servedVersion) throw new Error('داشبورد را دوباره بارگیری کنید و سپس به‌روزرسانی را تکرار کنید.');
+    try {
+      await confirmDesktopUpdate(servedVersion);
+    } catch (confirmationError) {
+      if (!(confirmationError instanceof Error) || confirmationError.message !== 'Dashboard version changed before confirmation') throw confirmationError;
+      throw new Error('داشبورد در پنجرهٔ دیگری تغییر کرده است. این صفحه را دوباره بارگیری کنید و سپس به‌روزرسانی را تکرار کنید.');
+    }
+    await updateRequest('apply', version);
+  }
 }
 
 export async function confirmDesktopUpdate(version: string): Promise<void> {

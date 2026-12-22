@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { InterfacesPanel } from '../frontend/src/features/interfaces/InterfacesPanel';
 import { SstpEditor } from '../frontend/src/features/sstp/SstpEditor';
 import { SessionHeader } from '../frontend/src/features/session/SessionShell';
-import { getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
+import { applyDesktopUpdate, getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
 import { TunnelCreateDialog } from '../frontend/src/features/server-agents/TunnelCreateDialog';
 import type { TunnelController } from '../frontend/src/features/server-agents/tunnel-types';
 import { register as registerNavigation } from '../frontend/src/features/navigation/runtime.js';
@@ -228,9 +228,17 @@ async function desktopUpdate() {
     heal: '', healWarning: false, poll: '', routerMeta: '', loginRevision: 0 };
   Object.assign(window, { exitflowDesktop: true, exitflowDesktopVersion: '1.0.0',
     exitflowSession: { getSnapshot: () => session, logout() {} } });
+  let applyAttempts = 0;
+  let staleConfirmation = false;
   let progress = { phase: 'idle', downloaded_bytes: 0, total_bytes: 0, auto_install_supported: true, version: '3.0.0' };
   window.fetch = async (url, options) => {
     calls.push({ url: String(url), body: String(options?.body || ''), method: options?.method || 'GET' });
+    if (String(url).endsWith('/apply') && ++applyAttempts === 1) {
+      return Response.json({ error: 'Confirm or roll back the active dashboard before another update' }, { status: 400 });
+    }
+    if (String(url).endsWith('/confirm') && staleConfirmation) {
+      return Response.json({ error: 'Dashboard version changed before confirmation' }, { status: 400 });
+    }
     if (String(url).endsWith('/installer/install') || String(url).endsWith('/installer/start')) {
       progress = { ...progress, phase: 'downloading', downloaded_bytes: 1024, total_bytes: 4096 };
     }
@@ -303,6 +311,18 @@ async function desktopUpdate() {
     });
     check(!document.getElementById('desktopUpdateNotice'), 'Current version has no update notice');
     check(document.getElementById('desktopInstalledVersion')?.textContent?.includes('Exitflow v1.0.0'), 'App version remains visible when up to date');
+    const beforeRecovery = calls.length;
+    await applyDesktopUpdate('v3.0.0');
+    check(calls.slice(beforeRecovery).map(call => call.url.split('/').at(-1)).join(',') === 'apply,confirm,apply'
+      && JSON.parse(calls[beforeRecovery + 1].body).version === '1.0.0',
+      'A pending dashboard is confirmed using the served version, then apply retries once');
+    applyAttempts = 0;
+    staleConfirmation = true;
+    const beforeStale = calls.length;
+    let staleMessage = '';
+    try { await applyDesktopUpdate('v3.0.0'); } catch (error) { staleMessage = (error as Error).message; }
+    check(staleMessage.includes('دوباره بارگیری') && calls.length === beforeStale + 2,
+      'A stale page prompts a reload without confirming or retrying for a newer version');
     results.push('Profile update menu/version, clickable update notice, verified progress, retry and rollback');
   } finally {
     await act(async () => root.render(null));

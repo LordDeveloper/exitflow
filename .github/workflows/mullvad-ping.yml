@@ -293,20 +293,23 @@ jobs:
           compression-level: 0
 
   smart-dns-candidate:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.full_build
     needs: changes
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-plan
+          path: .ci
       - name: Build and verify CHR container
-        env:
-          CANDIDATE: ${{ inputs.release_version }}
         run: |
-          image="exitflow-smart-dns:${CANDIDATE}"
+          version=$(python -c 'import json; print(json.load(open(".ci/plan.json"))["version"])')
+          image="exitflow-smart-dns:${version}"
           docker build --file packaging/smart-dns/Dockerfile --tag "$image" .
           docker run --rm --network none --volume "$PWD/tests:/tests:ro" --entrypoint python "$image" \
             -m unittest discover -s /tests -p 'test_smart_dns*.py'
-          docker save --output "exitflow-smart-dns-${CANDIDATE}-amd64.tar" "$image"
+          docker save --output "exitflow-smart-dns-${version}-amd64.tar" "$image"
       - uses: actions/upload-artifact@v4
         with:
           name: exitflow-smart-dns-amd64

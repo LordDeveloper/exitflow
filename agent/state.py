@@ -21,7 +21,7 @@ def database(root):
     db = SqliteDatabase(path, timeout=execution.remaining(10))
     with db.connection_context():
         execution.check()
-        if db.user_version < 2:
+        if db.user_version < 3:
             with db.atomic("IMMEDIATE"):
                 _migrate(db, root)
         with db.atomic():
@@ -29,7 +29,7 @@ def database(root):
 
 
 def _migrate(db, root):
-    if db.user_version >= 2:
+    if db.user_version >= 3:
         return
     if db.user_version == 0:
         db.execute_sql("""CREATE TABLE peers (
@@ -56,8 +56,11 @@ def _migrate(db, root):
                         SELECT id, protocol, address, config FROM peers_legacy""")
         db.execute_sql("DROP TABLE peers_legacy")
         db.user_version = 2
-    db.execute_sql("""CREATE UNIQUE INDEX IF NOT EXISTS peers_parent_address
-                    ON peers(parent_id, address) WHERE parent_id IS NOT NULL""")
+    db.execute_sql("DROP INDEX IF EXISTS peers_parent_address")
+    db.execute_sql("""CREATE UNIQUE INDEX peers_parent_address_owner
+                    ON peers(parent_id, address, COALESCE(json_extract(config, '$.dashboard_owner'), ''))
+                    WHERE parent_id IS NOT NULL""")
+    db.user_version = 3
 
 
 def save(db, node):

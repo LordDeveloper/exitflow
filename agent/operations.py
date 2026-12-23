@@ -104,7 +104,7 @@ class Operations:
     @staticmethod
     def public(record):
         return {key: value for key, value in record.items()
-                if key not in {"fingerprint", "request_id", "result"}}
+                if key not in {"fingerprint", "request_id", "result", "dashboard_owner"}}
 
     async def submit(self, payload):
         submitted = time.time()
@@ -149,6 +149,7 @@ class Operations:
                 raise OperationRejected(503, "QUEUE_FULL", "Agent operation queue is full. Retry after current operations finish.")
             record = {"id": uuid.uuid4().hex, "request_id": request_id, "fingerprint": fingerprint,
                       "action": action, "state": "queued", "created_at": submitted,
+                      "dashboard_owner": payload.get("dashboard_owner"),
                       "deadline_at": submitted + seconds, "progress": "Waiting for an execution slot"}
             # Never acknowledge an operation before its durable queued record exists.
             await self._persist(record)

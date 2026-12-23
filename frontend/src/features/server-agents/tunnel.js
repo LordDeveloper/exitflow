@@ -38,6 +38,9 @@ export function createTunnelProvisioning(context) {
             throw new Error('برای بهینه‌سازی شبکهٔ نود جدید، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
         }
         if (draft.targetKind === 'agent-interface') {
+            if (draft.protocol === 'wireguard' && !inventory.create_options.includes('dashboard_owner')) {
+                throw new Error('برای ساخت Peer اختصاصی این داشبورد، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
+            }
             const parent = (inventory.server_interfaces || inventory.exits || []).find(node => node.id === draft.targetId);
             if (!parent || parent.activation_pending) {
                 throw new Error('The server node is unavailable or still being provisioned. Refresh before adding a peer.');
@@ -349,8 +352,11 @@ export function createTunnelProvisioning(context) {
         const connection = live.agentServers.find(server => String(server.id) === String(serverId));
         if (!connection) throw new Error('سرور ثبت‌شده پیدا نشد.');
         const node = await agentCall({ action: 'get', id: peerId }, connection);
-        if (node.kind !== 'peer' || node.parent_id !== parentId || node.activation_pending || !node.active) {
+        if (node.protocol !== 'wireguard' || node.kind !== 'peer' || node.parent_id !== parentId || node.activation_pending || !node.active) {
             throw new Error('Peer فعال نیست یا به این نود تعلق ندارد.');
+        }
+        if (!node.dashboard_owned && !routerName) {
+            throw new Error('فقط Peerهای ساخته‌شده در این داشبورد را می‌توان روی روتر نصب کرد.');
         }
         const result = await agentCall({ action: 'export', id: peerId }, connection);
         if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است.');

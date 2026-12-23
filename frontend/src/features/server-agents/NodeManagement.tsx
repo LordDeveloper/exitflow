@@ -43,6 +43,10 @@ function peerCard(cards: InterfaceCard[], node: NodeRecord, peer: AgentPeer) {
   }, node.server, node.id, peer.id));
 }
 
+function dashboardNode(node: NodeRecord, cards: InterfaceCard[]) {
+  return { ...node, peers: node.peers.filter(peer => peer.dashboard_owned || peerCard(cards, node, peer)) };
+}
+
 function pingTargets(node: NodeRecord, cards: InterfaceCard[]) {
   return node.peers.flatMap(peer => {
     const card = peerCard(cards, node, peer);
@@ -62,7 +66,7 @@ const emptyPeerFilters = { search: '', status: '', server: '', modem: '', usage:
 
 export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interfaces' | 'hidden' } = {}) {
   const bridge = window.exitflowServers;
-  const [nodes, setNodes] = useState<NodeRecord[]>([]);
+  const [inventoryNodes, setNodes] = useState<NodeRecord[]>([]);
   const [filters, setFilters] = useState(emptyPeerFilters);
   const [inventoryError, setInventoryError] = useState('');
   const [status, setStatus] = useState('');
@@ -73,10 +77,13 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   const [editing, setEditing] = useState<NodeRecord | null>(null);
   const [peerEditing, setPeerEditing] = useState<{ node: NodeRecord; peer: AgentPeer } | null>(null);
   const [routerRead, setRouterRead] = useState<'pending' | 'ready' | 'unavailable'>('pending');
-  const [managing, setManaging] = useState<NodeRecord | null>(null);
+  const [managedNode, setManaging] = useState<NodeRecord | null>(null);
   const refreshRequest = useRef(0);
   const mounted = useRef(true);
   const [snapshot, setSnapshot] = useState<InterfacesSnapshot>(() => window.exitflowInterfaces?.snapshot() ?? emptySnapshot);
+
+  const nodes = inventoryNodes.map(node => dashboardNode(node, snapshot.cards));
+  const managing = managedNode && dashboardNode(managedNode, snapshot.cards);
 
   async function refresh() {
     const token = ++refreshRequest.current;
@@ -380,6 +387,11 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
 
   async function remove(node: NodeRecord) {
     if (node.unavailable) return;
+    const original = inventoryNodes.find(row => row.server.id === node.server.id && row.id === node.id);
+    if (!original || original.has_other_dashboard_peers || original.peers.length !== node.peers.length) {
+      reportError('حذف نود انجام نشد', new Error('این نود Peerهایی خارج از این داشبورد دارد.'));
+      return;
+    }
     if (!await confirmRemoval(`نود «${label(node)}» و Peerهای وابسته حذف شوند؟`
       + (node.peers.length ? ' کلاینت‌های متصل به خروجی‌های حذف‌شده به اینترنت عادی منتقل می‌شوند.' : ''))) return;
     setBusy(true);
@@ -395,7 +407,8 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
         for (const peer of node.peers) {
           const card = peerCard(current.cards, node, peer);
           if (card) linked.set(card.name, peer.id);
-          else unlinked.push(peer);
+          else if (peer.dashboard_owned) unlinked.push(peer);
+          else throw new Error('اینترفیس Peer قدیمی روی این روتر پیدا نشد.');
         }
         if (linked.size) {
           await interfaces.removeNodePeerExits(current.session, [...linked.keys()], name => applyRemoval(node, linked.get(name)!));
@@ -429,7 +442,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
             <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active && !node.unavailable && !node.activation_pending ? '' : ' is-offline'}`}>{node.unavailable ? 'سرور در دسترس نیست؛ آخرین وضعیت' : node.activation_pending ? 'در انتظار تکمیل ساخت' : node.active ? 'فعال' : 'متوقف'}</span></header>
             <div className="relay-meta" dir="ltr">{node.interface} · UDP {node.port}</div>
             <div className="relay-metrics"><div><strong>{node.peers.length}</strong><span>Peer</span></div><div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div><div className="relay-metric-wide"><strong>{node.enabled ? 'Provisioned' : 'Disabled'}</strong><span>وضعیت سرویس</span></div></div>
-            <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(node)}><Icon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><Icon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><Icon name="remove" /></button></footer>
+            <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(inventoryNodes.find(row => row.server.id === node.server.id && row.id === node.id) ?? node)}><Icon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><Icon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><Icon name="remove" /></button></footer>
           </article>)}{!nodes.length && !busy && !inventoryError && <p className="empty">نود WireGuard وجود ندارد.</p>}</div>
           {feedback}
       </section>}

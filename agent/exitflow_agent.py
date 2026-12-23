@@ -676,13 +676,14 @@ def create_server_peer(data):
     current = nodes()
     previous = next((item for item in current if request_id and item.get("request_id") == request_id), None)
     if previous:
-        if previous.get("parent_id") != parent["id"] or previous.get("address") != address:
+        if (previous.get("parent_id") != parent["id"] or previous.get("address") != address
+                or previous.get("dashboard_owner") != data.get("dashboard_owner")):
             raise ExitConflict("This provisioning request ID belongs to another peer.")
         if previous.get("activation_pending"):
             resume_node(previous)
         return public(previous)
     if any(item.get("kind") == "peer" and item.get("parent_id") == parent["id"] and item.get("address") == address
-           for item in current):
+           and item.get("dashboard_owner") == data.get("dashboard_owner") for item in current):
         raise ExitConflict("That public IPv4 is already assigned to this server interface.")
     if data.get("interface") and data["interface"] != host["interface"]:
         raise AgentError("The selected IPv4 is not assigned to the selected host interface.")
@@ -698,6 +699,9 @@ def create_server_peer(data):
         table += 1
     client_private = command("wg", "genkey").stdout.strip()
     client_public = data.get("client_public_key") or command("wg", "pubkey", data=client_private + "\n").stdout.strip()
+    if data.get("client_public_key") and any(item.get("parent_id") == parent["id"] and item.get("client_public_key") == client_public
+           for item in current):
+        raise ExitConflict("That WireGuard public key is already assigned to a peer on this node.")
     preshared = command("wg", "genpsk").stdout.strip()
     endpoint = endpoint_address(data.get("endpoint") or parent["endpoint"])
     endpoint_port = exit_port(data.get("endpoint_port") or data.get("port") or parent.get("endpoint_port") or parent["port"])
@@ -714,6 +718,8 @@ def create_server_peer(data):
             "table": table, "client_public_key": client_public,
             "client_private_key": client_private, "preshared_key": preshared, "mtu": fields["mtu"],
             "activation_pending": True}
+    if data.get("dashboard_owner"):
+        node["dashboard_owner"] = data["dashboard_owner"]
     if request_id:
         node["request_id"] = request_id
     directory = node_dir(node)
@@ -1282,7 +1288,7 @@ def remove_exit(node):
 
 def public(node, statuses=None, sstp_available=None):
     out = {key: value for key, value in node.items()
-           if key not in {"private_key", "client_private_key", "preshared_key"}}
+           if key not in {"private_key", "client_private_key", "preshared_key", "dashboard_owner"}}
     if not str(out.get("label", "")).strip():
         out["label"] = "WireGuard node " + str(node.get("id", ""))[-4:]
     if is_sstp_group(node):
@@ -1302,7 +1308,7 @@ def public(node, statuses=None, sstp_available=None):
     return out
 
 
-def list_interfaces():
+def list_interfaces(owner=None, local_admin=False):
     addresses = inventory()
     current = nodes()
     statuses = service_manager.exit_statuses(command, [node["id"] for node in current if not is_sstp_group(node)])
@@ -1311,7 +1317,18 @@ def list_interfaces():
     exits = [public(effective_wireguard_peer(node, parents[node["parent_id"]])
                     if node["protocol"] == "wireguard" and node.get("kind") == "peer" and node.get("parent_id") in parents
                     else node, statuses, sstp) for node in current]
-    occupied_peers = {(node.get("parent_id"), node["address"]) for node in exits if node.get("kind") == "peer"}
+    occupied_peers = {(node.get("parent_id"), node["address"]) for node in current if node.get("kind") == "peer" and
+                      (node["protocol"] != "wireguard" or node.get("dashboard_owner") == owner)}
+    if not local_admin:
+        foreign_parents = {node["parent_id"] for node in current
+                           if node.get("dashboard_owner") and node["dashboard_owner"] != owner}
+        scopes = {node["id"]: node.get("dashboard_owner") for node in current}
+        exits = [node for node in exits if scopes[node["id"]] in (None, owner)]
+        for node in exits:
+            if scopes[node["id"]]:
+                node["dashboard_owned"] = True
+            if node["id"] in foreign_parents:
+                node["has_other_dashboard_peers"] = True
     occupied = {(node["protocol"], node["address"]): node["id"] for node in exits
                 if node.get("kind", "legacy") == "legacy"}
     # Several Linux interfaces can report the same address; a peer occupies one IP slot per protocol.
@@ -1329,7 +1346,7 @@ def list_interfaces():
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["wg_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id"]}
+            "create_options": ["wg_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner"]}
 
 
 def update_sstp_group(node, settings):
@@ -1600,12 +1617,15 @@ def update_node(node, settings):
     return public(updated)
 
 
-def operate(payload):
+def operate(payload, *, local_admin=False):
     if not isinstance(payload, dict):
         raise AgentError("Expected a JSON object.")
     action = payload.get("action")
+    owner = payload.get("dashboard_owner")
+    if owner is not None and (not isinstance(owner, str) or not re.fullmatch(r"[a-f0-9]{32}", owner)):
+        raise AgentError("Invalid dashboard owner.")
     if action == "list":
-        return list_interfaces()
+        return list_interfaces(owner, local_admin)
     if action == "create":
         if payload.get("server_interface"):
             return create_sstp_group(payload) if payload.get("protocol") == "sstp" else create_server_interface(payload)
@@ -1615,10 +1635,12 @@ def operate(payload):
     if action not in ("get", "update", "start", "stop", "restart", "remove", "export"):
         raise AgentError("Unsupported action.")
     node = read_node(payload.get("id"))
+    if not local_admin and node.get("dashboard_owner") and node["dashboard_owner"] != owner:
+        raise ExitConflict("This WireGuard peer belongs to another dashboard.")
     if action == "get":
-        return public(node)
+        return {**public(node), **({"dashboard_owned": True} if owner and node.get("dashboard_owner") == owner else {})}
     if action == "update":
-        return update_node(node, {key: value for key, value in payload.items() if key not in {"action", "id"}})
+        return update_node(node, {key: value for key, value in payload.items() if key not in {"action", "id", "dashboard_owner"}})
     if is_sstp_group(node):
         if action != "remove":
             raise AgentError("Manage connections on each SSTP peer.")
@@ -1661,6 +1683,8 @@ def operate(payload):
         service(node, "restart")
     else:
         children = child_nodes(node["id"]) if node.get("kind") == "interface" else []
+        if not local_admin and any(child.get("dashboard_owner") not in (None, owner) for child in children):
+            raise ExitConflict("This node has WireGuard peers owned by another dashboard.")
         if children and payload.get("confirm_dependents") is not True:
             raise ExitConflict("This server interface has peers. Confirm dependent peer cleanup before removing it.")
         for child in children:
@@ -2022,7 +2046,7 @@ def cleanup_installation(uninstall=False):
     for node in sorted(current, key=is_sstp_group):
         # Reuse the individual removal path, including ownership-scoped network cleanup.
         # Keep metadata and installation files if stopping or cleanup fails, allowing a retry.
-        operate({"action": "remove", "id": node["id"]})
+        operate({"action": "remove", "id": node["id"]}, local_admin=True)
     if not uninstall:
         return
     stop_http()
@@ -2268,7 +2292,7 @@ def service_menu(info):
 
 
 def menu_operation(action, **fields):
-    return operate({"action": action, **fields})
+    return operate({"action": action, **fields}, local_admin=True)
 
 
 def submenu(title, entries, prompt="> ", details=()):
@@ -2597,7 +2621,7 @@ def ping_menu():
 def tui():
     selected = "1"
     while True:
-        info = operate({"action": "list"})
+        info = operate({"action": "list"}, local_admin=True)
         interactive = terminal.interactive() and os.environ.get("TERM", "dumb") != "dumb"
         if interactive:
             info["wireguard"] = shutil.which("wg", path=PATH) is not None

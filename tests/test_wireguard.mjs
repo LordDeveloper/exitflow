@@ -955,7 +955,7 @@ test('bulk peer provisioning uses every unique free IPv4 and safely retries only
     readAgentServers: async () => { reads++; }, loadInterfacePanel: async () => { refreshes++; },
     agentCall: async (request, connection) => {
       assert.equal(connection, server);
-      if (request.action === 'list') return { create_options: ['request_id'], server_interfaces: [parent], peer_slots: slots };
+      if (request.action === 'list') return { create_options: ['request_id', 'dashboard_owner'], server_interfaces: [parent], peer_slots: slots };
       if (request.action === 'export') {
         exports.push(request.id);
         if (request.id === 'ef00000009') {
@@ -1072,7 +1072,7 @@ test('each child peer requires its own selected outbound IP and inherits the par
     const live = { tunnelDraft: draft, tunnelCreating: false, tunnelInventoryRequest: 0, agentServers: [server] };
     const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
       agentCall: async request => {
-        if (request.action === 'list') return { create_options: ['request_id'], server_interfaces: [parent], peer_slots: [
+        if (request.action === 'list') return { create_options: ['request_id', 'dashboard_owner'], server_interfaces: [parent], peer_slots: [
           { parent_id: parent.id, address: '203.0.113.9', available: true, uplinks: ['eth0'] },
           { parent_id: parent.id, address: '203.0.113.10', available: true, uplinks: ['eth1'] },
           { parent_id: parent.id, address: '203.0.113.11', available: false, uplinks: ['eth0'] },
@@ -1102,7 +1102,7 @@ test('each child peer requires its own selected outbound IP and inherits the par
 
 test('an existing active server peer can attach to the router without creating another peer', async () => {
   const parentId = 'ef12345678';
-  const peer = { id: 'ef87654321', kind: 'peer', parent_id: parentId, active: true };
+  const peer = { id: 'ef87654321', protocol: 'wireguard', kind: 'peer', parent_id: parentId, active: true, dashboard_owned: true };
   const connection = { id: 1, host: 'agent.example', port: 8443 };
   const requests = [];
   const routes = [];
@@ -1122,6 +1122,9 @@ test('an existing active server peer can attach to the router without creating a
   assert.equal(routes[0].draft.targetKind, 'agent-interface');
   assert.equal(routes[0].draft.node, peer);
   await assert.rejects(provisioning.attachAgentPeer('1', 'ef00000000', peer.id), /تعلق ندارد/);
+  peer.dashboard_owned = false;
+  await assert.rejects(provisioning.attachAgentPeer('1', parentId, peer.id), /فقط Peerهای ساخته‌شده/);
+  assert.equal(requests.at(-1).action, 'get');
   assert.equal(routes.length, 1);
 });
 
@@ -1161,7 +1164,7 @@ test('pending server parents cannot offer outbound peer allocation', async () =>
   const draft = { protocol: 'wireguard', session: 1, target: parent, targetId: parent.id, targetKind: 'agent-interface' };
   const live = { tunnelDraft: draft, tunnelInventoryRequest: 0, agentServers: [server] };
   const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
-    agentCall: async () => ({ create_options: ['request_id'], server_interfaces: [parent], peer_slots: [] }) });
+    agentCall: async () => ({ create_options: ['request_id', 'dashboard_owner'], server_interfaces: [parent], peer_slots: [] }) });
   await assert.rejects(provisioning.loadTunnelAddresses(draft, server.id), /still being provisioned/);
   assert.equal(draft.connection, null, 'Creation stays unavailable until its parent is provisioned');
 });

@@ -4,7 +4,18 @@ export function defaultPeerName(serverName, address) {
     return [serverName, address].map(value => String(value || '').trim()).filter(Boolean).join(' ');
 }
 
-export function createServerRegistry({ localDashboard, requestTimeout = 80000 }) {
+export function createServerRegistry({ localDashboard, requestTimeout = 80000, ownerStorage = globalThis.localStorage }) {
+    const ownerKey = 'exitflow.wireguard-owner';
+    function dashboardOwner() {
+        if (!ownerStorage) return {};
+        let owner = ownerStorage.getItem(ownerKey);
+        if (!/^[a-f0-9]{32}$/.test(owner || '')) {
+            owner = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                byte => byte.toString(16).padStart(2, '0')).join('');
+            ownerStorage.setItem(ownerKey, owner);
+        }
+        return { dashboard_owner: owner };
+    }
     let servers = [];
     let selected = '';
     let readRequest = 0;
@@ -68,7 +79,7 @@ export function createServerRegistry({ localDashboard, requestTimeout = 80000 })
     }
     async function call(request, connection = servers.find(server => String(server.id) === selected)) {
         if (!connection) throw new Error('ابتدا سرور را انتخاب کنید.');
-        return dashboard({ action: 'request', id: connection.id, request });
+        return dashboard({ action: 'request', id: connection.id, request: { ...request, ...dashboardOwner() } });
     }
     function peerServerExit(peer) {
         const comment = String(peer.comment || '');

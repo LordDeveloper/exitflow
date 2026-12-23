@@ -510,7 +510,9 @@ async function agentNodeLifecycle() {
   const peer = { id: 'ef87654321', parent_id: parent.id, label: 'Peer A', kind: 'peer' as const,
     protocol: 'wireguard' as const, address: '203.0.113.9', interface: 'eth0', remote: '10.0.0.2',
     endpoint: parent.endpoint, endpoint_port: parent.port, allowed_mode: 'internet' as const, enabled: true, active: true };
-  const inventory = (label: string): AgentInventory => ({ host: 'agent.example', exits: [{ ...parent, label }, peer],
+  const inventory = (label: string): AgentInventory => ({ host: 'agent.example', exits: [{ ...parent, label },
+      { ...peer, dashboard_owned: label.startsWith('Node B') || label === 'Node with unlinked peer' },
+      ...(label === 'Node A' ? [{ ...peer, id: 'ef00000042', label: 'Peer from another dashboard' }] : [])],
     peer_slots: [{ parent_id: parent.id, address: peer.address, available: false },
       { parent_id: parent.id, address: '203.0.113.10', available: true }] });
   let request: Record<string, unknown> | undefined;

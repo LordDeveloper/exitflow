@@ -742,6 +742,41 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(agent.AgentError):
             agent.operate({"action": "update", "id": scoped["id"], "allowed_mode": "invalid"})
 
+    def test_wireguard_dashboards_share_a_node_and_egress_with_independent_peers(self):
+        self.provisioning_host()
+        parent = self.create_server_interface()
+        request = {"action": "create", "parent_id": parent["id"], "protocol": "wireguard",
+                   "label": "Peer", **self.addresses[0]}
+        owner_a, owner_b = "1" * 32, "2" * 32
+        first_request = {**request, "dashboard_owner": owner_a, "request_id": "c" * 32,
+                         "client_public_key": base64.b64encode(bytes([1]) * 32).decode()}
+        first = agent.operate(first_request)
+        self.assertEqual(agent.operate(first_request)["id"], first["id"])
+        with self.assertRaises(agent.ExitConflict):
+            agent.operate({**first_request, "dashboard_owner": owner_b})
+        with self.assertRaises(agent.ExitConflict):
+            agent.operate({**first_request, "request_id": "d" * 32})
+        before = agent.operate({"action": "list", "dashboard_owner": owner_b})
+        self.assertTrue(next(slot["available"] for slot in before["peer_slots"] if slot["address"] == first["address"]))
+        second = agent.operate({**request, "dashboard_owner": owner_b, "client_public_key": base64.b64encode(bytes([2]) * 32).decode()})
+        self.assertEqual(first["address"], second["address"])
+        self.assertNotEqual(first["remote"], second["remote"])
+        for owner, own, other in [(owner_a, first, second), (owner_b, second, first)]:
+            listing = agent.operate({"action": "list", "dashboard_owner": owner})
+            self.assertEqual([row["id"] for row in listing["exits"] if row["kind"] == "peer"], [own["id"]])
+            self.assertEqual(listing["server_interfaces"][0]["id"], parent["id"])
+            self.assertTrue(listing["server_interfaces"][0]["has_other_dashboard_peers"])
+            self.assertNotIn(owner, json.dumps(listing))
+            self.assertTrue(agent.operate({"action": "get", "id": own["id"], "dashboard_owner": owner})["dashboard_owned"])
+            self.assertIn(own["remote"], agent.operate({"action": "export", "id": own["id"], "dashboard_owner": owner})["config"])
+            for action in ("get", "export", "update", "start", "stop", "restart", "remove"):
+                with self.assertRaises(agent.ExitConflict):
+                    agent.operate({"action": action, "id": other["id"], "dashboard_owner": owner})
+        with self.assertRaises(agent.ExitConflict):
+            agent.operate({"action": "remove", "id": parent["id"], "dashboard_owner": owner_a,
+                           "confirm_dependents": True})
+        self.assertEqual(len(agent.operate({"action": "list"}, local_admin=True)["exits"]), 3)
+
     def test_server_peer_retry_keeps_one_stable_public_ip_allocation(self):
         command = self.provisioning_host()
         parent = self.create_server_interface()
@@ -1514,6 +1549,10 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                     req = operation
                     self.assertEqual(await run(config["PSK"]), {"id": "ef00000001"})
                     self.assertEqual(calls[-1], operation)
+
+                req = {"action": "export", "id": "ef00000001", "dashboard_owner": "1" * 32}
+                self.assertEqual(await run(config["PSK"]), {"id": "ef00000001"})
+                self.assertEqual(calls[-1], req)
 
                 req = {"action": "agent-status"}
                 self.assertEqual(await run(config["PSK"]), {

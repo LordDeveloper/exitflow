@@ -333,6 +333,31 @@ test('server registration and removal resolve linked exits through the productio
     assert.equal(calls[0].action, 'list');
 });
 
+test('each dashboard profile sends a stable, distinct WireGuard owner', async () => {
+    const owners = [];
+    const storage = () => {
+        const values = new Map();
+        return { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+    };
+    const registry = ownerStorage => createServerRegistry({
+        ownerStorage,
+        localDashboard: async (_path, payload) => {
+            if (!payload) return { servers: [{ id: 1 }] };
+            owners.push(payload.request.dashboard_owner);
+            return { exits: [] };
+        },
+    });
+    const firstProfile = storage();
+    for (const profile of [firstProfile, firstProfile, storage()]) {
+        const current = registry(profile);
+        await current.read();
+        await current.inventory(1);
+    }
+    assert.match(owners[0], /^[a-f0-9]{32}$/);
+    assert.equal(owners[0], owners[1]);
+    assert.notEqual(owners[0], owners[2]);
+});
+
 test('server registry registration, refresh and forget use the production bridge', async () => {
     const calls = [];
     let servers = [];

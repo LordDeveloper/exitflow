@@ -169,11 +169,14 @@ class AgentHTTP:
                 except self.error_type:
                     return 409, {"error": "Could not start the agent update. Check its systemd journal."}
                 return 200, {"result": {"started": True}}
+            owner = fields.get(b"x-exitflow-dashboard")
+            if owner is not None and not re.fullmatch(rb"[a-f0-9]{32}", owner):
+                raise ValueError
             tracked = OPERATION_ROUTE.fullmatch(path)
             if tracked:
                 operation_id = tracked[1].decode("ascii")
                 record = self.operations.records.get(operation_id)
-                if record is None:
+                if record is None or record.get("dashboard_owner") != (owner.decode("ascii") if owner else None):
                     raise OperationRejected(404, "OPERATION_NOT_FOUND", "Operation not found.")
                 if method == b"DELETE":
                     record = await self.operations.cancel(operation_id)
@@ -184,6 +187,9 @@ class AgentHTTP:
             status, operation = (200, body) if legacy else interface_operation(method, path, body)
             if status >= 400:
                 return status, operation
+        operation.pop("dashboard_owner", None)
+        if owner:
+            operation["dashboard_owner"] = owner.decode("ascii")
         record = await self.operations.submit(operation)
         if fields.get(b"prefer") != b"respond-async":
             await self.operations.wait(record)

@@ -110,6 +110,10 @@ def dispatch(payload):
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     authorization = auth_header(user, password, psk)
     action = request["action"]
+    owner = request.get("dashboard_owner")
+    if owner is not None and (not isinstance(owner, str) or not re.fullmatch(r"[a-f0-9]{32}", owner)):
+        raise ValueError("Invalid dashboard owner.")
+    request = {key: value for key, value in request.items() if key != "dashboard_owner"}
     deadline = time.monotonic() + (8 if action == "agent-status" else REQUEST_TIMEOUT)
 
     def remaining():
@@ -152,6 +156,8 @@ def dispatch(payload):
                         f"stage=agent-https-pin target={host}:{port} mode=direct "
                         f"SHA-256 expected={pin} actual={presented}")
             headers = {"Authorization": authorization}
+            if owner:
+                headers["X-ExitFlow-Dashboard"] = owner
             if data is not None:
                 headers["Content-Type"] = "application/json"
             connection.request(method, path, body=data, headers=headers)

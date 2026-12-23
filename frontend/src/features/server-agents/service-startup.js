@@ -2,7 +2,7 @@ import { interfaceMetadata } from './routing.js';
 import { createServerRegistry } from './registry.js';
 
 export function initializeServerregistry(runtime) {
-runtime.serverRegistry = createServerRegistry({ localDashboard: runtime.localDashboard, showTab: runtime.showTab });
+runtime.serverRegistry = createServerRegistry({ localDashboard: runtime.localDashboard });
 runtime.uplinkDisplayName = name => {
     const row = runtime.interfaceRows?.find(iface => iface.name === name);
     const model = runtime.wgCatalog?.find(iface => iface.name === name);

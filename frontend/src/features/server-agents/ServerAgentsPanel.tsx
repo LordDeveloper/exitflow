@@ -106,8 +106,10 @@ export function ServerAgentsPanel() {
   }
 
   return <section className="card" aria-busy={busy}>
-    <div className="relay-board-head"><h2>مدیریت سرورها</h2><button type="button" id="agentBackToLogin" className="compact" onClick={bridge.backToLogin}>بازگشت به اتصال MikroTik</button></div>
-    <button type="button" className="success compact" disabled={busy} onClick={() => { setError(''); setEnrolling(true); }}>افزودن سرور</button>
+    <div className="relay-board-head">
+      <h2>مدیریت سرورها</h2>
+      <button type="button" className="success compact" disabled={busy} onClick={() => { setError(''); setEnrolling(true); }}>افزودن سرور</button>
+    </div>
     {enrolling && <dialog ref={enrollmentDialog} className="interface-tool-dialog" aria-labelledby="agentEnrollTitle"
       onCancel={event => { event.preventDefault(); if (!busyRef.current) setEnrolling(false); }}>
       <form onSubmit={register} onInput={() => setError('')}>

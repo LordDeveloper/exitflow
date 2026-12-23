@@ -741,10 +741,7 @@
         .relay-country-options button { min-height: 36px; border-radius: 6px; }
         .relay-country-options button:hover { background: #2a3036; }
         .relay-toolbar > * { min-width: 0; }
-        body:not(.is-authenticated):not(.is-agent-only) .container > #tabServerAgents { display: none !important; }
-        body.is-agent-only .container > #loginCard { display: none; }
-        body:not(.is-agent-only) #agentBackToLogin { display: none; }
-        body:not(.is-authenticated) .container > :not(#loginCard):not(#tabServerAgents):not(.page-head),
+        body:not(.is-authenticated) .container > :not(#loginCard):not(.page-head),
         body:not(.is-authenticated) > :is(#relayToasts, .modal-backdrop, dialog) { display: none !important; }
         .relay-toasts { position: fixed; inset: 16px 16px auto auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; z-index: 150; display: grid; gap: 8px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
         .relay-toasts:not(:popover-open) { display: none; }

@@ -35,7 +35,6 @@ declare global {
       request: (id: string, request: Record<string, unknown>) => Promise<unknown>;
       openPeer: (serverId: string, parent: AgentParent) => void;
       forget: (id: string) => Promise<void>;
-      backToLogin: () => void;
     };
   }
   interface WindowEventMap { 'exitflow:servers-update': Event }

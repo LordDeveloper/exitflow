@@ -4,7 +4,7 @@ export function defaultPeerName(serverName, address) {
     return [serverName, address].map(value => String(value || '').trim()).filter(Boolean).join(' ');
 }
 
-export function createServerRegistry({ localDashboard, showTab, requestTimeout = 80000 }) {
+export function createServerRegistry({ localDashboard, requestTimeout = 80000 }) {
     let servers = [];
     let selected = '';
     let readRequest = 0;
@@ -194,7 +194,6 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
             await dashboard({ action: 'forget', id: connection.id });
             await read();
         },
-        backToLogin() { window.dispatchEvent(new Event('exitflow:session-login')); }
     };
     return {
         bridge, read, call, inventory, removalPlan, remove, slots, peerServerExit, peerName,
@@ -205,10 +204,6 @@ export function createServerRegistry({ localDashboard, showTab, requestTimeout =
                 servers = [];
                 peerInventories.clear();
                 publish();
-            });
-            window.addEventListener('exitflow:agent-standalone', () => {
-                document.body.classList.add('is-agent-only');
-                showTab('serverAgents');
             });
         }
     };

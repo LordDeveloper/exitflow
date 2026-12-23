@@ -10,7 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { InterfacesPanel } from '../frontend/src/features/interfaces/InterfacesPanel';
 import { SstpEditor } from '../frontend/src/features/sstp/SstpEditor';
-import { SessionHeader } from '../frontend/src/features/session/SessionShell';
+import { LoginCard, SessionHeader } from '../frontend/src/features/session/SessionShell';
 import { applyDesktopUpdate, getInstallerProgress, rollbackDesktopUpdate } from '../frontend/src/features/desktop-update/api';
 import { TunnelCreateDialog } from '../frontend/src/features/server-agents/TunnelCreateDialog';
 import type { TunnelController } from '../frontend/src/features/server-agents/tunnel-types';
@@ -253,7 +253,7 @@ async function desktopUpdate() {
   const session = { authenticated: true, username: 'admin', busy: false, status: '', error: false,
     heal: '', healWarning: false, poll: '', routerMeta: '', loginRevision: 0 };
   Object.assign(window, { exitflowDesktop: true, exitflowDesktopVersion: '1.0.0',
-    exitflowSession: { getSnapshot: () => session, logout() {} } });
+    exitflowSession: { getSnapshot: () => session, getLogin: () => ({ router: "", username: "", password: "" }), logout() {} } });
   let applyAttempts = 0;
   let staleConfirmation = false;
   let progress = { phase: 'idle', downloaded_bytes: 0, total_bytes: 0, auto_install_supported: true, version: '3.0.0' };
@@ -275,6 +275,11 @@ async function desktopUpdate() {
     return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   try {
+    session.authenticated = false;
+    await act(async () => root.render(<LoginCard />));
+    check(![...container.querySelectorAll('button')].some(button => button.textContent?.includes('مدیریت سرورها')),
+      'The login card has no link to server management');
+    session.authenticated = true;
     await act(async () => root.render(<QueryClientProvider client={client}><SessionHeader /></QueryClientProvider>));
     check(calls.some(call => call.url.endsWith('/confirm') && JSON.parse(call.body).version === '1.0.0'), 'Mount confirms the served page identity');
     check(!calls.some(call => call.url.endsWith('/confirm') && JSON.parse(call.body).version === '2.0.0'), 'Stale page never confirms a later status version');
@@ -776,6 +781,10 @@ async function serverCards() {
   const editForm = () => document.querySelector<HTMLFormElement>('.agent-server-edit form')!;
   try {
     await act(async () => root.render(<ServerAgentsPanel />));
+    const header = document.querySelector('.relay-board-head')!;
+    check(header.querySelector('h2')?.textContent === 'مدیریت سرورها'
+      && header.querySelector('button')?.textContent === 'افزودن سرور',
+      'The add-server button shares the heading row');
     check(document.querySelectorAll('.agent-server-card').length === 2, 'Every registered server has its own card');
     check(card('Server B').textContent?.includes('b.example') && card('Server B').textContent?.includes('9443'), 'Cards show address and port');
     check(card('Server A').querySelector('.agent-connection.is-connected')?.textContent?.includes('متصل') &&

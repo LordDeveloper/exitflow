@@ -9,7 +9,7 @@ function subscribe(callback: () => void) {
   return () => window.removeEventListener('exitflow:session-state', callback);
 }
 
-function useSession(): SessionSnapshot {
+export function useSession(): SessionSnapshot {
   return useSyncExternalStore(subscribe, window.exitflowSession.getSnapshot);
 }
 
@@ -115,8 +115,6 @@ export function LoginCard() {
         </div>
       </div>
     </form>
-    <button type="button" className="info compact" id="agentStandalone" disabled={session.busy}
-      onClick={() => window.dispatchEvent(new Event('exitflow:agent-standalone'))}>مدیریت سرورها</button>
     <div id="loginStatus" role="status" aria-live="polite"
       style={{ marginTop: 10, fontSize: 13, color: session.error ? 'var(--red)' : 'var(--green)', minHeight: '1.2em' }}>{session.status}</div>
   </div>;

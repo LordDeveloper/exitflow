@@ -21,7 +21,6 @@ export function createSessionRuntime(hooks) {
 
   function setAuthUi(authenticated, username = '') {
     document.body.classList.toggle('is-authenticated', authenticated);
-    if (authenticated) document.body.classList.remove('is-agent-only');
     publish({ authenticated, username });
   }
 
@@ -165,11 +164,6 @@ export function createSessionRuntime(hooks) {
     }
   }
 
-  const returnToLogin = () => {
-    document.body.classList.remove('is-agent-only');
-    publish({ loginRevision: snapshot.loginRevision + 1 });
-  };
-  window.addEventListener('exitflow:session-login', returnToLogin);
   const service = {
     ...transport,
     getSnapshot: () => snapshot,
@@ -179,7 +173,6 @@ export function createSessionRuntime(hooks) {
     publish, setAuthUi, setStatus, clearSession, loadSavedLogin,
     setHeal: (message, warning = false) => publish({ heal: message || '', healWarning: warning }),
     setPollStatus: message => publish({ poll: message || '' }),
-    dispose: () => window.removeEventListener('exitflow:session-login', returnToLogin),
   };
   window.exitflowSession = service;
   return service;

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import base64
 import binascii
+import fcntl
 import hashlib
 from contextlib import contextmanager
 import ipaddress
@@ -21,7 +22,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import quote, urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from agent import execution, http_service, release_metadata, service_manager, state, terminal, wg_optimization
 from src.agent_transport import parse_link
@@ -2163,6 +2164,37 @@ def start_agent_update():
             "--property=UMask=0077", "--property=Nice=10", str(BINARY), "update", timeout=5)
 
 
+def download_agent_asset(url, staged, checksum, release_asset):
+    limit = 64 * 1024 * 1024
+    request = Request(url, headers={"User-Agent": "Exitflow"})
+    sha256 = hashlib.sha256()
+    size = 0
+    deadline = time.monotonic() + 180
+    with urlopen(request, timeout=15) as response, staged.open("wb") as target:
+        while chunk := response.read1(256 * 1024):
+            size += len(chunk)
+            if size > limit or time.monotonic() >= deadline:
+                raise ValueError("Invalid Agent download size or duration.")
+            sha256.update(chunk)
+            target.write(chunk)
+        target.flush()
+        os.fsync(target.fileno())
+    if sha256.hexdigest() != checksum or (release_asset and (
+            release_asset.get("size") != size or release_asset.get("digest") not in {None, "sha256:" + checksum})):
+        raise ValueError("Agent download does not match the release.")
+
+
+@contextmanager
+def agent_update_directory():
+    with BINARY.with_name(".exitflow-update.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AgentError("An ExitFlow Agent update is already running.") from None
+        with tempfile.TemporaryDirectory(prefix=".exitflow-update-", dir=BINARY.parent) as temp:
+            yield Path(temp)
+
+
 def update_binary():
     if not BINARY.is_file() or Path(sys.executable).resolve() != BINARY:
         raise AgentError("Run the installed ExitFlow command to update it.")
@@ -2186,73 +2218,84 @@ def update_binary():
     asset = f"exitflow-agent-linux-{arch}"
     base = f"{RELEASES}/{tag}"
     print(f"Downloading ExitFlow {tag}…", flush=True)
-    try:
-        entries = read_url(f"{base}/exitflow-agent-SHA256SUMS", 4096).decode("ascii").splitlines()
-        matches = [match[1] for line in entries if
-                   (match := re.fullmatch(rf"([a-f0-9]{{64}})  {re.escape(asset)}", line))]
-        if len(matches) != 1:
-            raise ValueError
-        binary = read_url(f"{base}/{asset}", 64 * 1024 * 1024)
-        release_asset = next((entry for entry in release.get("assets", []) if entry.get("name") == asset), None)
-        if release_asset and (release_asset.get("size") != len(binary)
-                              or release_asset.get("digest") not in {None, "sha256:" + matches[0]}):
-            raise ValueError
-        if digest(binary) != matches[0]:
-            raise ValueError
-    except (ValueError, OSError):
-        raise AgentError("Could not download and verify the ExitFlow update.") from None
+    with agent_update_directory() as work:
+        staged = work / "exitflow"
+        try:
+            entries = read_url(f"{base}/exitflow-agent-SHA256SUMS", 4096).decode("ascii").splitlines()
+            matches = [match[1] for line in entries if
+                       (match := re.fullmatch(rf"([a-f0-9]{{64}})  {re.escape(asset)}", line))]
+            if len(matches) != 1:
+                raise ValueError
+            metadata = next((entry for entry in release.get("assets", []) if entry.get("name") == asset), None)
+            download_agent_asset(f"{base}/{asset}", staged, matches[0], metadata)
+        except (ValueError, OSError):
+            raise AgentError("Could not download and verify the ExitFlow update.") from None
+        staged.chmod(0o755)
+        if command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(staged), "--version",
+                   timeout=60, low_priority=True).stdout.strip() != component_version:
+            raise AgentError("The downloaded binary does not match the agent component version.")
+        return activate_agent_update(staged, component_version)
 
-    with tempfile.TemporaryDirectory(prefix=".exitflow-update-", dir=BINARY.parent) as temp:
-        staged = Path(temp) / "exitflow"
-        staged.write_bytes(binary)
+
+def upgrade_installed_agent():
+    if not BINARY.is_file() or not (SYSTEMD_DIR / service_manager.AGENT_UNIT).is_file():
+        raise AgentError("An installed ExitFlow Agent is required. Run the installer for a new server.")
+    candidate = Path(sys.executable).resolve()
+    if candidate == BINARY or not getattr(sys, "frozen", False):
+        raise AgentError("Run the verified release installer with --upgrade.")
+    with agent_update_directory() as work:
+        staged = work / "exitflow"
+        shutil.copyfile(candidate, staged)
         staged.chmod(0o755)
         with staged.open("rb") as handle:
             os.fsync(handle.fileno())
-        if command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(staged), "--version", timeout=60, low_priority=True).stdout.strip() != component_version:
-            raise AgentError("The downloaded binary does not match the agent component version.")
-        # Another session may have completed an update while this one downloaded the asset.
-        installed = command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(BINARY), "--version",
-                            timeout=60, low_priority=True).stdout.strip()
+        return activate_agent_update(staged, agent_version())
+
+
+def activate_agent_update(staged, component_version):
+    candidate_version = version(component_version)
+    installed = command("env", "PYINSTALLER_RESET_ENVIRONMENT=1", str(BINARY), "--version",
+                        timeout=60, low_priority=True).stdout.strip()
+    try:
+        installed_version = version(installed)
+    except ValueError:
+        raise AgentError("The installed binary did not report a valid version.") from None
+    if candidate_version <= installed_version:
+        print(f"ExitFlow {installed} is up to date.")
+        return False
+    backup = staged.with_name("previous")
+    template = SYSTEMD_DIR / "exitflow-exit@.service"
+    old_template = template.read_text() if template.is_file() else None
+    print("Installing verified agent update...", flush=True)
+    installed_candidate = staged.stat()
+    os.link(BINARY, backup)
+    os.replace(staged, BINARY)
+    try:
+        if old_template is not None:
+            configure_exit_units()
+            command("systemctl", "daemon-reload")
+        print("Restarting ExitFlow management service...", flush=True)
+        service_manager.restart(command)
+    except (AgentError, OSError, KeyboardInterrupt) as error:
+        print(f"Agent update activation failed: {error or type(error).__name__}", file=sys.stderr, flush=True)
         try:
-            installed_version = version(installed)
-        except ValueError:
-            raise AgentError("The installed binary did not report a valid version.") from None
-        if candidate_version <= installed_version:
-            print(f"ExitFlow {installed} is up to date.")
-            return installed != agent_version()
-        backup = Path(temp) / "previous"
-        template = SYSTEMD_DIR / "exitflow-exit@.service"
-        old_template = template.read_text() if template.is_file() else None
-        print("Installing verified agent update...", flush=True)
-        installed_candidate = staged.stat()
-        os.link(BINARY, backup)
-        os.replace(staged, BINARY)
+            status = service_manager.status(command)
+            if status:
+                print(status, file=sys.stderr, flush=True)
+        except AgentError:
+            pass
+        if not BINARY.is_file() or not os.path.samestat(BINARY.stat(), installed_candidate):
+            raise AgentError("The installed binary changed during activation. Retry with the current installation.") from None
+        os.replace(backup, BINARY)
         try:
-            if old_template is not None:
-                configure_exit_units()
+            if old_template is not None and template.read_text() != old_template:
+                write(template, old_template, 0o644)
                 command("systemctl", "daemon-reload")
-            print("Restarting ExitFlow Agent service and its enabled exits...", flush=True)
             service_manager.restart(command)
-        except (AgentError, OSError, KeyboardInterrupt) as error:
-            print(f"Agent update activation failed: {error or type(error).__name__}", file=sys.stderr, flush=True)
-            try:
-                status = service_manager.status(command)
-                if status:
-                    print(status, file=sys.stderr, flush=True)
-            except AgentError:
-                pass
-            if not BINARY.is_file() or not os.path.samestat(BINARY.stat(), installed_candidate):
-                raise AgentError("The installed binary changed during activation. Retry with the current installation.") from None
-            os.replace(backup, BINARY)
-            try:
-                if old_template is not None and template.read_text() != old_template:
-                    write(template, old_template, 0o644)
-                    command("systemctl", "daemon-reload")
-                service_manager.restart(command)
-            except (AgentError, OSError):
-                raise AgentError("The previous binary was restored. The management service could not restart.") from None
-            raise AgentError("The update could not start. The previous binary and management service were restored.") from None
-    print(f"ExitFlow {tag} installed.", flush=True)
+        except (AgentError, OSError):
+            raise AgentError("The previous binary was restored. The management service could not restart.") from None
+        raise AgentError("The update could not start. The previous binary and management service were restored.") from None
+    print(f"ExitFlow v{component_version} installed.", flush=True)
     return True
 
 
@@ -2674,7 +2717,7 @@ def tui():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "start", "stop", "restart", "up", "down",
-                                                       "reset", "uninstall", "update"),
+                                                       "reset", "uninstall", "update", "upgrade-installed"),
                         help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
     parser.add_argument("--wireguard-only", action="store_true")
@@ -2688,6 +2731,8 @@ def main():
             tui()
         elif action == "update":
             update_binary()
+        elif action == "upgrade-installed":
+            upgrade_installed_agent()
         elif action == "install":
             wizard(args.wireguard_only)
         elif action == "serve":

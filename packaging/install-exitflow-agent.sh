@@ -35,5 +35,14 @@ echo 'Verifying ExitFlow Agent download...'
     awk -v asset="$asset" '$2 == asset { print }' sums | nice -n 10 sha256sum --strict --check -
 )
 chmod 755 "$temp/$asset"
+if [[ "${1:-}" == --upgrade ]]; then
+    if (( $# != 1 )); then
+        echo 'Usage: install-exitflow-agent.sh [latest|TAG] --upgrade' >&2
+        exit 1
+    fi
+    echo 'Updating the installed ExitFlow Agent...'
+    nice -n 10 "$temp/$asset" upgrade-installed </dev/null
+    exit
+fi
 echo 'Starting ExitFlow Agent installer...'
 nice -n 10 "$temp/$asset" install "$@" </dev/null

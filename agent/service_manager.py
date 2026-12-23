@@ -2,14 +2,13 @@
 
 AGENT_UNIT = "exitflow-agent.service"
 
-# An Agent restart includes ordered shutdown of the VPN units (30s),
-# management start (30s) and dependent VPN start (45s).
 RESTART_TIMEOUT = 120
 
 
 def restart(command):
-    """Wait for systemd's restart transaction and stream progress to the operator."""
-    command("systemctl", "restart", AGENT_UNIT, live=True, timeout=RESTART_TIMEOUT)
+    """Restart management without scheduling its PartOf VPN units."""
+    command("systemctl", "--job-mode=ignore-dependencies", "restart", AGENT_UNIT,
+            live=True, timeout=RESTART_TIMEOUT)
 
 
 def status(command):

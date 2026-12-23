@@ -3,6 +3,7 @@ import logging
 import asyncio
 import base64
 import hashlib
+import io
 import ssl
 from pathlib import Path
 import shutil
@@ -456,6 +457,27 @@ class AgentTests(unittest.TestCase):
             agent.tui()
         prompt.assert_called_once_with("> ")
 
+    def test_verified_bootstrap_upgrades_existing_agent_without_invoking_install(self):
+        binary = self.root / "exitflow"
+        binary.write_bytes(b"old")
+        downloaded = self.root / "verified-agent"
+        downloaded.write_bytes(b"new")
+        units = self.root / "units"
+        units.mkdir()
+        (units / "exitflow-agent.service").touch()
+        with patch.object(agent, "BINARY", binary), patch.object(agent, "SYSTEMD_DIR", units), \
+                patch.object(agent.sys, "executable", str(downloaded)), \
+                patch.object(agent.sys, "frozen", True, create=True), \
+                patch.object(agent, "agent_version", return_value="2.0.129"), \
+                patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, "2.0.105")) as command:
+            with agent.agent_update_directory():
+                with self.assertRaisesRegex(agent.AgentError, "already running"):
+                    agent.upgrade_installed_agent()
+            self.assertTrue(agent.upgrade_installed_agent())
+        self.assertEqual(binary.read_bytes(), b"new")
+        self.assertEqual(command.call_args.args,
+                         ("systemctl", "--job-mode=ignore-dependencies", "restart", "exitflow-agent.service"))
+
     def test_update_verifies_download_and_rolls_back_if_service_fails(self):
         binary = self.root / "exitflow"
         original, candidate = b"previous binary", b"new binary"
@@ -475,7 +497,8 @@ class AgentTests(unittest.TestCase):
         self.enterContext(patch.object(agent.platform, "machine", return_value="x86_64"))
         manifest = b'{"tag_name":"v1.2.41"}'
         checksum = (hashlib.sha256(candidate).hexdigest() + "  exitflow-agent-linux-amd64\n").encode()
-        with patch.object(agent, "read_url", side_effect=[manifest, checksum, b"tampered"]), \
+        with patch.object(agent, "read_url", side_effect=[manifest, checksum]), \
+                patch.object(agent, "urlopen", return_value=io.BytesIO(b"tampered")), \
                 patch.object(agent, "command") as command:
             with self.assertRaisesRegex(agent.AgentError, "verify"):
                 agent.update_binary()
@@ -484,11 +507,12 @@ class AgentTests(unittest.TestCase):
 
         new_version = subprocess.CompletedProcess([], 0, "1.2.41\n")
         old_version = subprocess.CompletedProcess([], 0, "1.2.40\n")
-        service_call = ("systemctl", "restart", "exitflow-agent.service")
+        service_call = ("systemctl", "--job-mode=ignore-dependencies", "restart", "exitflow-agent.service")
         status_call = ("systemctl", "show", "exitflow-agent.service", "--no-pager",
                        "--property=ActiveState,SubState,Result,Job")
         result = subprocess.CompletedProcess([], 0, "ActiveState=failed")
-        with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
+        with patch.object(agent, "read_url", side_effect=[manifest, checksum]), \
+                patch.object(agent, "urlopen", return_value=io.BytesIO(candidate)), \
                 patch.object(agent, "command", side_effect=[new_version, old_version, agent.AgentError("restart"),
                                                              result, result]) as command:
             with self.assertRaisesRegex(agent.AgentError, "restored"):
@@ -505,7 +529,8 @@ class AgentTests(unittest.TestCase):
             newer.replace(binary)
             raise agent.AgentError("restart")
 
-        with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
+        with patch.object(agent, "read_url", side_effect=[manifest, checksum]), \
+                patch.object(agent, "urlopen", return_value=io.BytesIO(candidate)), \
                 patch.object(agent, "command", side_effect=[new_version, old_version, result]), \
                 patch.object(agent.service_manager, "restart", side_effect=replace_before_failure):
             with self.assertRaisesRegex(agent.AgentError, "changed during activation"):
@@ -525,7 +550,8 @@ class AgentTests(unittest.TestCase):
                 return subprocess.CompletedProcess([], 0, "")
             return new_version if args[2] != str(binary) else old_version
 
-        with patch.object(agent, "read_url", side_effect=[manifest, checksum, candidate]), \
+        with patch.object(agent, "read_url", side_effect=[manifest, checksum]), \
+                patch.object(agent, "urlopen", return_value=io.BytesIO(candidate)), \
                 patch.object(agent, "command", side_effect=update_command):
             self.assertTrue(agent.update_binary())
         self.assertEqual(systemd_calls, [("systemctl", "daemon-reload"), service_call])

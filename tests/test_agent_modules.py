@@ -112,6 +112,30 @@ class SQLiteModuleTests(unittest.TestCase):
             with state.database(root) as db:
                 self.assertEqual(json.loads(db.execute_sql("SELECT config FROM peers").fetchone()[0]), node)
 
+    def test_version_two_migration_preserves_peers_and_scopes_address_slots(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            peer = {"id": "ef00000001", "protocol": "wireguard", "address": "203.0.113.8",
+                    "kind": "peer", "parent_id": "ef00000010"}
+            with closing(sqlite3.connect(root / "agent.sqlite3")) as connection, connection:
+                connection.execute("""CREATE TABLE peers (
+                    id TEXT PRIMARY KEY, protocol TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL DEFAULT 'legacy', parent_id TEXT, config TEXT NOT NULL
+                )""")
+                connection.execute("""CREATE UNIQUE INDEX peers_parent_address
+                    ON peers(parent_id, address) WHERE parent_id IS NOT NULL""")
+                connection.execute("PRAGMA user_version = 2")
+                connection.execute("INSERT INTO peers VALUES (?, ?, ?, ?, ?, ?)",
+                                   (*peer.values(), json.dumps(peer)))
+            owned = {**peer, "id": "ef00000002", "dashboard_owner": "a" * 32}
+            with state.database(root) as db:
+                self.assertEqual(db.user_version, 3)
+                self.assertEqual(json.loads(db.execute_sql("SELECT config FROM peers").fetchone()[0]), peer)
+                state.save(db, owned)
+                state.save(db, {**owned, "id": "ef00000003", "dashboard_owner": "b" * 32})
+                with self.assertRaises(state.DatabaseError):
+                    state.save(db, {**owned, "id": "ef00000004"})
+
     def test_legacy_migration_runs_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -120,7 +144,7 @@ class SQLiteModuleTests(unittest.TestCase):
             node = {"id": "ef00000001", "protocol": "sstp", "address": "203.0.113.8"}
             legacy.write_text(json.dumps(node))
             with state.database(root) as db:
-                self.assertEqual(db.user_version, 2)
+                self.assertEqual(db.user_version, 3)
                 self.assertEqual(json.loads(db.execute_sql("SELECT config FROM peers").fetchone()[0]), node)
             legacy.write_text("invalid")
             with state.database(root) as db:

@@ -36,6 +36,7 @@ import { register as dnsCleanup } from '../frontend/src/features/interfaces/dns-
 import { register as dnsGame } from '../frontend/src/features/interfaces/dns-game-routing.js';
 import { register as catalog } from '../frontend/src/features/interfaces/catalog-runtime.js';
 import { register as publicIp } from '../frontend/src/features/interfaces/public-ip.js';
+import { createRouterPreparation } from '../frontend/src/features/interfaces/router-prerequisites.js';
 import { register as upstream } from '../frontend/src/features/interfaces/upstream.js';
 import { register as removal } from '../frontend/src/features/interfaces/removal.js';
 import { register as upstreamModel } from '../frontend/src/features/interfaces/upstream-model.js';
@@ -642,6 +643,40 @@ test('upstream rollback restores existing default routes without deleting them',
   assert.deepEqual(f.tables.get(nat), []);
 });
 
+test('CHR check preparation repairs missing defaults without replacing configured services', async () => {
+  const values = {
+    '/ip/dns': { servers: '', 'dynamic-servers': '' },
+    '/certificate/settings': { 'builtin-trust-store': 'dns' },
+    '/system/clock': { date: '1970-01-02' },
+    '/system/ntp/client': { enabled: 'false' },
+    '/system/ntp/client/servers': [],
+  };
+  const writes = [];
+  const runtime = {
+    monitoring: true, clientConnectionGeneration: 1, getBaseUrl: () => 'router', getAuthHeaders: () => ({}),
+    async apiFetch(path, method, fields) {
+      if (!method) return values[path];
+      writes.push([path, method, fields]);
+      if (method === 'PUT') values[path].push(fields);
+      else Object.assign(values[path], fields);
+    },
+  };
+  const prepare = createRouterPreparation(runtime);
+  const initial = prepare();
+  assert.equal(prepare(), initial, 'Initial setup and a simultaneous ping share a preparation run');
+  await initial;
+  assert.deepEqual(writes, [
+    ['/ip/dns', 'PATCH', { servers: '1.1.1.1,8.8.8.8' }],
+    ['/certificate/settings', 'PATCH', { 'builtin-trust-store': 'dns,fetch' }],
+    ['/system/ntp/client/servers', 'PUT', { address: 'time.cloudflare.com' }],
+    ['/system/ntp/client', 'PATCH', { enabled: 'yes' }],
+  ]);
+  values['/ip/dns'] = { 'dynamic-servers': '192.0.2.53' };
+  values['/certificate/settings'] = { 'builtin-trust-store': 'default', 'current-defaults': 'fetch,dns' };
+  await prepare({ retry: true });
+  assert.equal(writes.length, 4, 'Existing DNS, NTP and built-in defaults are retained');
+});
+
 test('a CHR HTTPS reset retries the public IP probe through the same Peer with certificate checks', async () => {
   const name = 'efc2eac76e';
   const f = fixture({ '/ip/address': [{ address: '10.245.0.2/32', interface: name }] });
@@ -649,6 +684,8 @@ test('a CHR HTTPS reset retries the public IP probe through the same Peer with c
   const toasts = [];
   let saved = 0;
   let measured = '203.0.113.8';
+  let missingCa = false;
+  let handshakeTimeout = false;
   const original = f.runtime.apiFetch;
   Object.assign(f.runtime, {
     getAuthHeaders: () => ({}), uplinkIpTests: new Set(), interfacePublicIps: new Map(),
@@ -660,6 +697,13 @@ test('a CHR HTTPS reset retries the public IP probe through the same Peer with c
       assert.equal(body['src-address'], '10.245.0.2');
       assert.equal(body['check-certificate'], 'yes-without-crl');
       assert.deepEqual(f.tables.get('/ip/route').map(row => [row.gateway, row['dst-address']]), [[name, target + '/32']]);
+      if (handshakeTimeout && target === '1.1.1.1') throw new Error('HTTP 500: failure: SSL: handshake timed out (6)');
+      if (handshakeTimeout) {
+        const clamp = f.tables.get('/ip/firewall/mangle').find(row => row.action === 'change-mss');
+        assert.equal(clamp['new-mss'], '1200');
+        assert.equal(clamp['dst-address'], target + '/32');
+      }
+      if (missingCa) throw new Error('HTTP 500: failure: SSL: ssl: no trusted CA certificate found (6)');
       if (targets.length === 1) throw new Error('HTTP 500: failure: SSL: internal error: Connection reset by peer (6)');
       return [{ data: 'ip=' + measured + '\n' }];
     },
@@ -677,6 +721,16 @@ test('a CHR HTTPS reset retries the public IP probe through the same Peer with c
   measured = 'invalid address';
   assert.equal(await f.runtime.testUplinkPublicIp(name, true), null);
   assert.equal(f.runtime.interfacePublicIps.get(name), '203.0.113.9', 'A failed check retains the last valid address');
+  missingCa = true;
+  const previousAttempts = targets.length;
+  assert.equal(await f.runtime.testUplinkPublicIp(name), null);
+  assert.equal(targets.length, previousAttempts + 2, 'A CA error retries once after repairing trust without bypassing verification');
+  assert.match(toasts.at(-1)[1], /گواهی‌های ریشه/);
+  assert.equal(f.runtime.interfacePublicIps.get(name), '203.0.113.9');
+  missingCa = false;
+  handshakeTimeout = true;
+  measured = '203.0.113.10';
+  assert.equal(await f.runtime.testUplinkPublicIp(name, true), true);
   for (const resource of ['/routing/table', '/ip/route', '/routing/rule', '/ip/firewall/mangle']) {
     assert.deepEqual(f.tables.get(resource), []);
   }

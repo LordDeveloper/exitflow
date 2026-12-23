@@ -18,7 +18,9 @@ runtime.readToolInterface = async function readToolInterface(session) {
     return iface;
 };
 
-runtime.pingToolInterface = function pingToolInterface(session, address, fields = {}) {
+runtime.pingToolInterface = async function pingToolInterface(session, address, fields = {}) {
+    if (!runtime.interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
+    await runtime.prepareRouterChecks?.();
     if (!runtime.interfaceToolConnected(session)) throw new Error('اتصال به روتر تغییر کرد.');
     return runtime.apiFetch('/ping', 'POST', { address, interface: session.iface.name, count: '1', ...fields }, 6500, session);
 };

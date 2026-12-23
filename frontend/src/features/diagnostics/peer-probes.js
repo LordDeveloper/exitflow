@@ -32,7 +32,10 @@ runtime.testPeerPath = async function testPeerPath(name, srcAddress, customTarge
     runtime.paintPeerTest(name);
     const routed = { address: target, count: '1', interface: name };
     if (srcAddress) routed['src-address'] = srcAddress;
+    const generation = runtime.clientConnectionGeneration;
     try {
+        await runtime.prepareRouterChecks?.();
+        if (runtime.clientConnectionGeneration !== generation || runtime.peerTests.get(name) !== pending) return;
         const result = await runtime.apiFetch('/ping', 'POST', routed, 25000);
         if (runtime.peerTests.get(name) !== pending) return;
         const summary = runtime.summarizePing(result);

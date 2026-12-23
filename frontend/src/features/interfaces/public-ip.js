@@ -1,6 +1,8 @@
 import { isTrue, isIpv4, ipOnly, assertId, asList, asId } from '../../shared/router/utilities.js';
+import { createRouterPreparation } from './router-prerequisites.js';
 
 export function register(runtime) {
+runtime.prepareRouterChecks = createRouterPreparation(runtime);
 runtime.testUplinkPublicIp = async function testUplinkPublicIp(name, quiet = false) {
     if (!runtime.monitoring) return;
     const heading = 'IP خروجی · ' + name;
@@ -13,7 +15,7 @@ runtime.testUplinkPublicIp = async function testUplinkPublicIp(name, quiet = fal
     }
     runtime.uplinkIpTests.add(session.base);
     const router = (path, method, body, timeout) => runtime.apiFetch(path, method, body, timeout, session);
-    async function probe(target, local) {
+    async function probe(target, local, clampMss = false) {
         const destination = target + '/32';
         const table = 'ef-ip-' + Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16)).join('');
         const resources = [];
@@ -50,6 +52,13 @@ runtime.testUplinkPublicIp = async function testUplinkPublicIp(name, quiet = fal
                 'new-routing-mark': table, passthrough: 'no', comment: table
             }, 'comment');
             await runtime.placeFirstRouterRule(router, mark, row => row.chain === 'output');
+            if (clampMss) {
+                const clamp = await add('/ip/firewall/mangle', {
+                    ...scope, chain: 'output', protocol: 'tcp', 'dst-port': '443', 'tcp-flags': 'syn',
+                    action: 'change-mss', 'tcp-mss': '1201-65535', 'new-mss': '1200', passthrough: 'yes', comment: table + '-mss'
+                }, 'comment');
+                await runtime.placeFirstRouterRule(router, clamp, row => row.chain === 'output');
+            }
             fetchStarted = true;
             const result = await router('/tool/fetch', 'POST', {
                 url: 'https://' + target + '/cdn-cgi/trace', 'src-address': local, output: 'user',
@@ -80,17 +89,29 @@ runtime.testUplinkPublicIp = async function testUplinkPublicIp(name, quiet = fal
     let measuredIp;
     let offline = false;
     try {
+        await runtime.prepareRouterChecks();
+        if (!isCurrent()) return null;
         const addresses = asList(await router('/ip/address?.proplist=address,interface,disabled,invalid'));
         const local = addresses.filter(row => row.interface === name && !isTrue(row.disabled) && !isTrue(row.invalid))
             .map(row => ipOnly(row.address)).find(ip => isIpv4(ip) && ip !== '0.0.0.0');
         if (!local) throw new Error('اینترفیس آدرس IPv4 فعال ندارد.');
         const primary = await probe('1.1.1.1', local);
-        const report = primary.retryable && !primary.cleanupFailed && isCurrent()
-            ? await probe('1.0.0.1', local) : primary;
+        const missingCa = /no trusted CA certificate found/i.test(primary.error?.message || '');
+        if (missingCa && !primary.cleanupFailed && isCurrent()) await runtime.prepareRouterChecks({ retry: true });
+        const report = (missingCa || primary.retryable) && !primary.cleanupFailed && isCurrent()
+            ? await probe('1.0.0.1', local, /handshake.*(?:timed?\s*out|timeout)/i.test(primary.error?.message || '')) : primary;
         measuredIp = report.ip;
         offline = !report.cleanupFailed && primary.offline && report.offline;
         if (report.cleanupFailed) throw new Error('پاک‌سازی تنظیمات موقت روی CHR تأیید نشد.');
-        if (report.error) throw report.error;
+        if (report.error) {
+            if (/no trusted CA certificate found/i.test(report.error.message)) {
+                throw new Error('CHR به گواهی HTTPS سرویس بررسی IP اعتماد ندارد. گواهی‌های ریشهٔ RouterOS را در بخش System → Certificates بررسی کنید.');
+            }
+            if (/handshake.*(?:timed?\s*out|timeout)/i.test(report.error.message)) {
+                throw new Error('اتصال HTTPS از مسیر این Peer به مقصدهای بررسی IP کامل نشد. دسترسی TCP به پورت ۴۴۳ را بررسی کنید.');
+            }
+            throw report.error;
+        }
         message = measuredIp;
     } catch (error) {
         message = 'بررسی IP خروجی ناموفق بود. ' + error.message;

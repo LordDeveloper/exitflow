@@ -31,6 +31,7 @@ runtime.connectAndStart = async function connectAndStart(credentials) {
 };
 
 runtime.loadConnectedPanels = function loadConnectedPanels(current) {
+    if (current()) void runtime.prepareRouterChecks?.();
     const now = Date.now();
     void runtime.loadPanel('tabClients', async () => {
         if (!current()) return;

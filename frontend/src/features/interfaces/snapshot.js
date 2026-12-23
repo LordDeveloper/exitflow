@@ -82,6 +82,7 @@ runtime.interfacesSnapshot = function interfacesSnapshot() {
             publicIp: runtime.interfacePublicIps?.get(name) || '—',
             handshake: model ? model.health.ageText || 'بدون هندشیک' : '—',
             endpoint: model?.health.endpoint || '—',
+            configuredEndpoint: model?.health.configuredEndpoint,
             rxSpeed: stats ? formatSpeed(stats.rxSpeed) : '—',
             txSpeed: stats ? formatSpeed(stats.txSpeed) : '—',
             rx: stats ? formatBytes(stats.rx) : '',

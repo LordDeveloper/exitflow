@@ -1,3 +1,4 @@
+import { isServerNodeInterface } from '../server-agents/routing.js';
 import { isTrue, isIpv4, endpointParts, ipOnly, assertId } from '../../shared/router/utilities.js';
 
 export function register(runtime) {
@@ -41,6 +42,18 @@ runtime.bounceWireGuardInterface = async function bounceWireGuardInterface(iface
         await runtime.ensurePeerDataPath(ifaceName, session).catch(() => { runtime.assertInterfaceSession(session); });
     }
     runtime.resetSpeedWindow();
+};
+
+runtime.restartWireguardInterfaces = async function restartWireguardInterfaces(session) {
+    const [interfaces] = await runtime.readUplinks(session, { includeRoutes: false });
+    const targets = interfaces.filter(iface => iface.name && !isTrue(iface.disabled)
+        && !/^mv-wg-/i.test(iface.name) && !isServerNodeInterface(iface));
+    if (!targets.length) throw new Error('اینترفیس WireGuard فعالی برای راه‌اندازی مجدد وجود ندارد.');
+    const failed = await runtime.restartAfterModemChanges(
+        targets.map(iface => ({ iface, portBefore: iface['listen-port'] })), session
+    );
+    runtime.resetSpeedWindow();
+    if (failed.length) throw new Error(failed.join(' | '));
 };
 
 runtime.restartAfterModemChanges = async function restartAfterModemChanges(changes, session, { enableDisabled = false, ifaces = null } = {}) {

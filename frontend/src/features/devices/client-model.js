@@ -57,20 +57,23 @@ runtime.handshakeInfo = function handshakeInfo(peers) {
         const received = Number(peer.rx ?? peer['rx-byte']) || 0;
         const ok = age != null && age <= runtime.HANDSHAKE_FRESH_SEC && received > 0;
         if (!best || (ok && !best.ok) || (ok === best.ok && age != null && (best.age == null || age < best.age))) {
-            best = { raw, age, endpoint: runtime.endpointOf(peer), rx: received, ok };
+            best = { raw, age, peer, endpoint: runtime.endpointOf(peer), rx: received, ok };
         }
     });
     const endpoint = (best && best.endpoint) || runtime.endpointOf(enabled.find((peer) => runtime.endpointOf(peer)) || null);
+    const configuredEndpoint = runtime.endpointOf(best?.peer, true)
+        || runtime.endpointOf(enabled.find(peer => runtime.endpointOf(peer, true)), true)
+        || runtime.endpointOf((peers || []).find(peer => runtime.endpointOf(peer, true)), true);
     if (!best || best.age == null) {
-        return { ok: false, text: 'بدون هندشیک', endpoint, rx };
+        return { ok: false, text: 'بدون هندشیک', endpoint, configuredEndpoint, rx };
     }
     if (best.rx <= 0) {
-        return { ok: false, text: 'Rx = 0', ageText: formatAge(best.age), endpoint, rx };
+        return { ok: false, text: 'Rx = 0', ageText: formatAge(best.age), endpoint, configuredEndpoint, rx };
     }
     if (best.age > runtime.HANDSHAKE_FRESH_SEC) {
-        return { ok: false, text: 'هندشیک منقضی ' + formatAge(best.age), ageText: formatAge(best.age) + ' · منقضی', endpoint, rx };
+        return { ok: false, text: 'هندشیک منقضی ' + formatAge(best.age), ageText: formatAge(best.age) + ' · منقضی', endpoint, configuredEndpoint, rx };
     }
-    return { ok: true, text: 'هندشیک ' + formatAge(best.age), ageText: formatAge(best.age), endpoint, rx };
+    return { ok: true, text: 'هندشیک ' + formatAge(best.age), ageText: formatAge(best.age), endpoint, configuredEndpoint, rx };
 };
 
 runtime.lastPeerPing = function lastPeerPing(name) {

@@ -553,8 +553,7 @@ def remember_peer_overrides(parent, peer):
 
 
 def refresh_peer_config(peer, parent):
-    remember_peer_overrides(parent, peer)
-    peer.update({key: value for key, value in peer_defaults(parent).items() if key not in peer["peer_overrides"]})
+    peer.update(effective_wireguard_peer(peer, parent))
     peer["peer_suspended"] = False
     save_node(peer)
     configure_wireguard_peer(peer)
@@ -732,27 +731,37 @@ def create_server_peer(data):
     return public(node)
 
 
-def configure_wireguard_peer(node):
-    directory = node_dir(node)
+def wireguard_client_config(node, parent):
     # Existing full-tunnel peers retain their original policy on restart or edit.
     allowed = node["local"] + "/32" if node.get("allowed_mode") == "node" else "0.0.0.0/0"
     endpoint = node["endpoint"]
     if ":" in endpoint:
         endpoint = f"[{endpoint}]"
-    write(directory / "client.conf", f"""[Interface]
+    return f"""[Interface]
 PrivateKey = {node['client_private_key']}
 Address = {node['remote']}/32
 DNS = {node.get('dns', '1.1.1.1')}
 MTU = {node.get('mtu', 1420)}
 
 [Peer]
-PublicKey = {parent_for(node).get('public_key', '')}
+PublicKey = {parent.get('public_key', '')}
 PresharedKey = {node['preshared_key']}
 Endpoint = {endpoint}:{node['endpoint_port']}
 AllowedIPs = {allowed}
 PersistentKeepalive = {node.get('keepalive', 25)}
-""")
+"""
+
+
+def effective_wireguard_peer(node, parent):
+    peer = dict(node)
+    remember_peer_overrides(parent, peer)
+    peer.update({key: value for key, value in peer_defaults(parent).items() if key not in peer["peer_overrides"]})
+    return peer
+
+
+def configure_wireguard_peer(node):
     parent = parent_for(node)
+    write(node_dir(node) / "client.conf", wireguard_client_config(node, parent))
     if not node.get("peer_suspended"):
         sync_wireguard_peer(parent, node)
 
@@ -1298,7 +1307,10 @@ def list_interfaces():
     current = nodes()
     statuses = service_manager.exit_statuses(command, [node["id"] for node in current if not is_sstp_group(node)])
     sstp = bool(accel_binary())
-    exits = [public(node, statuses, sstp) for node in current]
+    parents = {node["id"]: node for node in current if node.get("kind") == "interface"}
+    exits = [public(effective_wireguard_peer(node, parents[node["parent_id"]])
+                    if node["protocol"] == "wireguard" and node.get("kind") == "peer" and node.get("parent_id") in parents
+                    else node, statuses, sstp) for node in current]
     occupied_peers = {(node.get("parent_id"), node["address"]) for node in exits if node.get("kind") == "peer"}
     occupied = {(node["protocol"], node["address"]): node["id"] for node in exits
                 if node.get("kind", "legacy") == "legacy"}
@@ -1615,6 +1627,12 @@ def operate(payload):
         delete_node(node["id"])
         return {"removed": node["id"]}
     if action == "export":
+        if node["protocol"] == "wireguard" and node.get("kind") == "peer":
+            parent = parent_for(node)
+            return {"protocol": "wireguard", "config": wireguard_client_config(effective_wireguard_peer(node, parent), parent),
+                    "id": node["id"], "parent_id": node["parent_id"],
+                    **({"client_public_key": node["client_public_key"], "client_private_key_required": True}
+                       if node.get("client_public_key") else {})}
         path = node_dir(node) / ("client.conf" if node["protocol"] == "wireguard" and node.get("kind") != "interface" else
                                   node["id"] + ".conf" if node.get("kind") == "interface" else "client.json")
         ca = node_dir(node) / "ca.pem"

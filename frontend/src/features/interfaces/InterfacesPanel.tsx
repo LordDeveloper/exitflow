@@ -1,3 +1,5 @@
+import { InterfaceEndpointMetrics } from './InterfaceEndpointMetrics';
+import { RestartWireguardButton } from './RestartWireguardButton';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { InterfaceDialogs } from './InterfaceDialogs';
@@ -55,7 +57,7 @@ export function InterfacesPanel() {
   });
   const openEditor = (name?: string) => run(async () => { const value = await window.exitflowInterfaces.editor(snapshot!.session, name); if (alive.current) setDraft(value); });
   return <section className="card" aria-busy={locked}>
-     <section className="relay-settings-panel" aria-label="تنظیمات خروجی"><div className="relay-board-head"><h2>WireGuard Interfaces</h2><div className="wireguard-tab-actions"><button type="button" className="success compact" disabled={locked || !snapshot?.connected} onClick={() => { void openEditor(); }}>ایجاد اینترفیس جدید</button><button type="button" className="info compact" disabled={locked || !snapshot?.connected || snapshot.pingAllBusy || !snapshot.cards.some((card) => !card.disabled && !card.isNew)} onClick={() => { void act('pingAll'); }}>پینگ همگانی</button></div></div></section>
+     <section className="relay-settings-panel" aria-label="تنظیمات خروجی"><div className="relay-board-head"><h2>WireGuard Interfaces</h2><div className="wireguard-tab-actions"><button type="button" className="success compact" disabled={locked || !snapshot?.connected} onClick={() => { void openEditor(); }}>ایجاد اینترفیس جدید</button><button type="button" className="info compact" disabled={locked || !snapshot?.connected || snapshot.pingAllBusy || !snapshot.cards.some((card) => !card.disabled && !card.isNew)} onClick={() => { void act('pingAll'); }}>پینگ همگانی</button><RestartWireguardButton snapshot={snapshot} disabled={locked} /></div></div></section>
     <p role="status">{status || snapshot?.status || query.error?.message}</p>
      <section id="wireguard-legacy-panel" className="wireguard-group" role="tabpanel" tabIndex={0}>
        <h3>اینترفیس‌های قدیمی WireGuard</h3>
@@ -69,7 +71,7 @@ export function InterfacesPanel() {
        </>
         <div className="client-cards">{snapshot?.cards.filter((card) => !/^mv-wg-/i.test(card.name) && !card.serverNode && !card.nodeOnlyPeer).map((card) => <article key={card.id} className={`client-card${card.offline ? ' is-offline' : ''}`} data-presence={card.disabled ? 'off' : 'on'}>
         <header className="client-card-header"><div><strong dir="ltr">{card.name}</strong></div><div className="card-header-badges"><InterfaceDnsUsage card={card} /><span className="badge">{card.state}</span></div></header><div className="relay-meta" dir="ltr">MTU {card.mtu} · UDP {card.port}</div>
-        <div className="relay-metrics"><div><strong title={card.pingTitle}>{card.ping}</strong><span>آخرین پینگ</span></div><div><strong dir="ltr">{card.publicIp}</strong><span>آخرین IP خروجی</span></div><div className="relay-metric-wide"><strong>{card.handshake}</strong><span>آخرین هندشیک</span></div><div className="relay-metric-wide"><strong dir="ltr">{card.endpoint}</strong><span>Endpoint</span></div></div>
+        <div className="relay-metrics"><div><strong title={card.pingTitle}>{card.ping}</strong><span>آخرین پینگ</span></div><div><strong dir="ltr">{card.publicIp}</strong><span>آخرین IP خروجی</span></div><div className="relay-metric-wide"><strong>{card.handshake}</strong><span>آخرین هندشیک</span></div><InterfaceEndpointMetrics endpoint={card.configuredEndpoint || card.endpoint} /></div>
         <div className="relay-traffic"><div className="relay-rx"><span><Icon name="down" size={13} className="inline-icon" /> دریافت</span><strong>{card.rxSpeed}</strong><small>{card.rx}</small></div><div className="relay-tx"><span><Icon name="up" size={13} className="inline-icon" /> ارسال</span><strong>{card.txSpeed}</strong><small>{card.tx}</small></div></div>{card.test && <div className="relay-meta">{card.test}</div>}
         <InterfaceDnsCard card={card} />
         <label className="uplink-modem">مودم خروجی<select aria-label={`مودم خروجی ${card.name}`} value={card.modem} disabled={locked || snapshot.pingAllBusy || !snapshot.connected} onChange={(event) => { void act('modem', card.name, event.target.value); }}><option value="">مودم پیش‌فرض</option><option value="smart">انتخاب هوشمند</option>{snapshot.modems.map((modem) => <option key={modem.value} value={modem.value}>{modem.label}</option>)}{card.modem && card.modem !== 'smart' && !snapshot.modems.some((modem) => modem.value === card.modem) && <option value={card.modem}>{card.modem.replace('%', ' · ')} (در دسترس نیست)</option>}</select><small>{card.modemNote}</small></label>

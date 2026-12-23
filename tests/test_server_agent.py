@@ -698,6 +698,10 @@ class AgentTests(unittest.TestCase):
         self.assertIn(f"Endpoint = 10.12.0.8:{parent['port']}", exported)
         self.assertIn("PersistentKeepalive = 0", exported)
         agent.operate({"action": "update", "id": parent["id"], "endpoint_port": 51829})
+        exported = agent.operate({"action": "export", "id": peer["id"]})["config"]
+        self.assertIn("Endpoint = 10.12.0.8:51829", exported)
+        inventory = agent.operate({"action": "list"})
+        self.assertEqual(next(row for row in inventory["exits"] if row["id"] == peer["id"])["endpoint_port"], 51829)
         agent.operate({"action": "restart", "id": peer["id"]})
         self.assertIn("Endpoint = 10.12.0.8:51829",
                       agent.operate({"action": "export", "id": peer["id"]})["config"])

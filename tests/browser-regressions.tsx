@@ -605,6 +605,12 @@ async function agentNodeLifecycle() {
       !allPeers[1]?.querySelector('footer button[data-icon="dns"]') &&
       allPeers[0]?.querySelector('.uplink-dns + .uplink-modem'),
       'Only the linked internet peer shows the DNS configuration action and active DNS metric');
+    const endpointCards = [...allPeers[0]!.querySelectorAll('.relay-metrics > div')];
+    check(endpointCards.some(metric => metric.textContent === '203.0.113.1Endpoint')
+      && endpointCards.some(metric => metric.textContent === '51820پورت Endpoint'),
+      'The interface shows endpoint host and port in separate metric cards');
+    check([...container.querySelectorAll('#tabNodeInterfaces button')].some(button =>
+      button.textContent?.includes('راه‌اندازی مجدد همگانی')), 'Bulk restart is present in the interfaces toolbar');
     check(allPeers[0]?.textContent?.includes('UTEL #2مودم متصل'), 'Smart Peer cards show the resolved modem name');
     check(!allPeers[0]?.textContent?.includes('Traffic diagnostic detail')
       && !allPeers[0]?.textContent?.includes('مودم خروجی CHR'), 'Peer cards leave test details to toasts and use the shorter modem label');

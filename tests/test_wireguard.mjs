@@ -2107,3 +2107,46 @@ test('DNS package setup does not reboot when another package change is queued', 
   await assert.rejects(prepareSmartDnsContainer(router, 'package'), /بسته‌های دیگری/);
   assert.deepEqual(actions, []);
 });
+
+test('node sync patches all attached child endpoints and preserves explicit overrides', async () => {
+  const { register } = await import('../frontend/src/features/interfaces/node-sync.js');
+  const server = { id: 's1', host: 'agent.test', port: 8443 };
+  const entry = (id, name, peerId, parent = 'node-a', serverId = server.id) => ({
+    '.id': id, name, comment: 'Exitflow WireGuard ' + JSON.stringify({
+      serverExit: { id: peerId, parent_id: parent, serverId },
+    }),
+  });
+  const a = entry('*1', 'wg-a', 'peer-a');
+  const b = { ...entry('*2', 'wg-b', 'peer-b'), disabled: 'true' };
+  const unrelated = entry('*3', 'wg-other', 'peer-a', 'node-a', 's2');
+  const peers = [a, b, unrelated].map((row, i) => ({
+    '.id': '*' + (i + 11).toString(16), interface: row.name,
+    'endpoint-address': 'old.test', 'endpoint-port': '443', 'persistent-keepalive': '25s',
+  }));
+  const f = fixture({ [wg]: [a, b, unrelated], [wg + '/peers']: peers });
+  f.runtime.serverRegistry = { bridge: { inventory: async () => ({ exits: [
+    { id: 'node-a', kind: 'interface', protocol: 'wireguard', endpoint: 'new.test', endpoint_port: 51000, keepalive: 15 },
+    { id: 'peer-a', kind: 'peer', protocol: 'wireguard', parent_id: 'node-a', peer_overrides: [] },
+    { id: 'peer-b', kind: 'peer', protocol: 'wireguard', parent_id: 'node-a', peer_overrides: ['endpoint'], endpoint: 'override.test' },
+  ] }) } };
+  register(f.runtime);
+  await f.runtime.syncNodeWireguard(server, 'node-a', f.session);
+  assert.deepEqual(f.calls.filter(call => call.method === 'PATCH').map(call => call.body), [
+    { 'endpoint-address': 'new.test', 'endpoint-port': '51000', 'persistent-keepalive': '15s' },
+    { 'endpoint-address': 'override.test', 'endpoint-port': '51000', 'persistent-keepalive': '15s' },
+  ]);
+  assert.equal(f.tables.get(wg)[1].disabled, 'true');
+  await f.runtime.syncNodeWireguard(server, 'node-a', f.session);
+  assert.equal(f.calls.filter(call => call.method === 'PATCH').length, 2);
+});
+
+test('restart all restores enabled WireGuard while leaving disabled and Mullvad interfaces alone', async () => {
+  const f = fixture({ [wg]: [
+    { ...iface, disabled: 'false' }, { ...iface, '.id': '*C', name: 'wg-off', disabled: 'true' },
+    { ...iface, '.id': '*D', name: 'mv-wg-relay', disabled: 'false' },
+  ] });
+  await f.runtime.restartWireguardInterfaces(f.session);
+  assert.deepEqual(f.calls.filter(call => call.method === 'PATCH').map(call => [call.path, call.body.disabled]), [
+    [wg + '/' + iface['.id'], 'true'], [wg + '/' + iface['.id'], 'false'],
+  ]);
+});

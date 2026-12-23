@@ -180,10 +180,30 @@ export function createInterfaceController(ctx) {
         check(session); hooks.showRelayToast('MTU ذخیره شد', session.iface.name + ' · ' + mtu);
       });
     },
+    async syncNodeWireguard(generation, server, parentId, peerId) {
+      const session = capture(generation);
+      await operation(session, async () => {
+        try {
+          await hooks.syncNodeWireguard(server, parentId, session, peerId);
+        } finally {
+          check(session);
+          await hooks.loadInterfacePanel({}, session);
+          check(session);
+          void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
+        }
+      });
+    },
     async action(action, generation, name, value) {
       const session = capture(generation);
       if (action === 'dns') return hooks.applyInterfaceDns(session);
       if (action === 'pingAll') return hooks.pingAllInterfaces(session);
+      if (action === 'restartAll') return operation(session, async () => {
+        try { await hooks.restartWireguardInterfaces(session); }
+        finally { check(session); await hooks.loadInterfacePanel({}, session); }
+        check(session);
+        hooks.showRelayToast('راه‌اندازی مجدد WireGuard انجام شد');
+        void hooks.loadWireguardSection().catch(error => hooks.setPollStatus(error.message));
+      });
       if (action === 'createTunnel') return hooks.openTunnelCreate('wireguard');
       const row = target(name);
       if (action === 'modem') return hooks.changeInterfaceModem(name, value, session);

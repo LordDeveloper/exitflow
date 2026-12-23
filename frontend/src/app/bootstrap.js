@@ -21,6 +21,7 @@ import { register as registerDiagnosticsPingStorage } from '../features/diagnost
 import { register as registerDiagnosticsPeerProbes } from '../features/diagnostics/peer-probes.js';
 import { register as registerNavigationRuntime } from '../features/navigation/runtime.js';
 import { register as registerDevicesMonitoringLifecycle } from '../features/devices/monitoring/lifecycle.js';
+import { register as registerNodeSync } from '../features/interfaces/node-sync.js';
 import { register as registerInterfacesRestart } from '../features/interfaces/restart.js';
 import { register as registerDiagnosticsEntryRuntime } from '../features/diagnostics/entry-runtime.js';
 import { register as registerSharedApiDashboard } from '../shared/api/dashboard.js';
@@ -68,6 +69,7 @@ export function initializeDashboard() {
   registerNavigationRuntime(runtime);
   registerDevicesMonitoringLifecycle(runtime);
   registerInterfacesRestart(runtime);
+  registerNodeSync(runtime);
   registerDiagnosticsEntryRuntime(runtime);
   registerSharedApiDashboard(runtime);
   registerRelaysEntryRuntime(runtime);

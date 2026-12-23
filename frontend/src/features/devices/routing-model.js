@@ -20,10 +20,10 @@ runtime.isMainTable = function isMainTable(rule) {
     return (rule.table || rule['routing-table'] || '') === 'main';
 };
 
-runtime.endpointOf = function endpointOf(peer) {
+runtime.endpointOf = function endpointOf(peer, configured = false) {
     if (!peer) return '';
     const current = peer['current-endpoint-address'];
-    const active = current && current !== '0.0.0.0' && current !== '::';
+    const active = !configured && current && current !== '0.0.0.0' && current !== '::';
     const addr = String(active ? current : peer['endpoint-address'] || '');
     const port = Number((active && peer['current-endpoint-port']) || 0) || Number(peer['endpoint-port']) || 0;
     if (!addr || addr === '0.0.0.0' || addr === '::') return '';

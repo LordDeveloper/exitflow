@@ -1,3 +1,5 @@
+import { InterfaceEndpointMetrics } from '../interfaces/InterfaceEndpointMetrics';
+import { RestartWireguardButton } from '../interfaces/RestartWireguardButton';
 import { usePeerSelection } from './usePeerSelection';
 import { NetworkOptimizationFields } from './NetworkOptimizationFields';
 import { networkOptimization } from './network-optimization.js';
@@ -434,7 +436,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     </div>
     <div id="tabNodeInterfaces" className="tab-panel" role="tabpanel" hidden={view !== 'interfaces'}>
       {view === 'interfaces' && <section className="card node-management" aria-busy={busy || routerRead === 'pending'}>
-        <div className="relay-board-head"><h2>اینترفیس‌های وایرگارد</h2></div>
+        <div className="relay-board-head"><h2>اینترفیس‌های وایرگارد</h2><RestartWireguardButton snapshot={snapshot} disabled={busy} /></div>
         <details className="client-filters" open>
           <summary>جست‌وجو و فیلتر اینترفیس‌ها</summary>
           <fieldset className="client-filter-fields" disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
@@ -481,11 +483,11 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
         {feedback}
       </section>}
     </div>
-    {editing && <NameEditDialog node={editing} serverId={editing.server.id} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
+    {editing && <NameEditDialog node={editing} server={editing.server} session={snapshot.session} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} routerRead={routerRead} busy={busy || Boolean(managing.unavailable) || routerRead === 'pending'}
       status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)} addAllPeers={() => void addPeer(managing, true)} pingAll={() => void pingAllPeers(managing)}
       action={(kind, peer, value) => void peerAction(managing, peer, kind, value)} />}
-    {peerEditing && <NameEditDialog node={peerEditing.peer} serverId={peerEditing.node.server.id}
+    {peerEditing && <NameEditDialog node={peerEditing.peer} server={peerEditing.node.server} session={snapshot.session}
       close={() => setPeerEditing(null)} saved={() => { setPeerEditing(null); void refresh(); }} />}
   </>;
 }
@@ -569,6 +571,7 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, se
       <div><strong dir="ltr">{peer.remote || '—'}</strong><span>آدرس آیپی</span></div>
       <div><strong>{card?.ping || '—'}</strong><span>آخرین پینگ</span></div>
       <div><strong>{card?.handshake || '—'}</strong><span>آخرین هندشیک</span></div>
+      <InterfaceEndpointMetrics endpoint={card?.configuredEndpoint || card?.endpoint} fallbackHost={peer.endpoint} fallbackPort={peer.endpoint_port} />
       <div className="relay-metric-wide"><strong dir="auto">{card?.modemName || '—'}</strong><span>مودم متصل</span></div>
     </div>
     {card && peer.allowed_mode !== 'node' && <InterfaceDnsCard card={card} />}
@@ -585,11 +588,12 @@ function PeerCard({ node, peer, snapshot, routerRead, busy, showNode = false, se
 }
 
 
-function NameEditDialog({ node, serverId, unavailable, close, saved }: {
-  node: AgentParent | AgentPeer; serverId: string; unavailable?: boolean; close(): void; saved(): void;
+function NameEditDialog({ node, server, session, unavailable, close, saved }: {
+  node: AgentParent | AgentPeer; server: AgentServer; session: number; unavailable?: boolean; close(): void; saved(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const submitting = useRef(false);
+  const routerSession = useRef(session);
   const [value, setValue] = useState(label(node));
   const [busy, setBusy] = useState(false);
   const [inheritDefaults, setInheritDefaults] = useState(false);
@@ -605,6 +609,7 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
     if (submitting.current || unavailable || !value.trim()) return;
     submitting.current = true;
     setBusy(true);
+    let savedOnAgent = false;
     try {
       const changes: Record<string, unknown> = { label: value.trim() };
       const data = new FormData(event.currentTarget);
@@ -630,9 +635,23 @@ function NameEditDialog({ node, serverId, unavailable, close, saved }: {
         if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
       }
       if (node.kind === 'peer' && allowedMode !== (node.allowed_mode ?? 'internet')) changes.allowed_mode = allowedMode;
-      await window.exitflowServers.request(serverId, { action: 'update', id: node.id, ...changes }); saved();
+      const syncWireguard = node.protocol === 'wireguard'
+        && ['endpoint', 'endpoint_port', 'keepalive', 'inherit_defaults'].some(key => key in changes);
+      if (syncWireguard) {
+        const router = window.exitflowInterfaces.snapshot();
+        if (!router.connected || router.session !== routerSession.current) {
+          throw new Error('برای اعمال تنظیمات نود روی Peerها، به همان CHR متصل شوید و فرم را دوباره باز کنید.');
+        }
+      }
+      await window.exitflowServers.request(server.id, { action: 'update', id: node.id, ...changes });
+      savedOnAgent = true;
+      if (syncWireguard) {
+        await window.exitflowInterfaces.syncNodeWireguard(routerSession.current, server,
+          node.kind === 'peer' ? node.parent_id : node.id, node.kind === 'peer' ? node.id : undefined);
+      }
+      saved();
     }
-    catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
+    catch (error) { reportError(savedOnAgent ? 'تنظیمات روی سرور ذخیره شد؛ همگام‌سازی CHR کامل نشد' : 'عملیات نود یا Peer انجام نشد', error); }
     finally { submitting.current = false; setBusy(false); }
   }
   return <dialog ref={dialog} className="interface-tool-dialog" aria-labelledby="nodeEditTitle"

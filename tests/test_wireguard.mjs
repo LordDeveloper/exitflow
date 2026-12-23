@@ -69,22 +69,22 @@ test('client notifications track transitions, disappearance and stable MAC ident
   update([moved], 1, 6999);
   assert.deepEqual(events, [], 'A disconnect shorter than five seconds stays silent');
   update([], 1, 7000);
-  update([], 1, 11999);
+  update([], 1, 66999);
   assert.deepEqual(events, []);
-  update([], 1, 12000);
-  assert.deepEqual(events, [[moved.ip, false]], 'A missing client must stay absent for at least five seconds');
-  update([moved], 1, 13000);
-  update([], 1, 14000);
+  update([], 1, 67000);
+  assert.deepEqual(events, [[moved.ip, false]], 'A missing client must stay absent for at least one minute');
+  update([moved], 1, 68000);
+  update([], 1, 69000);
   assert.equal(events.length, 1, 'A brief connection stays silent too');
-  update([moved, { ...moved, ip: '10.0.0.4' }], 1, 15000);
-  update([moved, { ...moved, ip: '10.0.0.4' }], 1, 20000);
+  update([moved, { ...moved, ip: '10.0.0.4' }], 1, 70000);
+  update([moved, { ...moved, ip: '10.0.0.4' }], 1, 75000);
   assert.deepEqual(events.at(-1), ['10.0.0.4', true], 'Multiple addresses for the same MAC produce one event');
   const noMac = { ip: '10.0.0.5', connected: true };
-  update([moved, noMac], 1, 21000);
-  update([moved, noMac], 1, 26000);
+  update([moved, noMac], 1, 76000);
+  update([moved, noMac], 1, 81000);
   assert.deepEqual(events.at(-1), [noMac.ip, true], 'Devices without MAC use their IP');
-  update([], 1, 27000);
-  update([], 2, 33000);
+  update([], 1, 82000);
+  update([], 2, 150000);
   assert.equal(events.length, 3, 'A new router cancels pending transitions and starts silently');
 });
 
@@ -137,13 +137,13 @@ test('client inventory includes idle reachable devices and rejects stale lease a
   activePing = '';
   await collector.loadClientsSection(22000, null, session);
   assert.deepEqual(online(), [runningDevice]);
-  await collector.loadClientsSection(27000, null, session);
+  await collector.loadClientsSection(82000, null, session);
   assert.deepEqual(events, [[tracked, true], [idleDevice, false], [tracked, false]]);
   tables['/ip/arp'] = [];
-  await collector.loadClientsSection(28000, false, session);
-  await collector.loadClientsSection(33000, null, session);
+  await collector.loadClientsSection(83000, false, session);
+  await collector.loadClientsSection(88000, null, session);
   assert.equal(events.length, 3, 'Rejected route snapshots never start transitions');
-  await collector.loadClientsSection(38000, null, session);
+  await collector.loadClientsSection(148000, null, session);
   assert.deepEqual(events.at(-1), [runningDevice, false], 'Disappearing clients emit a stable disconnect');
 });
 
@@ -2149,4 +2149,24 @@ test('restart all restores enabled WireGuard while leaving disabled and Mullvad 
   assert.deepEqual(f.calls.filter(call => call.method === 'PATCH').map(call => [call.path, call.body.disabled]), [
     [wg + '/' + iface['.id'], 'true'], [wg + '/' + iface['.id'], 'false'],
   ]);
+});
+
+
+test('client feedback ignores incomplete samples and temporary loss of MAC or probe results', () => {
+  const events = [];
+  const update = createClientNotifications((row, online) => events.push([row.ip, online]));
+  const row = { ip: '10.0.0.5', mac: 'aa:bb:00:11:22:33', connected: true };
+  update([row], 1, 0);
+  update([{ ...row, mac: '' }], 1, 2000);
+  update([{ ...row, mac: '' }], 1, 75000);
+  update([], 1, 76000);
+  update([], 1, 140000, { complete: false });
+  update([{ ...row, connected: false, reachabilityUnknown: true }], 1, 141000);
+  update([row], 1, 145000);
+  assert.deepEqual(events, []);
+  update([{ ...row, connected: false }], 1, 150000);
+  update([], 1, 209999);
+  assert.deepEqual(events, []);
+  update([], 1, 210000);
+  assert.deepEqual(events, [[row.ip, false]]);
 });

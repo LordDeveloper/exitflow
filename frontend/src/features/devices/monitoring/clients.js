@@ -35,6 +35,8 @@ export function createClientCollector(hooks, requests, samples) {
         reachable = hooks.summarizePing(result).received > 0;
       } catch {
         request.assertCurrent();
+        row.reachabilityUnknown = true;
+        return;
       }
       request.assertCurrent();
       if ((reachability.get(key)?.at ?? -Infinity) <= now) reachability.set(key, { at: now, reachable });
@@ -71,10 +73,10 @@ export function createClientCollector(hooks, requests, samples) {
       try { return await action(); }
       catch { request.assertCurrent(); return fallback; }
     };
-    const [leases, connections, arpRows, routerAddrs, routesReady, lanRules, modems, , interfaces, bridgeHosts, wifi, wireless, capsman, neighbors, dnsNames] = await Promise.all([
+    const [leases, connections, arpSnapshot, routerAddrs, routesReady, lanRules, modems, , interfaces, bridgeHosts, wifi, wireless, capsman, neighbors, dnsNames] = await Promise.all([
       readClientDhcpLeases(session),
       request.apiList('/ip/firewall/connection?.proplist=.id,protocol,src-address,dst-address,reply-dst-address,dstnat,orig-bytes,repl-bytes'),
-      optional(() => request.apiList('/ip/arp?.proplist=address,mac-address,interface,status,comment'), []),
+      optional(() => request.apiList('/ip/arp?.proplist=address,mac-address,interface,status,comment'), null),
       optional(() => request.apiList('/ip/address?.proplist=address,interface,disabled,comment'), []),
       routeData,
       optional(() => request.apiList('/routing/rule?.proplist=src-address,table,comment,disabled'), []),
@@ -136,7 +138,7 @@ export function createClientCollector(hooks, requests, samples) {
       leaseByIp.set(ip, lease);
     }
     const arpByIp = new Map();
-    for (const row of arpRows) {
+    for (const row of arpSnapshot || []) {
       const ip = ipOnly(row.address);
       const iface = String(row.interface || '');
       if (!lanClient(ip) || /^(mv-wg-|lo)/i.test(iface) || isExitIfaceName(iface) || !row['mac-address']
@@ -239,7 +241,7 @@ export function createClientCollector(hooks, requests, samples) {
       request.assertCurrent();
       if (loading !== loadId) return false;
     }
-    hooks.notifyClientChanges?.(clientRows, session.generation, now);
+    hooks.notifyClientChanges?.(clientRows, session.generation, now, { complete: arpSnapshot !== null });
     hooks.renderClientCards();
     hooks.updateSummaryStatus();
   }

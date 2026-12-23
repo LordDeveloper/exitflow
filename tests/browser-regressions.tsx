@@ -867,9 +867,9 @@ async function clientConnectionFeedback() {
     await act(async () => { update([device], 1, 7000); update([online], 1, 11999); });
     check(tones.length === 0 && !document.querySelector('#relayToasts')?.textContent?.includes('کلاینت قطع شد'),
       'Brief disconnection produces neither toast nor sound');
-    await act(async () => { update([device], 1, 12000); update([device], 1, 17000); });
+    await act(async () => { update([device], 1, 12000); update([device], 1, 72000); });
     check(document.querySelector('#relayToasts')?.textContent?.includes('کلاینت قطع شد'), 'Disconnection toast is visible');
-    await act(async () => { update([online], 1, 18000); update([online], 1, 23000); });
+    await act(async () => { update([online], 1, 73000); update([online], 1, 78000); });
     check(JSON.stringify(tones) === '[[780,520],[520,780]]', 'Disconnect and connect sounds use distinct descending and ascending tones');
     await act(async () => root.render(null));
     check(closed, 'Audio resources are closed on unmount');

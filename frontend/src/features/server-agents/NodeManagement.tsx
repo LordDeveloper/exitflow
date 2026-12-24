@@ -638,6 +638,10 @@ function NameEditDialog({ node, server, session, unavailable, close, saved }: {
           if (settings.mss_enabled !== (node.mss_enabled ?? false)) changes.mss_enabled = settings.mss_enabled;
           if (settings.mss_value !== (node.mss_value ?? 1240)) changes.mss_value = settings.mss_value;
           if (settings.block_quic !== (node.block_quic ?? false)) changes.block_quic = settings.block_quic;
+          const profile = data.get('optimization_profile');
+          if (profile && node.optimization_profile !== undefined && profile !== node.optimization_profile) {
+            changes.optimization_profile = profile;
+          }
         }
       } else if (inheritDefaults) {
         changes.inherit_defaults = true;

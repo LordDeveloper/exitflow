@@ -7,6 +7,20 @@ import stat
 
 FIELDS = {"mss_enabled", "mss_value", "block_quic"}
 DEFAULTS = {"mss_enabled": False, "mss_value": 1240, "block_quic": False}
+PROFILE_FIELD = "optimization_profile"
+PROFILES = {"balanced", "xbox", "speed", "lowMtu", "custom"}
+
+
+def profile_matches(name, values):
+    if name == "custom":
+        return True
+    if values["block_quic"]:
+        return False
+    if name == "speed":
+        return not values["mss_enabled"]
+    return (name in {"balanced", "xbox", "lowMtu"} and values["mss_enabled"]
+            and values["mss_value"] == (1200 if name == "lowMtu" else 1240))
+
 
 
 def supported(node):

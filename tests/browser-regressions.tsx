@@ -596,8 +596,10 @@ async function agentNodeLifecycle() {
     await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
     check(request?.action === 'update' && request.block_quic === true && !Object.hasOwn(request, 'mss_enabled'),
       'Editing submits only the changed optimization setting');
+    Object.assign(parent, { optimization_profile: null, mss_value: 1240 });
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     nodeEditor = await openNodeEditor();
-    const profile = nodeEditor.querySelector<HTMLSelectElement>('fieldset select')!;
+    let profile = nodeEditor.querySelector<HTMLSelectElement>('fieldset select')!;
     const selectProfile = async (value: string) => {
       await act(async () => {
         profile.value = value;
@@ -609,6 +611,20 @@ async function agentNodeLifecycle() {
     let nodeFields = new FormData(nodeEditor.querySelector('form')!);
     check(nodeFields.get('mss_value') === '1240' && nodeFields.get('block_quic') === 'false' && request === previousRequest,
       'Xbox profile stages node settings without sending a request');
+    await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
+    const xboxRequest = request as Record<string, unknown> | undefined;
+    check(xboxRequest?.optimization_profile === 'xbox' && !Object.hasOwn(xboxRequest, 'mss_value'),
+      'Saving Xbox stores its identity even though Balanced uses identical rules');
+    parent.optimization_profile = 'xbox';
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    nodeEditor = await openNodeEditor();
+    const reopenedProfile = nodeEditor.querySelector<HTMLSelectElement>('fieldset select')!;
+    check(reopenedProfile.value === 'xbox', 'Reopening shows the profile saved on the Agent');
+    await act(async () => [...nodeEditor.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
+    parent.optimization_profile = null;
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    nodeEditor = await openNodeEditor();
+    profile = nodeEditor.querySelector<HTMLSelectElement>('fieldset select')!;
     await selectProfile('speed');
     nodeFields = new FormData(nodeEditor.querySelector('form')!);
     check(nodeFields.get('mss_enabled') === 'false', 'Direct speed profile disables MSS limiting');
@@ -618,7 +634,7 @@ async function agentNodeLifecycle() {
     await selectProfile('lowMtu');
     await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
     const profileRequest = request as Record<string, unknown> | undefined;
-    check(profileRequest?.mss_value === 1200 && !Object.hasOwn(profileRequest, 'tcp_bbr'),
+    check(profileRequest?.mss_value === 1200 && profileRequest.optimization_profile === 'lowMtu' && !Object.hasOwn(profileRequest, 'tcp_bbr'),
       'Saving the low MTU profile updates node MSS independently of host TCP');
     Object.assign(parent, { tcp_bbr: false, tcp_mtu_probing: 0 });
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));

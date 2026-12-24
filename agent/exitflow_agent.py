@@ -1305,7 +1305,7 @@ def public(node, statuses=None, sstp_available=None):
     if node.get("preshared_key"):
         out["preshared_key_configured"] = True
     if wg_optimization.supported(node):
-        out.update(optimization_settings(node), wg_optimization=True)
+        out.update(optimization_settings(node), wg_optimization=True, optimization_profile=node.get("optimization_profile"))
     return out
 
 
@@ -1355,7 +1355,7 @@ def list_interfaces(owner=None, local_admin=False):
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["wg_optimization", "tcp_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner"]}
+            "create_options": ["wg_optimization", "optimization_profile", "tcp_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner"]}
 
 
 def update_sstp_group(node, settings):
@@ -1462,7 +1462,7 @@ def update_node(node, settings):
     if node.get("kind") in {"interface", "peer"}:
         allowed = {"label", "endpoint", "endpoint_port", "keepalive", "enabled"}
         if wg_optimization.supported(node):
-            allowed.update(wg_optimization.FIELDS)
+            allowed.update(wg_optimization.FIELDS | {wg_optimization.PROFILE_FIELD})
         if node.get("kind") == "peer":
             allowed.update({"inherit_defaults", "allowed_mode"})
         if not settings or set(settings) - allowed:
@@ -1480,6 +1480,16 @@ def update_node(node, settings):
         updated = {**node}
         if wg_optimization.FIELDS.intersection(settings):
             updated.update(optimization_settings({**node, **settings}))
+        profile_field = wg_optimization.PROFILE_FIELD
+        if profile_field in settings:
+            profile = settings[profile_field]
+            if (not isinstance(profile, str) or profile not in wg_optimization.PROFILES
+                    or not wg_optimization.profile_matches(profile, optimization_settings(updated))):
+                raise AgentError("The WireGuard optimization profile does not match the requested settings.")
+            updated[profile_field] = profile
+        elif wg_optimization.FIELDS.intersection(settings) and profile_field in updated:
+            if not wg_optimization.profile_matches(updated[profile_field], optimization_settings(updated)):
+                updated.pop(profile_field)
         inherited_fields = {key for key in ("endpoint", "endpoint_port") if key in settings and settings[key] is None
                             and node.get("kind") == "peer"}
         parent = parent_for(node) if node.get("kind") == "peer" and set(settings) & {"endpoint", "endpoint_port", "keepalive"} else None

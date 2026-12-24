@@ -185,7 +185,7 @@ def dispatch(payload):
             connection.close()
 
     host_tcp = {"tcp_bbr", "tcp_mtu_probing"}.intersection(request)
-    optimization = {key: request[key] for key in ("mss_enabled", "mss_value", "block_quic", *host_tcp) if key in request}
+    optimization = {key: request[key] for key in ("mss_enabled", "mss_value", "block_quic", "optimization_profile", *host_tcp) if key in request}
     if optimization:
         if action not in ("create", "update"):
             raise ValueError("Network optimization is only supported when creating or updating a WireGuard node.")
@@ -194,6 +194,9 @@ def dispatch(payload):
         if "tcp_mtu_probing" in host_tcp and (type(request["tcp_mtu_probing"]) is not int
                                              or request["tcp_mtu_probing"] not in (0, 1, 2)):
             raise ValueError("Invalid TCP MTU probing mode.")
+        if "optimization_profile" in optimization and (action != "update"
+                or optimization["optimization_profile"] not in ("balanced", "xbox", "speed", "lowMtu", "custom")):
+            raise ValueError("Invalid WireGuard optimization profile.")
         for key in ("mss_enabled", "block_quic", "tcp_bbr"):
             if key in optimization and type(optimization[key]) is not bool:
                 raise ValueError(f"{key} must be a boolean.")
@@ -204,7 +207,9 @@ def dispatch(payload):
         options = capability.get("result", {}).get("create_options", []) if isinstance(capability.get("result"), dict) else []
         if capability_status == 401:
             raise AgentTransportError("Agent authentication failed. Import its current connection link.")
-        if capability_status != 200 or not isinstance(options, list) or ("tcp_optimization" if host_tcp else "wg_optimization") not in options:
+        required = "tcp_optimization" if host_tcp else "wg_optimization"
+        if (capability_status != 200 or not isinstance(options, list) or required not in options
+                or ("optimization_profile" in optimization and "optimization_profile" not in options)):
             raise AgentTransportError("Update the server agent before configuring WireGuard network optimization.")
     status, response = send(*interface_request(request))
     # Older agents respond with this exact validation error to any request outside /v1/exits.

@@ -99,6 +99,17 @@ class OptimizationLifecycleTests(unittest.TestCase):
         self.assertEqual({key: persisted[key] for key in wg_optimization.FIELDS},
                          {"mss_enabled": True, "mss_value": 1240, "block_quic": False})
 
+    def test_xbox_profile_persists_without_reapplying_matching_rules(self):
+        node = {**self.node, "mss_enabled": True, "mss_value": 1240, "block_quic": False}
+        agent.save_node(node)
+        with patch.object(agent, "optimize_wireguard") as optimize, patch.object(agent, "service"):
+            agent.update_node(node, {"optimization_profile": "xbox"})
+            optimize.assert_not_called()
+        stored = agent.read_node(node["id"])
+        self.assertEqual(stored["optimization_profile"], "xbox")
+        with self.assertRaises(agent.AgentError):
+            agent.update_node(stored, {"optimization_profile": "lowMtu"})
+
     def test_live_edit_preserves_config_keys_children_and_arbitrary_json(self):
         path = agent.node_dir(self.node) / (self.node["id"] + ".conf")
         path.write_text("private configuration")

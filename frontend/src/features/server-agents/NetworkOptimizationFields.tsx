@@ -4,6 +4,7 @@ export interface NetworkOptimizationSettings {
   mss_enabled?: boolean;
   mss_value?: number;
   block_quic?: boolean;
+  optimization_profile?: Profile | null;
 }
 
 const profiles = {
@@ -23,13 +24,16 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false, sho
   const validMss = useRef(mssValue);
   const [blockQuic, setBlockQuic] = useState(settings.block_quic ?? false);
   const [profile, setProfile] = useState<Profile>(() => {
+    if (settings.optimization_profile) return settings.optimization_profile;
     if (blockQuic) return 'custom';
     if (!mssEnabled) return 'speed';
     if (mssValue === '1240') return 'balanced';
     if (mssValue === '1200') return 'lowMtu';
     return 'custom';
   });
+  const profileEdited = useRef(false);
   function selectProfile(selected: Profile) {
+    profileEdited.current = true;
     setProfile(selected);
     if (selected === 'custom') return;
     const { mss } = profiles[selected];
@@ -43,7 +47,7 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false, sho
     <legend>مسیر ترافیک WireGuard</legend>
     <div className="tunnel-fields">
     {showProfiles && <label className="tunnel-wide">پروفایل بهینه‌سازی
-      <select value={profile} onChange={event => selectProfile(event.target.value as Profile)}>
+      <select name={profileEdited.current ? 'optimization_profile' : undefined} value={profile} onChange={event => selectProfile(event.target.value as Profile)}>
         {Object.entries(profiles).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
         <option value="custom">سفارشی</option>
       </select>
@@ -51,13 +55,13 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false, sho
     <input type="hidden" name="mss_enabled" value={String(mssEnabled)} />
     <label className="switch"><input type="checkbox" checked={mssEnabled}
       onChange={event => {
-        setProfile('custom');
+        selectProfile('custom');
         if (!event.target.checked) setMssValue(validMss.current);
         setMssEnabled(event.target.checked);
       }} /><span className="switch-ui" aria-hidden="true" /><span>محدودکردن TCP MSS</span></label>
     <label>مقدار TCP MSS<input name="mss_value" dir="ltr" type="number" min={536} max={65495}
       step={1} required disabled={!mssEnabled} value={mssValue} onChange={event => {
-        setProfile('custom');
+        selectProfile('custom');
         const value = event.target.value;
         if (/^\d+$/.test(value) && Number(value) >= 536 && Number(value) <= 65495) validMss.current = value;
         setMssValue(value);
@@ -65,7 +69,7 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false, sho
     {!mssEnabled && <input type="hidden" name="mss_value" value={mssValue} />}
     <input type="hidden" name="block_quic" value={String(blockQuic)} />
     <label className="switch"><input type="checkbox" checked={blockQuic}
-      onChange={event => { setProfile('custom'); setBlockQuic(event.target.checked); }} /><span className="switch-ui" aria-hidden="true" /><span>مسدودکردن QUIC (UDP 443)</span></label>
+      onChange={event => { selectProfile('custom'); setBlockQuic(event.target.checked); }} /><span className="switch-ui" aria-hidden="true" /><span>مسدودکردن QUIC (UDP 443)</span></label>
     </div>
   </fieldset>;
 }

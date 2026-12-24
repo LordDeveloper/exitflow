@@ -1305,6 +1305,10 @@ def public(node, statuses=None, sstp_available=None):
     if node.get("preshared_key"):
         out["preshared_key_configured"] = True
     if wg_optimization.supported(node):
+        out["service_active"] = out["active"]
+        link_up = wg_optimization.interface_up(node["id"])
+        if link_up is not None:
+            out["active"] = link_up
         out.update(optimization_settings(node), wg_optimization=True, optimization_profile=node.get("optimization_profile"))
     return out
 
@@ -1527,8 +1531,11 @@ def update_node(node, settings):
                                                - inherited_fields)
         if updated != node:
             optimization_changed = wg_optimization.supported(node) and optimization_settings(node) != optimization_settings(updated)
-            if optimization_changed:
-                active = service(node, "is-active", check=False).returncode == 0
+            profile_changed = profile_field in settings and node.get(profile_field) != updated.get(profile_field)
+            active = wg_optimization.interface_up(node["id"]) if optimization_changed or profile_changed else None
+            if optimization_changed or (profile_changed and active):
+                if active is None:
+                    active = service(node, "is-active", check=False).returncode == 0
                 peer_originals = []
                 try:
                     if peer_defaults(node) != peer_defaults(updated):
@@ -1918,8 +1925,11 @@ def reconcile_wireguard_egress(addresses=None):
         status = parent_statuses.get(parent["id"], {})
         if status.get("transitioning"):
             continue
+        link_up = wg_optimization.interface_up(parent["id"])
+        if link_up is None and not status:
+            continue
         try:
-            optimize_wireguard(parent, bool(status.get("active")))
+            optimize_wireguard(parent, bool(status.get("active")) if link_up is None else link_up)
         except (AgentError, OSError, ValueError) as error:
             print(f"WireGuard optimization reconciliation failed for {parent['id']}: {error}", file=sys.stderr, flush=True)
     peers = [node for node in current_nodes if node["protocol"] == "wireguard" and node.get("kind") == "peer"

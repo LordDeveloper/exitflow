@@ -599,15 +599,15 @@ async function agentNodeLifecycle() {
     Object.assign(parent, { optimization_profile: null, mss_value: 1240 });
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     nodeEditor = await openNodeEditor();
-    let profile = nodeEditor.querySelector<HTMLSelectElement>('fieldset select')!;
-    const selectProfile = async (value: string) => {
-      await act(async () => {
-        profile.value = value;
-        profile.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+    const profileButton = () => nodeEditor.querySelector<HTMLButtonElement>('[aria-label="پروفایل بهینه‌سازی"]')!;
+    const selectProfile = async (text: string) => {
+      await act(async () => profileButton().click());
+      const option = [...nodeEditor.querySelectorAll<HTMLButtonElement>('[role="listbox"] button')]
+        .find(button => button.textContent?.includes(text))!;
+      await act(async () => option.click());
     };
     const previousRequest = request;
-    await selectProfile('xbox');
+    await selectProfile('Xbox و بازی آنلاین');
     let nodeFields = new FormData(nodeEditor.querySelector('form')!);
     check(nodeFields.get('mss_value') === '1240' && nodeFields.get('block_quic') === 'false' && request === previousRequest,
       'Xbox profile stages node settings without sending a request');
@@ -616,22 +616,28 @@ async function agentNodeLifecycle() {
     check(xboxRequest?.optimization_profile === 'xbox' && !Object.hasOwn(xboxRequest, 'mss_value'),
       'Saving Xbox stores its identity even though Balanced uses identical rules');
     parent.optimization_profile = 'xbox';
+    parent.service_active = false;
+
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    const refreshedCard = container.querySelector('.node-card')!;
+    check(refreshedCard.querySelector('.badge')?.textContent === 'فعال'
+      && refreshedCard.textContent?.includes('متوقفسرویس systemd')
+      && refreshedCard.textContent?.includes('Xbox و بازی آنلاین')
+      && refreshedCard.textContent?.includes('1240TCP MSS'),
+      'The card distinguishes link and service state and displays the saved optimization');
     nodeEditor = await openNodeEditor();
-    const reopenedProfile = nodeEditor.querySelector<HTMLSelectElement>('fieldset select')!;
-    check(reopenedProfile.value === 'xbox', 'Reopening shows the profile saved on the Agent');
+    check(profileButton().textContent?.includes('Xbox و بازی آنلاین'), 'Reopening shows the profile saved on the Agent');
     await act(async () => [...nodeEditor.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
     parent.optimization_profile = null;
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     nodeEditor = await openNodeEditor();
-    profile = nodeEditor.querySelector<HTMLSelectElement>('fieldset select')!;
-    await selectProfile('speed');
+    await selectProfile('تست سرعت مستقیم');
     nodeFields = new FormData(nodeEditor.querySelector('form')!);
     check(nodeFields.get('mss_enabled') === 'false', 'Direct speed profile disables MSS limiting');
-    await selectProfile('lowMtu');
+    await selectProfile('مسیر با MTU پایین');
     await act(async () => nodeEditor.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]!.click());
-    check(profile.value === 'custom', 'Manual changes select the custom profile');
-    await selectProfile('lowMtu');
+    check(profileButton().textContent?.includes('سفارشی'), 'Manual changes select the custom profile');
+    await selectProfile('مسیر با MTU پایین');
     await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
     const profileRequest = request as Record<string, unknown> | undefined;
     check(profileRequest?.mss_value === 1200 && profileRequest.optimization_profile === 'lowMtu' && !Object.hasOwn(profileRequest, 'tcp_bbr'),

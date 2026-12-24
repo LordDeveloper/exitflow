@@ -227,6 +227,19 @@ class OptimizationLifecycleTests(unittest.TestCase):
         apply.assert_called_once_with(node, True)
         service.assert_not_called()
 
+    def test_live_wireguard_link_survives_inactive_service_reporting(self):
+        node = {**self.node, "mss_enabled": True}
+        status = {node["id"]: {"active": False, "enabled": True}}
+        with patch.object(agent, "nodes", return_value=[node]), \
+                patch.object(agent.service_manager, "exit_statuses", return_value=status), \
+                patch.object(wg_optimization, "interface_up", return_value=True), \
+                patch.object(agent, "optimize_wireguard") as apply:
+            details = self.original_public(node, status)
+            self.assertTrue(details["active"])
+            self.assertFalse(details["service_active"])
+            agent.reconcile_wireguard_egress([])
+        apply.assert_called_once_with(node, True)
+
     def test_down_uses_configured_hook_once_and_retries_on_failure(self):
         node = self.node
         directory = agent.node_dir(node)

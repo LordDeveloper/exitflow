@@ -1,7 +1,7 @@
 import { InterfaceEndpointMetrics } from '../interfaces/InterfaceEndpointMetrics';
 import { RestartWireguardButton } from '../interfaces/RestartWireguardButton';
 import { usePeerSelection } from './usePeerSelection';
-import { HostTcpOptimizationFields, NetworkOptimizationFields } from './NetworkOptimizationFields';
+import { HostTcpOptimizationFields, NetworkOptimizationFields, optimizationProfileLabel } from './NetworkOptimizationFields';
 import { networkOptimization } from './network-optimization.js';
 import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -438,10 +438,25 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
               catch (error) { reportError('ساخت نود انجام نشد', error); }
             }}>ایجاد نود WireGuard</button>
           </div>
-          <div className="client-cards">{nodes.map(node => <article className="client-card node-card" data-presence={node.enabled ? 'on' : 'off'} key={node.server.id + ':' + node.id}>
+          <div className="client-cards">{nodes.map(node => <article className="client-card node-card" data-presence={(node.service_active === undefined ? node.enabled : node.active) ? 'on' : 'off'} key={node.server.id + ':' + node.id}>
             <header className="client-card-header"><div><strong>{label(node)}</strong><small className="muted" dir="ltr">{node.server.label} · {node.server.host}</small></div><span className={`badge${node.active && !node.unavailable && !node.activation_pending ? '' : ' is-offline'}`}>{node.unavailable ? 'سرور در دسترس نیست؛ آخرین وضعیت' : node.activation_pending ? 'در انتظار تکمیل ساخت' : node.active ? 'فعال' : 'متوقف'}</span></header>
             <div className="relay-meta" dir="ltr">{node.interface} · UDP {node.port}</div>
-            <div className="relay-metrics"><div><strong>{node.peers.length}</strong><span>Peer</span></div><div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div><div className="relay-metric-wide"><strong>{node.enabled ? 'Provisioned' : 'Disabled'}</strong><span>وضعیت سرویس</span></div></div>
+            <div className="relay-metrics">
+              <div><strong>{node.peers.length}</strong><span>Peer</span></div>
+              <div><strong>{Math.max(0, node.capacity - node.peers.length)}</strong><span>ظرفیت آزاد</span></div>
+              <div className="relay-metric-wide"><strong>{node.service_active === undefined
+                ? (node.enabled ? 'فعال در راه‌اندازی' : 'غیرفعال در راه‌اندازی')
+                : (node.service_active ? 'در حال اجرا' : 'متوقف')}</strong><span>سرویس systemd</span></div>
+              {node.wg_optimization && <>
+                <div className="relay-metric-wide"><strong>{optimizationProfileLabel(node.optimization_profile)}</strong><span>پروفایل بهینه‌سازی</span></div>
+                <div><strong>{node.mss_enabled ? (node.mss_value ?? 1240) : 'خاموش'}</strong><span>TCP MSS</span></div>
+                <div><strong>{node.block_quic ? 'مسدود' : 'مجاز'}</strong><span>QUIC</span></div>
+              </>}
+              {typeof node.tcp_bbr === 'boolean' && typeof node.tcp_mtu_probing === 'number' && <>
+                <div><strong>{node.tcp_bbr ? 'روشن' : 'خاموش'}</strong><span>BBR سرور</span></div>
+                <div><strong>{node.tcp_mtu_probing === 2 ? 'همیشه' : node.tcp_mtu_probing === 1 ? 'خودکار' : 'خاموش'}</strong><span>کشف MTU سرور</span></div>
+              </>}
+            </div>
             <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(inventoryNodes.find(row => row.server.id === node.server.id && row.id === node.id) ?? node)}><Icon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><Icon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><Icon name="remove" /></button></footer>
           </article>)}{!nodes.length && !busy && !inventoryError && <p className="empty">نود WireGuard وجود ندارد.</p>}</div>
           {feedback}
@@ -702,7 +717,8 @@ function NameEditDialog({ node, server, session, unavailable, close, saved }: {
             defaultValue={node.keepalive ?? 25} required /></label>
           <p className="muted">این پیش‌فرض‌ها هنگام ساخت، شروع یا ریستارت روی Peerهایی که از نود ارث می‌برند اعمال می‌شوند.</p>
           {node.protocol === 'wireguard' && <>
-            <NetworkOptimizationFields showProfiles settings={node} disabled={busy || Boolean(unavailable) || !node.wg_optimization} />
+            <NetworkOptimizationFields showProfiles={node.optimization_profile !== undefined} settings={node} disabled={busy || Boolean(unavailable) || !node.wg_optimization} />
+            {node.optimization_profile === undefined && <p className="muted">برای ذخیرهٔ پروفایل، Agent سرور را به‌روزرسانی کنید.</p>}
             {typeof node.tcp_bbr === 'boolean' && typeof node.tcp_mtu_probing === 'number'
               ? <HostTcpOptimizationFields bbr={node.tcp_bbr} mtuProbing={node.tcp_mtu_probing} disabled={busy || Boolean(unavailable)} />
               : <p className="muted">برای دسترسی به تنظیمات TCP سرور، ایجنت را به‌روزرسانی کنید.</p>}

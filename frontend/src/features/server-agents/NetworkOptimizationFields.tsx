@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { DialogPicker } from './DialogPicker';
 
 export interface NetworkOptimizationSettings {
   mss_enabled?: boolean;
@@ -15,6 +16,14 @@ const profiles = {
 } as const;
 
 type Profile = keyof typeof profiles | 'custom';
+const profileOptions = [
+  ...Object.entries(profiles).map(([value, { label }]) => ({ value, label })),
+  { value: 'custom', label: 'سفارشی' },
+];
+
+export function optimizationProfileLabel(value: NetworkOptimizationSettings['optimization_profile']) {
+  return profileOptions.find(option => option.value === value)?.label ?? 'ثبت نشده';
+}
 
 export function NetworkOptimizationFields({ settings = {}, disabled = false, showProfiles = false }: {
   settings?: NetworkOptimizationSettings; disabled?: boolean; showProfiles?: boolean;
@@ -23,17 +32,10 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false, sho
   const [mssValue, setMssValue] = useState(String(settings.mss_value ?? 1240));
   const validMss = useRef(mssValue);
   const [blockQuic, setBlockQuic] = useState(settings.block_quic ?? false);
-  const [profile, setProfile] = useState<Profile>(() => {
-    if (settings.optimization_profile) return settings.optimization_profile;
-    if (blockQuic) return 'custom';
-    if (!mssEnabled) return 'speed';
-    if (mssValue === '1240') return 'balanced';
-    if (mssValue === '1200') return 'lowMtu';
-    return 'custom';
-  });
-  const profileEdited = useRef(false);
+  const [profile, setProfile] = useState<Profile>(settings.optimization_profile ?? 'custom');
+  const [profileEdited, setProfileEdited] = useState(false);
   function selectProfile(selected: Profile) {
-    profileEdited.current = true;
+    setProfileEdited(true);
     setProfile(selected);
     if (selected === 'custom') return;
     const { mss } = profiles[selected];
@@ -46,12 +48,11 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false, sho
   return <fieldset className="tunnel-addresses tunnel-wide" disabled={disabled}>
     <legend>مسیر ترافیک WireGuard</legend>
     <div className="tunnel-fields">
-    {showProfiles && <label className="tunnel-wide">پروفایل بهینه‌سازی
-      <select name={profileEdited.current ? 'optimization_profile' : undefined} value={profile} onChange={event => selectProfile(event.target.value as Profile)}>
-        {Object.entries(profiles).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
-        <option value="custom">سفارشی</option>
-      </select>
-    </label>}
+    {showProfiles && <div className="tunnel-wide">
+      <span>پروفایل بهینه‌سازی</span>
+      <DialogPicker label="پروفایل بهینه‌سازی" options={profileOptions} value={profile} disabled={disabled}
+        name={profileEdited ? 'optimization_profile' : undefined} onChange={value => selectProfile(value as Profile)} />
+    </div>}
     <input type="hidden" name="mss_enabled" value={String(mssEnabled)} />
     <label className="switch"><input type="checkbox" checked={mssEnabled}
       onChange={event => {

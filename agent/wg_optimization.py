@@ -1,6 +1,7 @@
 """Managed WireGuard parent optimization settings and bundled script installation."""
 
 import os
+import re
 from pathlib import Path
 import stat
 
@@ -25,6 +26,16 @@ def profile_matches(name, values):
 
 def supported(node):
     return node.get("kind") == "interface" and node.get("protocol") == "wireguard"
+
+
+def interface_up(node_id):
+    """Read the real administrative state of the managed Linux link."""
+    if not re.fullmatch(r"ef[0-9a-f]{8}", node_id):
+        return None
+    try:
+        return bool(int((Path("/sys/class/net") / node_id / "flags").read_text().strip(), 16) & 1)
+    except (OSError, ValueError):
+        return None
 
 
 def settings(data, *, allowed=True, creating=False):

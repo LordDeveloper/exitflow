@@ -21,7 +21,7 @@ def settings(data, *, allowed=True, creating=False):
             raise ValueError(f"{field} must be a boolean.")
     if "mss_value" in data and (type(data["mss_value"]) is not int or not 536 <= data["mss_value"] <= 65495):
         raise ValueError("mss_value must be an integer between 536 and 65495.")
-    defaults = {**DEFAULTS, **({"mss_enabled": True, "block_quic": True} if creating else {})}
+    defaults = {**DEFAULTS, **({"mss_enabled": True} if creating else {})}
     return {key: data.get(key, value) for key, value in defaults.items()}
 
 

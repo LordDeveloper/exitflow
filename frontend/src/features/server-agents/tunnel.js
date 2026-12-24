@@ -262,7 +262,7 @@ export function createTunnelProvisioning(context) {
                         throw new Error('برای بهینه‌سازی شبکهٔ نود جدید، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
                     }
                     Object.assign(optional, networkOptimization({ mss_enabled: 'true', mss_value: '1240',
-                        block_quic: 'true', ...values }));
+                        block_quic: 'false', ...values }));
                 }
                 for (const key of ['port', 'mtu', 'dns', 'client_address', ...(draft.protocol === 'sstp' ? ['username', 'password'] : ['listen_port'])]) {
                     if (values[key]?.trim() && !(draft.target && ['mtu', 'listen_port'].includes(key))

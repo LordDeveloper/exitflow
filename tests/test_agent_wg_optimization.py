@@ -21,7 +21,7 @@ class OptimizationSettingsTests(unittest.TestCase):
     def test_new_and_existing_defaults(self):
         self.assertEqual(wg_optimization.settings({}), {"mss_enabled": False, "mss_value": 1240, "block_quic": False})
         self.assertEqual(wg_optimization.settings({}, creating=True),
-                         {"mss_enabled": True, "mss_value": 1240, "block_quic": True})
+                         {"mss_enabled": True, "mss_value": 1240, "block_quic": False})
 
     def test_strict_validation_even_when_disabled(self):
         for field in ("mss_enabled", "block_quic"):
@@ -97,7 +97,7 @@ class OptimizationLifecycleTests(unittest.TestCase):
             created = agent.create_server_interface({"protocol": "wireguard", "label": "New"})
         persisted = agent.read_node(created["id"])
         self.assertEqual({key: persisted[key] for key in wg_optimization.FIELDS},
-                         {"mss_enabled": True, "mss_value": 1240, "block_quic": True})
+                         {"mss_enabled": True, "mss_value": 1240, "block_quic": False})
 
     def test_live_edit_preserves_config_keys_children_and_arbitrary_json(self):
         path = agent.node_dir(self.node) / (self.node["id"] + ".conf")

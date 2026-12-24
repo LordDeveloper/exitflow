@@ -389,8 +389,9 @@ async function tunnelCreation() {
     const optimization = form.querySelector<HTMLFieldSetElement>('fieldset:has([name="mss_enabled"])')!;
     const mssInput = optimization.querySelector<HTMLInputElement>('input[type="number"]')!;
     const switches = optimization.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-    check(switches[0]?.checked && switches[1]?.checked && mssInput.value === '1240',
-      'New WireGuard nodes default to MSS 1240 and QUIC blocking');
+    check(switches[0]?.checked && !switches[1]?.checked && mssInput.value === '1240',
+      'New WireGuard nodes default to MSS 1240 with QUIC allowed');
+    await act(async () => switches[1]!.click());
     await act(async () => switches[0]!.click());
     check(mssInput.disabled && switches[1]?.checked, 'Disabling MSS disables its value input independently of QUIC');
     await act(async () => form.requestSubmit());

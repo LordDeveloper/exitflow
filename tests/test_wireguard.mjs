@@ -1090,7 +1090,7 @@ test('creating a server node needs no outbound address, RouterOS queries or expo
   assert.equal(calls.agent[0].label, 'Node');
   assert.equal(calls.agent[0].mss_enabled, true);
   assert.equal(calls.agent[0].mss_value, 1240);
-  assert.equal(calls.agent[0].block_quic, true);
+  assert.equal(calls.agent[0].block_quic, false);
   for (const key of ['address', 'interface', 'endpoint']) assert.equal(Object.hasOwn(calls.agent[0], key), false);
   assert.equal(calls.router.length, 0);
   assert.equal(calls.connect, 0);

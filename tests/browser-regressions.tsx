@@ -596,6 +596,30 @@ async function agentNodeLifecycle() {
     await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
     check(request?.action === 'update' && request.block_quic === true && !Object.hasOwn(request, 'mss_enabled'),
       'Editing submits only the changed optimization setting');
+    nodeEditor = await openNodeEditor();
+    const profile = nodeEditor.querySelector<HTMLSelectElement>('fieldset select')!;
+    const selectProfile = async (value: string) => {
+      await act(async () => {
+        profile.value = value;
+        profile.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+    const previousRequest = request;
+    await selectProfile('xbox');
+    let nodeFields = new FormData(nodeEditor.querySelector('form')!);
+    check(nodeFields.get('mss_value') === '1240' && nodeFields.get('block_quic') === 'false' && request === previousRequest,
+      'Xbox profile stages node settings without sending a request');
+    await selectProfile('speed');
+    nodeFields = new FormData(nodeEditor.querySelector('form')!);
+    check(nodeFields.get('mss_enabled') === 'false', 'Direct speed profile disables MSS limiting');
+    await selectProfile('lowMtu');
+    await act(async () => nodeEditor.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]!.click());
+    check(profile.value === 'custom', 'Manual changes select the custom profile');
+    await selectProfile('lowMtu');
+    await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
+    const profileRequest = request as Record<string, unknown> | undefined;
+    check(profileRequest?.mss_value === 1200 && !Object.hasOwn(profileRequest, 'tcp_bbr'),
+      'Saving the low MTU profile updates node MSS independently of host TCP');
     Object.assign(parent, { tcp_bbr: false, tcp_mtu_probing: 0 });
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     nodeEditor = await openNodeEditor();

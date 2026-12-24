@@ -698,7 +698,7 @@ function NameEditDialog({ node, server, session, unavailable, close, saved }: {
             defaultValue={node.keepalive ?? 25} required /></label>
           <p className="muted">این پیش‌فرض‌ها هنگام ساخت، شروع یا ریستارت روی Peerهایی که از نود ارث می‌برند اعمال می‌شوند.</p>
           {node.protocol === 'wireguard' && <>
-            <NetworkOptimizationFields settings={node} disabled={busy || Boolean(unavailable) || !node.wg_optimization} />
+            <NetworkOptimizationFields showProfiles settings={node} disabled={busy || Boolean(unavailable) || !node.wg_optimization} />
             {typeof node.tcp_bbr === 'boolean' && typeof node.tcp_mtu_probing === 'number'
               ? <HostTcpOptimizationFields bbr={node.tcp_bbr} mtuProbing={node.tcp_mtu_probing} disabled={busy || Boolean(unavailable)} />
               : <p className="muted">برای دسترسی به تنظیمات TCP سرور، ایجنت را به‌روزرسانی کنید.</p>}

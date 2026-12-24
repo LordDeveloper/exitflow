@@ -35,3 +35,23 @@ export function NetworkOptimizationFields({ settings = {}, disabled = false }: {
     </div>
   </fieldset>;
 }
+
+export function HostTcpOptimizationFields({ bbr, mtuProbing, disabled }: {
+  bbr: boolean; mtuProbing: number; disabled: boolean;
+}) {
+  const [enabled, setEnabled] = useState(bbr);
+  return <fieldset className="tunnel-addresses tunnel-wide" disabled={disabled}>
+    <legend>TCP سرور</legend>
+    <div className="tunnel-fields">
+      <input type="hidden" name="tcp_bbr" value={String(enabled)} />
+      <label className="switch"><input type="checkbox" checked={enabled}
+        onChange={event => setEnabled(event.target.checked)} /><span className="switch-ui" aria-hidden="true" /><span>فعال‌کردن BBR</span></label>
+      <label>کشف MTU برای TCP<select name="tcp_mtu_probing" defaultValue={String(mtuProbing)}>
+        <option value="0">خاموش</option>
+        <option value="1">هنگام تشخیص مشکل مسیر</option>
+        <option value="2">همیشه فعال</option>
+      </select></label>
+    </div>
+    <p className="muted">این تنظیمات روی اتصال‌های TCP خود سرور اثر دارند. برای تمام نودهای این سرور مشترک‌اند.</p>
+  </fieldset>;
+}

@@ -1,7 +1,7 @@
 import { InterfaceEndpointMetrics } from '../interfaces/InterfaceEndpointMetrics';
 import { RestartWireguardButton } from '../interfaces/RestartWireguardButton';
 import { usePeerSelection } from './usePeerSelection';
-import { NetworkOptimizationFields } from './NetworkOptimizationFields';
+import { HostTcpOptimizationFields, NetworkOptimizationFields } from './NetworkOptimizationFields';
 import { networkOptimization } from './network-optimization.js';
 import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -656,11 +656,29 @@ function NameEditDialog({ node, server, session, unavailable, close, saved }: {
           throw new Error('برای اعمال تنظیمات نود روی Peerها، به همان CHR متصل شوید و فرم را دوباره باز کنید.');
         }
       }
-      await window.exitflowServers.request(server.id, { action: 'update', id: node.id, ...changes });
-      savedOnAgent = true;
+      const hostChanges: Record<string, unknown> = {};
+      if (node.kind === 'interface' && data.has('tcp_bbr') && data.has('tcp_mtu_probing')) {
+        const bbr = data.get('tcp_bbr') === 'true';
+        const mtuProbing = Number(data.get('tcp_mtu_probing'));
+        if (bbr !== node.tcp_bbr) hostChanges.tcp_bbr = bbr;
+        if (mtuProbing !== node.tcp_mtu_probing) hostChanges.tcp_mtu_probing = mtuProbing;
+      }
+      const changedHost = Object.keys(hostChanges).length > 0;
+      if (!changedHost || changes.label !== label(node) || Object.keys(changes).length > 1) {
+        await window.exitflowServers.request(server.id, { action: 'update', id: node.id, ...changes });
+        savedOnAgent = true;
+      }
       if (syncWireguard) {
         await window.exitflowInterfaces.syncNodeWireguard(routerSession.current, server,
           node.kind === 'peer' ? node.parent_id : node.id, node.kind === 'peer' ? node.id : undefined);
+      }
+      if (changedHost) {
+        try {
+          await window.exitflowServers.request(server.id, { action: 'update', id: node.id, ...hostChanges });
+        } catch (error) {
+          reportError(savedOnAgent ? 'تنظیمات نود ذخیره شد؛ تنظیم TCP سرور انجام نشد' : 'تنظیم TCP سرور انجام نشد', error);
+          return;
+        }
       }
       saved();
     }
@@ -681,7 +699,9 @@ function NameEditDialog({ node, server, session, unavailable, close, saved }: {
           <p className="muted">این پیش‌فرض‌ها هنگام ساخت، شروع یا ریستارت روی Peerهایی که از نود ارث می‌برند اعمال می‌شوند.</p>
           {node.protocol === 'wireguard' && <>
             <NetworkOptimizationFields settings={node} disabled={busy || Boolean(unavailable) || !node.wg_optimization} />
-            {!node.wg_optimization && <p className="muted">برای تغییر بهینه‌سازی شبکه، ایجنت سرور را به‌روزرسانی کنید.</p>}
+            {typeof node.tcp_bbr === 'boolean' && typeof node.tcp_mtu_probing === 'number'
+              ? <HostTcpOptimizationFields bbr={node.tcp_bbr} mtuProbing={node.tcp_mtu_probing} disabled={busy || Boolean(unavailable)} />
+              : <p className="muted">برای دسترسی به تنظیمات TCP سرور، ایجنت را به‌روزرسانی کنید.</p>}
           </>}
         </>}
         {node.kind === 'peer' && <>

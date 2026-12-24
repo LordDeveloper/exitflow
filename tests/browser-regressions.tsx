@@ -596,6 +596,17 @@ async function agentNodeLifecycle() {
     await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
     check(request?.action === 'update' && request.block_quic === true && !Object.hasOwn(request, 'mss_enabled'),
       'Editing submits only the changed optimization setting');
+    Object.assign(parent, { tcp_bbr: false, tcp_mtu_probing: 0 });
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    nodeEditor = await openNodeEditor();
+    const hostTcp = nodeEditor.querySelector<HTMLFieldSetElement>('fieldset:has([name="tcp_bbr"])')!;
+    await act(async () => hostTcp.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    const mtuMode = hostTcp.querySelector<HTMLSelectElement>('select[name="tcp_mtu_probing"]')!;
+    mtuMode.value = '2';
+    await act(async () => nodeEditor.querySelector('form')!.requestSubmit());
+    const hostRequest = request as Record<string, unknown> | undefined;
+    check(hostRequest?.tcp_bbr === true && hostRequest.tcp_mtu_probing === 2 && !Object.hasOwn(hostRequest, 'label'),
+      'Host TCP changes are applied separately from WireGuard node settings');
     await act(async () => root.render(<NodeManagement view="interfaces" />));
     let allPeers = [...container.querySelectorAll('#tabNodeInterfaces .node-peer-card')];
     check(allPeers.length === 2 && allPeers[0]?.querySelector('.peer-node-badge')?.textContent?.includes('Node A')

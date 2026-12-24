@@ -184,11 +184,17 @@ def dispatch(payload):
                 watchdog.cancel()
             connection.close()
 
-    optimization = {key: request[key] for key in ("mss_enabled", "mss_value", "block_quic") if key in request}
+    host_tcp = {"tcp_bbr", "tcp_mtu_probing"}.intersection(request)
+    optimization = {key: request[key] for key in ("mss_enabled", "mss_value", "block_quic", *host_tcp) if key in request}
     if optimization:
         if action not in ("create", "update"):
             raise ValueError("Network optimization is only supported when creating or updating a WireGuard node.")
-        for key in ("mss_enabled", "block_quic"):
+        if host_tcp and action != "update":
+            raise ValueError("Host TCP settings require a node update.")
+        if "tcp_mtu_probing" in host_tcp and (type(request["tcp_mtu_probing"]) is not int
+                                             or request["tcp_mtu_probing"] not in (0, 1, 2)):
+            raise ValueError("Invalid TCP MTU probing mode.")
+        for key in ("mss_enabled", "block_quic", "tcp_bbr"):
             if key in optimization and type(optimization[key]) is not bool:
                 raise ValueError(f"{key} must be a boolean.")
         if "mss_value" in optimization and (type(optimization["mss_value"]) is not int
@@ -198,7 +204,7 @@ def dispatch(payload):
         options = capability.get("result", {}).get("create_options", []) if isinstance(capability.get("result"), dict) else []
         if capability_status == 401:
             raise AgentTransportError("Agent authentication failed. Import its current connection link.")
-        if capability_status != 200 or not isinstance(options, list) or "wg_optimization" not in options:
+        if capability_status != 200 or not isinstance(options, list) or ("tcp_optimization" if host_tcp else "wg_optimization") not in options:
             raise AgentTransportError("Update the server agent before configuring WireGuard network optimization.")
     status, response = send(*interface_request(request))
     # Older agents respond with this exact validation error to any request outside /v1/exits.

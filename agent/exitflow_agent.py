@@ -24,7 +24,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from agent import execution, http_service, release_metadata, service_manager, state, terminal, wg_optimization
+from agent import execution, http_service, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import tempfile
@@ -1318,6 +1318,14 @@ def list_interfaces(owner=None, local_admin=False):
     exits = [public(effective_wireguard_peer(node, parents[node["parent_id"]])
                     if node["protocol"] == "wireguard" and node.get("kind") == "peer" and node.get("parent_id") in parents
                     else node, statuses, sstp) for node in current]
+    wireguard_parents = [row for row in exits if wg_optimization.supported(row)]
+    if wireguard_parents:
+        try:
+            tcp = tcp_optimization.read()
+        except (OSError, ValueError):
+            tcp = {}
+        for row in wireguard_parents:
+            row.update(tcp)
     occupied_peers = {(node.get("parent_id"), node["address"]) for node in current if node.get("kind") == "peer" and
                       (node["protocol"] != "wireguard" or node.get("dashboard_owner") == owner)}
     if not local_admin:
@@ -1347,7 +1355,7 @@ def list_interfaces(owner=None, local_admin=False):
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["wg_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner"]}
+            "create_options": ["wg_optimization", "tcp_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner"]}
 
 
 def update_sstp_group(node, settings):
@@ -1641,7 +1649,17 @@ def operate(payload, *, local_admin=False):
     if action == "get":
         return {**public(node), **({"dashboard_owned": True} if owner and node.get("dashboard_owner") == owner else {})}
     if action == "update":
-        return update_node(node, {key: value for key, value in payload.items() if key not in {"action", "id", "dashboard_owner"}})
+        settings = {key: value for key, value in payload.items() if key not in {"action", "id", "dashboard_owner"}}
+        if tcp_optimization.FIELDS.intersection(settings):
+            if not wg_optimization.supported(node) or set(settings) - tcp_optimization.FIELDS:
+                raise AgentError("Change host TCP settings separately on a WireGuard node.")
+            status = public(node)
+            try:
+                status.update(tcp_optimization.apply(settings, command, write))
+            except (OSError, ValueError) as error:
+                raise AgentError(str(error)) from None
+            return status
+        return update_node(node, settings)
     if is_sstp_group(node):
         if action != "remove":
             raise AgentError("Manage connections on each SSTP peer.")

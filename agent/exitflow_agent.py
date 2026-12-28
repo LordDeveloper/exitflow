@@ -123,11 +123,22 @@ def network(name):
 
 def inventory():
     rows = json.loads(command("ip", "-j", "-4", "address", "show", "up").stdout)
-    return [{"interface": row["ifname"], "address": item["local"]}
-            for row in rows if row["ifname"] != "lo" and not re.fullmatch(r"ef[0-9a-f]{8}[0-9]*", row["ifname"])
-            for item in row.get("addr_info", []) if item.get("scope") == "global"
-            and re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", row["ifname"])
-            and eligible_public_ipv4(item.get("local"))]
+    addresses = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = row.get("ifname")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", name):
+            continue
+        if name == "lo" or re.fullmatch(r"ef[0-9a-f]{8}[0-9]*", name):
+            continue
+        info = row.get("addr_info")
+        if not isinstance(info, list):
+            continue
+        for item in info:
+            if isinstance(item, dict) and item.get("scope") == "global" and eligible_public_ipv4(item.get("local")):
+                addresses.append({"interface": name, "address": item["local"]})
+    return addresses
 
 
 PRIVATE_EGRESS_NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))

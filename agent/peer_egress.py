@@ -39,7 +39,7 @@ def assess(live, node, path):
         return (row.get("dst") == "default" and owned_protocol(row.get("protocol")) and
                 row.get("dev") == path["interface"] and row.get("gateway", "") == path["gateway"] and
                 not row.get("multipath") and row.get("type", "unicast") == "unicast")
-    blockers, drift = [], []
+    blockers, drift, evidence = [], [], []
     # A stale owned route on the previously recorded path is safe for ExecStopPost
     # to remove, but arbitrary routes sharing the same numeric table are not.
     if any(not (r.get("dst") == "default" and owned_protocol(r.get("protocol")) and
@@ -73,5 +73,40 @@ def assess(live, node, path):
                 overlaps = True
             if overlaps and (wan is None or wan == path["interface"] or wan.endswith("+") and path["interface"].startswith(wan[:-1]) or "!" in rule):
                 drift.append("An earlier POSTROUTING rule may bypass the peer SNAT (including MASQUERADE).")
+                evidence.append({"target": option(rule, "-j") or option(rule, "-g"), "source": source or "all", "outbound_interface": wan or "all"})
                 break
-    return {"drift": drift, "blockers": blockers}
+    return {"drift": drift, "blockers": blockers, "evidence": evidence}
+
+
+def verify_identity(run, interface, peer_ip, public_key, allowed=None):
+    """Use only public live fields, not a complete diagnostic/firewall collection."""
+    address = ipaddress.IPv4Address(peer_ip)
+    if allowed is None:
+        allowed = dict(line.split(None, 1) for line in run("wg", "show", interface, "allowed-ips").stdout.splitlines() if line.strip())
+    owners = []
+    for key, cidrs in allowed.items():
+        for cidr in cidrs.replace(",", " ").split():
+            if cidr == "(none)":
+                continue
+            network = ipaddress.ip_network(cidr)
+            if address in network:
+                owners.append((network.prefixlen, key))
+    if not owners:
+        raise ValueError("No live WireGuard peer owns this IP; refusing repair.")
+    longest = max(prefix for prefix, _ in owners)
+    if {key for prefix, key in owners if prefix == longest} != {public_key}:
+        raise ValueError("Saved public key does not uniquely own the live peer IP; refusing repair.")
+
+
+def ensure_snat(run, node, path):
+    """Move only the exact tagged peer rule atomically; preserve other rules/flows."""
+    fields = ["-o", path["interface"], "-s", node["remote"] + "/32", "-m", "comment", "--comment",
+              "ExitFlow Agent " + node["id"], "-j", "SNAT", "--to-source", node["address"]]
+    prefix = ["iptables", "-w", "5", "-t", "nat"]
+    if run(*prefix, "-C", "POSTROUTING", *fields, check=False).returncode:
+        run(*prefix, "-I", "POSTROUTING", "1", *fields)
+    else:
+        # xtables restore applies this table transaction at COMMIT, without flushing.
+        text = " ".join(json.dumps(value) if any(c.isspace() or c in '\\"' for c in value) else value for value in fields)
+        run("iptables-restore", "--wait", "5", "--noflush",
+            data=f"*nat\n-D POSTROUTING {text}\n-I POSTROUTING 1 {text}\nCOMMIT\n", timeout=10)

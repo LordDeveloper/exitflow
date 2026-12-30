@@ -25,7 +25,7 @@ class PeerEgressTests(unittest.TestCase):
         return peer_egress.assess(self.live, self.peer, self.path)
 
     def test_healthy_peer_has_no_drift(self):
-        self.assertEqual(self.assess(), dict(drift=[], blockers=[]))
+        self.assertEqual(self.assess(), dict(drift=[], blockers=[], evidence=[]))
 
     def test_missing_policy_and_snat_detected_with_unchanged_gateway(self):
         self.live = dict(rules=[], routes=[], nat=[])
@@ -88,14 +88,21 @@ class PeerEgressTests(unittest.TestCase):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         report = dict(public_key="public-key", checks=[dict(status="PASS")])
-        stack.enter_context(patch.object(agent.peer_diagnostics, "collect", return_value=report))
+        stack.enter_context(patch.object(agent.peer_diagnostics, "interfaces", return_value=["ef00000001"]))
         stack.enter_context(patch.object(agent, "nodes", return_value=[self.peer]))
         self.status = {self.peer["id"]: dict(active=True, enabled=True)}
         stack.enter_context(patch.object(agent.service_manager, "exit_statuses", return_value=self.status))
         self.addresses = [dict(address="8.8.4.4", interface="eth1")]
         stack.enter_context(patch.object(agent, "inventory", return_value=self.addresses))
         stack.enter_context(patch.object(agent, "wireguard_peer_egress", return_value=self.path))
-        self.command = stack.enter_context(patch.object(agent, "command", return_value=SimpleNamespace(stdout='[{"dev":"eth1","table":10000}]')))
+        def run(*args, **kwargs):
+            if args[:5] == ("ip", "-j", "-4", "address", "show"):
+                return SimpleNamespace(stdout='[{"ifname":"eth1","addr_info":[{"local":"8.8.4.4"}]}]', returncode=0)
+            if args[:2] == ("wg", "show"):
+                return SimpleNamespace(stdout="public-key\t10.245.0.26/32\n", returncode=0)
+            return self.command.return_value
+        self.command = stack.enter_context(patch.object(agent, "command", side_effect=run,
+            return_value=SimpleNamespace(stdout='[{"dev":"eth1","table":10000}]', returncode=0)))
         self.snapshot = stack.enter_context(patch.object(peer_egress, "snapshot", return_value=self.live))
         self.service = stack.enter_context(patch.object(agent, "service"))
         self.output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
@@ -111,7 +118,7 @@ class PeerEgressTests(unittest.TestCase):
         self.assertEqual(result["actual_egress_public_ip"], "Unverified")
         self.assertEqual(result["expected_egress_public_ip"], "8.8.4.4")
         self.assertEqual(len(result["repaired"]), 3)
-        self.command.assert_called_once_with("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", "10.245.0.26", "iif", "ef00000001")
+        self.command.assert_any_call("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", "10.245.0.26", "iif", "ef00000001")
 
     def test_manual_repair_missing_public_ip_never_uses_primary(self):
         self.repair_context()
@@ -195,6 +202,129 @@ class PeerEgressTests(unittest.TestCase):
         self.live["routes"].append(self.live["routes"][0].copy())
         self.assertEqual(len(self.assess()["blockers"]), 2)
 
+    def test_healthy_single_peer_is_not_restarted_or_rewritten(self):
+        self.repair_context()
+        self.assertEqual(agent.repair_peer_egress("ef00000001", "10.245.0.26", True), 0)
+        self.service.assert_not_called()
+        self.snapshot.assert_called_once()
+        result = json.loads(self.output.getvalue())
+        self.assertEqual(result["action"], "unchanged")
+        self.assertEqual(result["repaired"], [])
+
+    def test_nat_only_missing_rule_does_not_restart_routing_service(self):
+        self.repair_context()
+        before = {**self.live, "nat": []}
+        self.snapshot.side_effect = [before, self.live]
+        self.command.return_value.returncode = 1  # exact rule not present
+        self.assertEqual(agent.repair_peer_egress("ef00000001", "10.245.0.26", True), 0)
+        self.service.assert_not_called()
+        self.command.assert_any_call("iptables", "-w", "5", "-t", "nat", "-I", "POSTROUTING", "1",
+            "-o", "eth1", "-s", "10.245.0.26/32", "-m", "comment", "--comment", "ExitFlow Agent ef00000002",
+            "-j", "SNAT", "--to-source", "8.8.4.4")
+        self.assertEqual(json.loads(self.output.getvalue())["action"], "snat_updated")
+
+    def test_shadowed_snat_moves_atomically_and_reports_the_earlier_rule(self):
+        self.repair_context()
+        earlier = ["-A", "POSTROUTING", "-o", "eth1", "-j", "MASQUERADE"]
+        self.snapshot.side_effect = [{**self.live, "nat": [earlier] + self.live["nat"]}, self.live]
+        self.assertEqual(agent.repair_peer_egress("ef00000001", "10.245.0.26", True), 0)
+        self.service.assert_not_called()
+        calls = [call for call in self.command.call_args_list if call.args[0] == "iptables-restore"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].args, ("iptables-restore", "--wait", "5", "--noflush"))
+        transaction = calls[0].kwargs["data"]
+        self.assertIn('-D POSTROUTING -o eth1 -s 10.245.0.26/32', transaction)
+        self.assertIn('--comment "ExitFlow Agent ef00000002"', transaction)
+        self.assertIn('-I POSTROUTING 1', transaction)
+        self.assertNotIn("MASQUERADE", transaction)
+        result = json.loads(self.output.getvalue())
+        self.assertEqual(result["pre_repair_evidence"][0]["target"], "MASQUERADE")
+
+    def test_public_identity_check_obeys_longest_prefix_ownership(self):
+        run = lambda *args, **kwargs: self.fail("Cached identity must not query commands")
+        allowed = {"public-key": "10.245.0.0/24", "other": "10.245.0.26/32"}
+        with self.assertRaisesRegex(ValueError, "public key"):
+            peer_egress.verify_identity(run, "wg0", "10.245.0.26", "public-key", allowed)
+        peer_egress.verify_identity(run, "wg0", "10.245.0.26", "other", allowed)
+
+
+    def test_existing_wrong_nat_mapping_is_failure_without_opt_in_reset(self):
+        self.repair_context()
+        wrong = {"available": True, "flows": [{"destination": "1.1.1.1", "translated_ip": "8.8.8.8", "protocol": "tcp", "zone": 0, "mark": 0}]}
+        with patch.object(agent.peer_conntrack, "read", return_value={"10.245.0.26": wrong}):
+            self.assertEqual(agent.repair_peer_egress("ef00000001", "10.245.0.26", True), 1)
+        result = json.loads(self.output.getvalue())
+        self.assertEqual(result["configuration_status"], "PASS")
+        self.assertEqual(result["conntrack_after"]["mismatched_flows"], 1)
+        self.assertFalse(any(c.args[:2] == ("conntrack", "-D") for c in self.command.call_args_list))
+        self.service.assert_not_called()
+
+    def test_opt_in_reset_removes_only_mismatched_peer_flows(self):
+        self.repair_context()
+        wrong = {"available": True, "flows": [{"destination": "1.1.1.1", "translated_ip": "8.8.8.8", "protocol": "tcp", "zone": 0, "mark": 0}]}
+        with patch.object(agent.peer_conntrack, "read", side_effect=[{"10.245.0.26": wrong}, {"10.245.0.26": {"available": True, "flows": []}}]):
+            self.assertEqual(agent.repair_peer_egress("ef00000001", "10.245.0.26", True, True), 0)
+        result = json.loads(self.output.getvalue())
+        self.assertEqual(result["reset_connection_groups"], 1)
+        self.assertEqual(result["action"], "conntrack_reset")
+        self.assertEqual(result["actual_egress_public_ip"], "Unverified")
+        self.command.assert_any_call("conntrack", "-D", "-f", "ipv4", "-p", "tcp", "--orig-src", "10.245.0.26", "--orig-dst", "1.1.1.1", "--reply-dst", "8.8.8.8", "--zone", "0", check=False, timeout=10)
+        self.service.assert_not_called()
+
+    def test_real_bulk_core_shares_inspection_and_does_not_restart_forty_healthy_peers(self):
+        peers, hosts, rules, routes, nat, allowed = [], [], [], [], [], []
+        for number in range(2, 42):
+            p = {**self.peer, "id": f"ef{number:08x}", "remote": f"10.245.0.{number}", "address": f"8.8.4.{number}",
+                 "table": 10000 + number, "client_public_key": f"key{number}"}
+            peers.append(p)
+            hosts.append(dict(address=p["address"], interface="eth1"))
+            rules.append(dict(priority=p["table"], src=p["remote"], table=p["table"], protocol="242"))
+            routes.append(dict(dst="default", table=p["table"], dev="eth1", gateway="8.8.4.1", protocol="242"))
+            nat.append(["-A", "POSTROUTING", "-o", "eth1", "-s", p["remote"] + "/32", "-m", "comment", "--comment", "ExitFlow Agent " + p["id"], "-j", "SNAT", "--to-source", p["address"]])
+            allowed.append(p["client_public_key"] + " " + p["remote"] + "/32")
+        def run(*args, **kwargs):
+            if args[0] == "wg":
+                return SimpleNamespace(stdout="\n".join(allowed), returncode=0)
+            if args[:5] == ("ip", "-j", "-4", "route", "get"):
+                ip = args[args.index("from") + 1]
+                table = next(p["table"] for p in peers if p["remote"] == ip)
+                return SimpleNamespace(stdout=json.dumps([dict(dev="eth1", table=table)]), returncode=0)
+            self.fail("Unexpected command: " + str(args))
+        with patch.object(agent, "nodes", return_value=peers), patch.object(agent, "inventory", return_value=hosts) as inv, \
+             patch.object(agent.peer_diagnostics, "interfaces", return_value=["ef00000001"]), \
+             patch.object(agent.peer_diagnostics, "collect", side_effect=AssertionError("No full diagnostics in bulk repair")), \
+             patch.object(agent.service_manager, "exit_statuses", return_value={p["id"]: dict(enabled=True, active=True) for p in peers}), \
+             patch.object(agent, "wireguard_peer_egress", return_value=self.path), patch.object(agent, "command", side_effect=run) as cmd, \
+             patch.object(peer_egress, "snapshot", return_value=dict(rules=rules, routes=routes, nat=nat)) as snap, \
+             patch.object(agent.peer_conntrack, "read", return_value={p["remote"]: {"available": True, "flows": []} for p in peers}) as ct, \
+             patch.object(agent, "service") as service, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(agent.repair_all_peer_egress(as_json=True), 0)
+        self.assertEqual(json.loads(output.getvalue())["counts"]["pass"], 40)
+        service.assert_not_called()
+        snap.assert_called_once()
+        inv.assert_called_once()
+        ct.assert_called_once()
+        self.assertEqual(sum(call.args[0] == "wg" for call in cmd.call_args_list), 1)
+        self.assertEqual(cmd.call_count, 41)  # 40 forwarded lookups and one shared AllowedIPs query.
+
+
+    def test_reset_requires_unique_source_across_all_managed_peers(self):
+        self.repair_context()
+        other = {**self.peer, "id": "ef00000009", "parent_id": "ef00000008", "table": 10009}
+        wrong = {"available": True, "flows": [{"destination": "1.1.1.1", "translated_ip": "8.8.8.8", "protocol": "tcp", "zone": 0, "mark": 0}]}
+        with patch.object(agent, "nodes", return_value=[self.peer, other]), \
+             patch.object(agent.peer_conntrack, "read", return_value={"10.245.0.26": wrong}):
+            with self.assertRaisesRegex(agent.AgentError, "source IP is shared"):
+                agent.repair_peer_egress("ef00000001", "10.245.0.26", True, True)
+        self.assertFalse(any(c.args[:2] == ("conntrack", "-D") for c in self.command.call_args_list))
+
+    def test_cli_passes_explicit_reset_flag_only_to_repair(self):
+        with patch.object(agent, "require_root"), patch.object(agent, "repair_all_peer_egress", return_value=0) as bulk, \
+             patch("sys.argv", ["exitflow", "peer-egress-repair", "--all", "--reset-connections", "--json"]):
+            self.assertEqual(agent.main(), 0)
+        bulk.assert_called_once_with(None, True, True)
+
+
 
 class BulkPeerEgressTests(unittest.TestCase):
     def setUp(self):
@@ -206,8 +336,11 @@ class BulkPeerEgressTests(unittest.TestCase):
         stack.enter_context(patch.object(agent, "nodes", return_value=self.peers))
         stack.enter_context(patch.object(agent.peer_diagnostics, "interfaces", return_value=["ef00000001", "ef00000009"]))
         stack.enter_context(patch.object(agent.service_manager, "exit_statuses", return_value=self.statuses))
+        stack.enter_context(patch.object(agent, "inventory", return_value=[]))
+        self.snapshot = stack.enter_context(patch.object(peer_egress, "snapshot", return_value={"rules": [], "routes": [], "nat": []}))
+        stack.enter_context(patch.object(agent.peer_conntrack, "read", side_effect=lambda run, ips: {ip: {"available": False, "flows": []} for ip in ips}))
         self.repair = stack.enter_context(patch.object(agent, "repair_peer_egress_result"))
-        self.repair.side_effect = lambda interface, ip: dict(status="PASS", remaining_issues=[], actual_egress_public_ip="Unverified")
+        self.repair.side_effect = lambda interface, ip, context, **kwargs: dict(status="PASS", action="routing_unit_restarted", repaired=["Missing source rule"], remaining_issues=[], actual_egress_public_ip="Unverified")
         self.output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
     def test_bulk_repairs_all_eligible_peers_without_prompt_and_returns_one_json(self):
@@ -216,11 +349,12 @@ class BulkPeerEgressTests(unittest.TestCase):
         result = json.loads(self.output.getvalue())
         self.assertEqual(result["counts"], {"pass": 4, "fail": 0, "skipped": 0})
         self.assertEqual(self.repair.call_count, 4)
+        self.snapshot.assert_called_once()
         self.assertTrue(all(p["actual_egress_public_ip"] == "Unverified" for p in result["peers"]))
 
     def test_one_peer_failure_does_not_stop_remaining_repairs(self):
-        self.repair.side_effect = [agent.AgentError("foreign rule"), dict(status="PASS", remaining_issues=[]),
-                                   dict(status="FAIL", remaining_issues=["FIB differs"]), dict(status="PASS", remaining_issues=[])]
+        self.repair.side_effect = [agent.AgentError("foreign rule"), dict(status="PASS", action="unchanged", repaired=[], remaining_issues=[]),
+                                   dict(status="FAIL", remaining_issues=["FIB differs"]), dict(status="PASS", action="unchanged", repaired=[], remaining_issues=[])]
         self.assertEqual(agent.repair_all_peer_egress(as_json=True), 1)
         result = json.loads(self.output.getvalue())
         self.assertEqual(result["counts"], {"pass": 2, "fail": 2, "skipped": 0})
@@ -241,7 +375,8 @@ class BulkPeerEgressTests(unittest.TestCase):
         self.peers[2]["protocol"] = "sstp"
         self.peers[3]["kind"] = "interface"
         self.assertEqual(agent.repair_all_peer_egress("ef00000001", True), 0)
-        self.repair.assert_called_once_with("ef00000001", "10.245.0.2")
+        self.assertEqual(self.repair.call_count, 1)
+        self.assertEqual(self.repair.call_args.args[:2], ("ef00000001", "10.245.0.2"))
         self.assertEqual(len(json.loads(self.output.getvalue())["peers"]), 1)
 
     def test_bulk_cli_dispatch(self):

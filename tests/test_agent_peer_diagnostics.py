@@ -30,6 +30,7 @@ class PeerDiagnosticsTests(unittest.TestCase):
         self.calls = []
         self.failed = set()
         self.responses = {
+            ("conntrack", "-L", "-f", "ipv4", "-o", "extended", "--orig-src", "10.245.0.26"): "",
             ("wg", "show", "interfaces"): "wg0 wg1\n",
             ("wg", "show", "wg0", "allowed-ips"): "public-key\t10.245.0.26/32\nother-key\t10.245.0.0/24\n",
             ("wg", "show", "wg0", "endpoints"): "public-key\t1.2.3.4:51820\n",

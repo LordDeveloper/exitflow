@@ -6,6 +6,8 @@ import shutil
 import sqlite3
 from contextlib import closing
 
+from agent import peer_conntrack
+
 
 UNKNOWN = "Unverified"
 
@@ -120,9 +122,11 @@ def render_table(result):
         ("Endpoint", "", result["endpoint"]),
         ("Latest Handshake", "", handshake),
         ("Received / Transmitted", "", bytes_label(result["received_bytes"]) + " / " + bytes_label(result["transmitted_bytes"])),
-        ("Persistent Keepalive", "", str(result["persistent_keepalive"]) + " seconds"),
+        ("Persistent Keepalive", "", "Off" if str(result["persistent_keepalive"]).lower() in ("off", "0") else str(result["persistent_keepalive"]) + " seconds"),
         ("Expected Egress Public IP", state("Public IP assigned"), result["expected_egress_public_ip"]),
         ("Actual Egress Public IP", "UNVERIFIED", "Unverified: no probe from the live peer"),
+        ("Kernel NAT mappings", result["kernel_nat_observations"]["status"],
+         str(result["kernel_nat_observations"]["translated_addresses"]) if result["kernel_nat_observations"]["flows_observed"] else "No eligible conntrack observations / tool unavailable"),
         ("Outbound Interface (FIB)", state("Policy routing"), result["outbound_interface"]),
         ("Routing Table (expected/FIB)", state("Policy routing"), f"{result['routing_table']} / {result['predicted_routing_table']}"),
         ("Routing Rules", state("Policy routing"), rule_summary),
@@ -227,6 +231,11 @@ def collect(run, root, interface, peer_ip):
     mangle = read("iptables-save", "-t", "mangle")
     filtering = read("iptables-save", "-t", "filter")
     forwarding = read("sysctl", "-n", "net.ipv4.ip_forward")
+    local_addresses = [a["local"] for row in addresses or [] for a in row.get("addr_info", []) or []
+                       if isinstance(a, dict) and a.get("local")]
+    observation = peer_conntrack.exclude_local(peer_conntrack.read(run, [peer_ip])[peer_ip], local_addresses)
+    conntrack = peer_conntrack.summary(observation, peer_ip, expected)
+    check("Kernel NAT mappings", conntrack["status"], conntrack["reason"])
     table = node.get("table")
     route = (lookup or [{}])[0]
     exact = [r for r in rules or [] if r.get("src") in (peer_ip, peer_ip + "/32") and
@@ -288,6 +297,7 @@ def collect(run, root, interface, peer_ip):
                 transmitted_bytes=transfer[1] if len(transfer) == 2 else UNKNOWN,
                 persistent_keepalive=fields["persistent-keepalive"].get(key, UNKNOWN),
                 expected_egress_public_ip=expected, actual_egress_public_ip=UNKNOWN,
+                kernel_nat_observations=conntrack,
                 active_probe=dict(status="UNVERIFIED", classification="not_performed", reason=reason),
                 outbound_interface=route.get("dev", UNKNOWN), routing_table=table or UNKNOWN,
                 default_gateway=route.get("gateway", "Direct/on-link" if route.get("dev") else UNKNOWN), routing_rules=bounded([r for r in rules or [] if r in exact or r in conflicts]) if rules is not None else None,

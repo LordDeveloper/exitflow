@@ -65,18 +65,19 @@ exitflow peer-egress-repair --interface efdc1750e5 --peer-ip 10.245.0.26 --json
 
 It checks live identity, enablement, saved public IP assignment, the provider
 source route, table ownership (protocol 242), and rule priority ownership before
-restarting **only that peer's routing service**. Existing ExecStopPost/ExecStart
-logic rebuilds its source-policy rule, routing-table default and tagged SNAT.
-This restores missing policy/SNAT and places its SNAT before a newly introduced
-broad MASQUERADE. The shared WireGuard parent and peer keys are preserved.
+repairing only that peer's detected drift. Matching configuration is left in
+place. NAT-only drift uses an exact tagged SNAT update; routing drift uses the
+existing ExecStopPost/ExecStart service path to rebuild source policy and its
+table default. The shared WireGuard parent and peer keys are preserved.
 Exact existing owned policy can be reused if the ownership marker was lost.
 Foreign table/priority entries, duplicated managed table assignments, suspended
 peers, disabled units, and missing saved public IPs stop the repair; no fallback
 public IP is selected and no foreign rule is deleted.
 
 The command then checks live policy/SNAT and the forwarded FIB lookup. Exit code
-0/PASS means these **configuration checks** passed; actual egress is still
-Unverified. Remaining drift or an inconsistent FIB returns 1/FAIL. This does not
+0/PASS means configuration checks passed and no mismatched eligible conntrack
+mapping was observed; actual egress is still Unverified. Remaining drift, an
+inconsistent FIB, or an observed NAT mismatch returns 1/FAIL. This does not
 flush routing tables, firewall chains or conntrack. Existing flows can retain
 old NAT mappings: reconnect the selected client after repair to establish new
 flows. Earlier provider policy, native nftables, or custom packet marking may
@@ -104,8 +105,8 @@ exitflow peer-egress-repair --all --interface efdc1750e5
 exitflow peer-egress-repair --all --json
 ```
 
-Bulk mode does not prompt and cannot be combined with `--peer-ip`. It rebuilds
-eligible managed WireGuard peer routing services sequentially, with the same
+Bulk mode does not prompt and cannot be combined with `--peer-ip`. It inspects
+eligible managed WireGuard peers sequentially and repairs detected drift, with the same
 identity, public-address, routing-ownership and post-repair checks as single-peer
 mode. A failure is reported for that peer and the remaining peers are still
 processed. Disabled, suspended, pending and transitioning peers are SKIPPED;
@@ -129,3 +130,44 @@ unchanged. Existing client profiles must be updated/reimported to change their
 client-side interval; changing the server does not remotely rewrite a client.
 Keepalive maintains NAT state during idle periods; it does not guarantee reduced
 packet loss or repair routing/SNAT problems.
+
+## Faster inspection and kernel NAT evidence (2.0.140)
+
+Bulk repair shares the routing/NAT snapshot, interface/peer inventory, and
+conntrack observation. It no longer runs full Diagnostics per peer. A matching
+configuration is reported as `UNCHANGED`, without a service restart. Missing or
+shadowed SNAT alone is added/promoted with an exact tagged rule; promotion uses
+an atomic `iptables-restore --noflush` transaction. Routing drift still uses the
+peer routing service. Mutations recheck identity, enablement and ownership.
+Each result includes its action, detected drift and the first potentially
+intercepting POSTROUTING rule's target/source/interface. No measured timing gain
+on customer servers is claimed.
+
+The `Kernel NAT mappings` row summarizes this peer's observed conntrack reply
+addresses and connection marks, without dumping other flows. This is kernel
+translation evidence, **not an external public-IP probe**. An existing mapping
+to the primary IP can survive routing-unit restarts. A repair now returns FAIL
+if inspected eligible flows still have mappings different from the saved egress,
+even when `configuration_status` is PASS. Missing conntrack tooling/no eligible
+flows remain UNVERIFIED. If the kernel mapping matches the saved IP but the
+client still observes the primary IP, investigate upstream NAT and whether the
+client probe really uses this peer; another service restart cannot establish
+that cause.
+
+For existing servers, install `conntrack` if absent. To explicitly remove only
+selected peers' mismatched default-zone Internet NAT mappings:
+
+```sh
+apt-get install conntrack
+exitflow peer-egress-repair --interface efdc1750e5 --peer-ip 10.245.0.53 --reset-connections
+exitflow peer-egress-repair --all --reset-connections
+```
+
+This option can interrupt the affected TCP/UDP connections. It uses exact
+original peer IP, original public destination, protocol, old reply-destination
+IP and zone 0 selectors. Matching expected mappings, other peers, LAN/DNAT flows, destinations assigned
+to the server itself, and nondefault zones are preserved. No global conntrack flush is used. It is
+never enabled implicitly, including by Diagnostics or periodic reconciliation.
+After resetting, establish a new connection from the client and verify its IP.
+Nondefault zones and unclassified flows require separate review. A failed reset
+or remaining observed mismatch is not reported as repaired.

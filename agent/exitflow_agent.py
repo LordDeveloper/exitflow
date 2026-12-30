@@ -24,7 +24,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from agent import execution, http_service, peer_diagnostics, peer_egress, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
+from agent import execution, http_service, peer_conntrack, peer_diagnostics, peer_egress, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import tempfile
@@ -2196,7 +2196,7 @@ def install_agent(wireguard_only):
     print("Install WireGuard tools, iproute2 and iptables, enable IPv4 forwarding and register systemd exit units.")
     if not wireguard_only:
         print("Build pinned ACCEL-PPP for SSTP. Existing services keep their own configuration.")
-    packages = ["wireguard-tools", "iproute2", "iptables", "ca-certificates", "kmod", "openssl"]
+    packages = ["wireguard-tools", "iproute2", "iptables", "conntrack", "ca-certificates", "kmod", "openssl"]
     build_accel = not wireguard_only and not accel_binary()
     if not wireguard_only:
         packages += ["ppp"]
@@ -2819,47 +2819,82 @@ def tui():
                 input("\nPress Enter to return to the menu...")
 
 
-def repair_peer_egress(interface=None, peer_ip=None, as_json=False):
+def repair_peer_egress(interface=None, peer_ip=None, as_json=False, reset_connections=False):
     interface, peer_ip = peer_diagnostics.select_target(diagnostics_command, ROOT, interface, peer_ip, as_json)
-    result = repair_peer_egress_result(interface, peer_ip)
+    result = repair_peer_egress_result(interface, peer_ip, reset_connections=reset_connections)
     if as_json:
         print(json.dumps(result, indent=2))
     else:
-        print(f"[{result['status']}] Peer {peer_ip}: routing/SNAT rebuild completed; expected egress {result['expected_egress_public_ip']}.")
+        print(f"[{result['status']}] Peer {peer_ip}: {result['action']}; expected egress {result['expected_egress_public_ip']}.")
+        for reason in result["repaired"]:
+            print("Detected drift: " + reason)
         for issue in result["remaining_issues"]:
             print("[FAIL] " + issue)
         print(result["note"])
     return 1 if result["status"] == "FAIL" else 0
 
 
-def repair_peer_egress_result(interface, peer_ip):
-    report = peer_diagnostics.collect(diagnostics_command, ROOT, interface, peer_ip)
-    if report["checks"][0]["status"] != "PASS":
-        raise AgentError("Peer identity or saved egress configuration is invalid; refusing repair.")
-    matches = [n for n in nodes() if n.get("kind") == "peer" and n.get("protocol") == "wireguard" and
-               n.get("parent_id") == interface and n.get("remote") == peer_ip and
-               n.get("client_public_key") == report["public_key"]]
+def repair_peer_egress_result(interface, peer_ip, context=None, reset_connections=False):
+    bulk = context is not None
+    if context is None:
+        context = {"nodes": nodes(), "interfaces": peer_diagnostics.interfaces(diagnostics_command, ROOT),
+                   "hosts": inventory(), "snapshot": peer_egress.snapshot(command), "allowed": {}}
+    if interface not in context["interfaces"]:
+        raise AgentError("The selected interface is not a live managed WireGuard interface.")
+    matches = [n for n in context["nodes"] if n.get("kind") == "peer" and n.get("protocol") == "wireguard" and
+               n.get("parent_id") == interface and n.get("remote") == peer_ip]
     if len(matches) != 1:
         raise AgentError("No unique managed WireGuard peer found; refusing repair.")
     peer = matches[0]
-    if any(n.get("id") != peer["id"] and n.get("table") == peer["table"] for n in nodes()):
+    public_ipv4(peer["address"])
+    if type(peer.get("table")) is not int or not 1 <= peer["table"] <= 4294967295:
+        raise AgentError("Saved peer routing table is invalid; refusing repair.")
+    if any(n.get("id") != peer["id"] and n.get("table") == peer["table"] for n in context["nodes"]):
         raise AgentError("Routing table is shared with another managed node; refusing repair.")
     if peer.get("peer_suspended") or peer.get("activation_pending"):
         raise AgentError("Suspended or pending peers cannot be repaired.")
-    status = service_manager.exit_statuses(command, [peer["id"]]).get(peer["id"], {})
+    status = (context.get("statuses") or service_manager.exit_statuses(command, [peer["id"]])).get(peer["id"], {})
     if not status.get("enabled") or status.get("transitioning"):
         raise AgentError("Peer routing unit is disabled, transitioning or unavailable; refusing repair.")
-    host = next((h for h in inventory() if h["address"] == peer["address"]), None)
+    if interface not in context["allowed"]:
+        context["allowed"][interface] = dict(line.split(None, 1) for line in
+            command("wg", "show", interface, "allowed-ips").stdout.splitlines() if line.strip())
+    peer_egress.verify_identity(command, interface, peer_ip, peer.get("client_public_key"), context["allowed"][interface])
+    host = next((h for h in context["hosts"] if h["address"] == peer["address"]), None)
     if not host:
         raise AgentError("The saved public egress IP is not assigned to this server; no fallback IP will be used.")
     path = wireguard_peer_egress(peer["address"], host)
-    before = peer_egress.assess(peer_egress.snapshot(command), peer, path)
+    before = peer_egress.assess(context["snapshot"], peer, path)
     if before["blockers"]:
         raise AgentError(" ".join(before["blockers"]))
-    # Use existing ExecStopPost/ExecStart ownership cleanup, never flush tables,
-    # restart the shared WireGuard parent, or clear unrelated conntrack entries.
-    service(peer, "restart")
-    after = peer_egress.assess(peer_egress.snapshot(command), peer, path)
+    action = "unchanged"
+    if before["drift"]:
+        # Cache only the inspection pass. Recheck identity, enablement and ownership
+        # before any mutation so concurrent edits cannot authorize a stale repair.
+        if bulk:
+            fresh = nodes()
+            if next((n for n in fresh if n.get("id") == peer["id"]), None) != peer or any(
+                    n.get("id") != peer["id"] and n.get("table") == peer["table"] for n in fresh):
+                raise AgentError("Peer metadata changed during bulk repair; retry this peer.")
+            status = service_manager.exit_statuses(command, [peer["id"]]).get(peer["id"], {})
+            if not status.get("enabled") or status.get("transitioning"):
+                raise AgentError("Peer unit state changed during bulk repair; retry this peer.")
+            peer_egress.verify_identity(command, interface, peer_ip, peer["client_public_key"])
+            if host not in inventory():
+                raise AgentError("Saved public IP assignment changed during bulk repair; refusing repair.")
+            before = peer_egress.assess(peer_egress.snapshot(command), peer, path)
+            if before["blockers"]:
+                raise AgentError(" ".join(before["blockers"]))
+        if before["drift"]:
+            nat_only = all("SNAT" in reason or "POSTROUTING" in reason for reason in before["drift"])
+            if nat_only:
+                peer_egress.ensure_snat(command, peer, path)
+                action = "snat_updated"
+            else:
+                service(peer, "restart")
+                action = "routing_unit_restarted"
+            context["snapshot"] = peer_egress.snapshot(command)
+    after = peer_egress.assess(context["snapshot"], peer, path)
     fib = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", peer_ip,
                              "iif", interface).stdout)
     valid = (bool(fib) and fib[0].get("dev") == path["interface"] and
@@ -2867,24 +2902,67 @@ def repair_peer_egress_result(interface, peer_ip):
     issues = after["blockers"] + after["drift"]
     if not valid:
         issues.append("Forwarded FIB lookup still differs; inspect earlier policy rules or packet marks.")
-    result = {"status": "FAIL" if issues else "PASS", "wireguard_interface": interface, "peer_ip": peer_ip,
-              "expected_egress_public_ip": peer["address"], "outbound_interface": path["interface"],
-              "repaired": before["drift"], "remaining_issues": issues,
-              "actual_egress_public_ip": "Unverified",
-              "note": "Routing/SNAT configuration checked; actual egress still needs a live-peer probe. "
-                      "Existing connections can retain old NAT mappings; reconnect the selected client."}
-    return result
+    configuration_status = "FAIL" if issues else "PASS"
+    observation = context.get("conntrack", {}).get(peer_ip)
+    if observation is None:
+        observation = peer_conntrack.read(diagnostics_command, [peer_ip])[peer_ip]
+    observation = peer_conntrack.exclude_local(observation, [h["address"] for h in context["hosts"]])
+    conntrack_before = peer_conntrack.summary(observation, peer_ip, peer["address"])
+    reset_groups = 0
+    if reset_connections:
+        if not observation["available"]:
+            issues.append("conntrack is unavailable; install conntrack and check permissions before using --reset-connections.")
+        elif configuration_status == "PASS" and conntrack_before["mismatched_flows"]:
+            # Refuse source-address ambiguity across managed peers before deleting flows.
+            fresh = nodes()
+            if sum(n.get("remote") == peer_ip for n in fresh) != 1:
+                raise AgentError("Peer source IP is shared; refusing conntrack reset.")
+            if next((n for n in fresh if n.get("id") == peer["id"]), None) != peer:
+                raise AgentError("Peer metadata changed; refusing conntrack reset.")
+            state_now = service_manager.exit_statuses(command, [peer["id"]]).get(peer["id"], {})
+            if not state_now.get("enabled") or state_now.get("transitioning"):
+                raise AgentError("Peer unit state changed; refusing conntrack reset.")
+            peer_egress.verify_identity(command, interface, peer_ip, peer["client_public_key"])
+            local_addresses = peer_conntrack.local_addresses(command)
+            observation = peer_conntrack.exclude_local(observation, local_addresses)
+            reset_groups = peer_conntrack.reset_mismatched(command, observation, peer_ip, peer["address"])
+            observation = peer_conntrack.exclude_local(peer_conntrack.read(diagnostics_command, [peer_ip])[peer_ip], local_addresses)
+            if not observation["available"]:
+                issues.append("Conntrack reset was requested but its post-reset state could not be verified.")
+            if reset_groups:
+                action = "conntrack_reset" if action == "unchanged" else action + "+conntrack_reset"
+    conntrack_after = peer_conntrack.summary(observation, peer_ip, peer["address"])
+    if conntrack_after["mismatched_flows"]:
+        issues.append("Kernel conntrack still contains NAT mappings different from the expected egress. " +
+                      ("Mappings remain after reset; review current NAT/marking rules and nondefault zones." if reset_connections else
+                       "Use --reset-connections to remove only this peer's mismatched default-zone Internet flows, then retest from the client."))
+    return {"status": "FAIL" if issues else "PASS", "configuration_status": configuration_status,
+            "conntrack_before": conntrack_before, "conntrack_after": conntrack_after, "reset_connection_groups": reset_groups,
+            "wireguard_interface": interface, "peer_ip": peer_ip,
+            "expected_egress_public_ip": peer["address"], "outbound_interface": path["interface"], "action": action,
+            "repaired": before["drift"] if action != "unchanged" else [],
+            "pre_repair_evidence": before.get("evidence", []), "remaining_issues": issues,
+            "actual_egress_public_ip": "Unverified",
+            "note": "Configuration check only; actual egress requires a live-peer probe. "
+                    "Old conntrack NAT mappings can persist after repair; establish new client connections."}
 
 
-def repair_all_peer_egress(interface=None, as_json=False):
+def repair_all_peer_egress(interface=None, as_json=False, reset_connections=False):
     live = peer_diagnostics.interfaces(diagnostics_command, ROOT)
     if interface and interface not in live:
         raise AgentError("The selected interface is not a live ExitFlow-managed WireGuard interface.")
-    selected = [n for n in nodes() if n.get("kind") == "peer" and n.get("protocol") == "wireguard"
+    current_nodes = nodes()
+    selected = [n for n in current_nodes if n.get("kind") == "peer" and n.get("protocol") == "wireguard"
                 and (not interface or n.get("parent_id") == interface)]
     if not selected:
         raise AgentError("No managed WireGuard peers found for bulk repair.")
     statuses = service_manager.exit_statuses(command, [n["id"] for n in selected])
+    context = {"nodes": current_nodes, "interfaces": live, "hosts": inventory(), "statuses": statuses,
+               "snapshot": None, "allowed": {}}
+    eligible_ips = [n["remote"] for n in selected if n.get("remote") and not n.get("peer_suspended") and
+                    not n.get("activation_pending") and statuses.get(n["id"], {}).get("enabled") and
+                    not statuses.get(n["id"], {}).get("transitioning")]
+    context["conntrack"] = peer_conntrack.read(diagnostics_command, eligible_ips) if eligible_ips else {}
     results = []
     for peer in selected:
         execution.check()
@@ -2898,18 +2976,27 @@ def repair_all_peer_egress(interface=None, as_json=False):
             row.update(status="FAIL", reason="Managed parent WireGuard interface is not live.")
         else:
             try:
-                row.update(repair_peer_egress_result(peer["parent_id"], peer.get("remote", "")))
-                row["reason"] = "; ".join(row["remaining_issues"]) or "Routing/SNAT rebuilt and configuration checks passed."
+                if context["snapshot"] is None:
+                    context["snapshot"] = peer_egress.snapshot(command)
+                row.update(repair_peer_egress_result(peer["parent_id"], peer.get("remote", ""), context, reset_connections=reset_connections))
+                row["reason"] = "; ".join(row["remaining_issues"]) or (
+                    "UNCHANGED: static configuration matches; actual IP/conntrack unverified." if row["action"] == "unchanged" else
+                    row["action"] + ": " + "; ".join(row["repaired"]))
+                if row.get("reset_connection_groups"):
+                    row["reason"] += f" Reset {row['reset_connection_groups']} mismatched conntrack groups."
+                evidence = row.get("pre_repair_evidence", [])
+                if evidence and row["action"] != "unchanged":
+                    row["reason"] += f" Earlier target={evidence[0]['target']} source={evidence[0]['source']} out={evidence[0]['outbound_interface']}."
             except (AgentError, OSError, ValueError, RuntimeError) as exc:
                 row.update(status="FAIL", reason=str(exc))
         results.append(row)
         if not as_json:
-            reason = "".join(c if c.isprintable() else " " for c in row["reason"])[:180]
+            reason = "".join(c if c.isprintable() else " " for c in row["reason"])[:320]
             print(f"[{row['status']}] {row['wireguard_interface']} / {row['peer_ip']} -> {row['expected_egress_public_ip']}: {reason}", flush=True)
     counts = {name.lower(): sum(r["status"] == name for r in results) for name in ("PASS", "FAIL", "SKIPPED")}
     summary = {"status": "FAIL" if counts["fail"] else "WARN" if counts["skipped"] else "PASS",
                "counts": counts, "peers": results,
-               "note": "Only selected enabled peer routing units are rebuilt, sequentially. Actual egress remains Unverified. "
+               "note": "Healthy peers are not restarted. NAT-only drift uses a targeted SNAT transaction; routing units restart only for routing drift. Actual egress remains Unverified. "
                        "Existing flows can retain old NAT mappings; establish new client connections."}
     if as_json:
         print(json.dumps(summary, indent=2))
@@ -2933,6 +3020,7 @@ def main():
                         help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
     parser.add_argument("--interface", help="Managed WireGuard interface for peer diagnostics or egress repair")
+    parser.add_argument("--reset-connections", action="store_true", help="Explicitly reset only selected peers mismatched conntrack NAT mappings; existing connections may be interrupted")
     parser.add_argument("--all", action="store_true", help="Repair all managed WireGuard peers, optionally limited by --interface")
     parser.add_argument("--peer-ip", help="Internal peer IPv4 address")
     parser.add_argument("--json", action="store_true", help="Machine-readable peer diagnostics or egress repair result")
@@ -2943,12 +3031,14 @@ def main():
     try:
         require_root()
         action = args.command
+        if args.reset_connections and action != "peer-egress-repair":
+            raise AgentError("--reset-connections is only valid for peer-egress-repair.")
         if args.all and (action != "peer-egress-repair" or args.peer_ip):
             raise AgentError("--all is only valid for peer-egress-repair and cannot be combined with --peer-ip.")
         if action == "peer-egress-repair" and args.all:
-            return repair_all_peer_egress(args.interface, args.json)
+            return repair_all_peer_egress(args.interface, args.json, True) if args.reset_connections else repair_all_peer_egress(args.interface, args.json)
         elif action == "peer-egress-repair":
-            return repair_peer_egress(args.interface, args.peer_ip, args.json)
+            return repair_peer_egress(args.interface, args.peer_ip, args.json, True) if args.reset_connections else repair_peer_egress(args.interface, args.peer_ip, args.json)
         elif action == "peer-diagnostics":
             peer_diagnostics.cli(diagnostics_command, ROOT, args.interface, args.peer_ip, args.json)
         elif action is None:

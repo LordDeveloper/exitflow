@@ -704,6 +704,23 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.child_nodes(first["id"]), [])
         self.assertEqual(sum(call.args[:2] == ("wg", "genkey") for call in command.call_args_list), 1)
 
+    def test_wireguard_defaults_are_one_second_on_agent_and_client_and_allow_zero_override(self):
+        command = self.provisioning_host()
+        parent = self.create_server_interface()
+        peer = agent.operate({"action": "create", "parent_id": parent["id"], "protocol": "wireguard",
+                              "label": "Keepalive peer", **self.addresses[0]})
+        self.assertEqual(agent.read_node(parent["id"])["keepalive"], 1)
+        self.assertEqual(agent.read_node(peer["id"])["keepalive"], 1)
+        config = agent.operate({"action": "export", "id": peer["id"]})["config"]
+        self.assertIn("PersistentKeepalive = 1\n", config)
+        server_config = agent.node_dir(parent) / (parent["id"] + ".conf")
+        self.assertIn("PersistentKeepalive = 1\n", server_config.read_text())
+        self.assertTrue(any("persistent-keepalive" in call.args and call.args[-1] == "1"
+                            for call in command.call_args_list))
+        agent.operate({"action": "update", "id": peer["id"], "keepalive": 0})
+        self.assertIn("PersistentKeepalive = 0\n", agent.operate({"action": "export", "id": peer["id"]})["config"])
+        self.assertIn("PersistentKeepalive = 0\n", server_config.read_text())
+
     def test_suspending_peer_detaches_membership_and_start_reloads_inherited_defaults(self):
         command = self.provisioning_host()
         parent = self.create_server_interface()

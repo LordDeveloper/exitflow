@@ -71,7 +71,7 @@ runtime.parseExitConfig = function parseExitConfig(text, requirePrivateKey = tru
         }
         settings[property] = value;
     }
-    const keepalive = peer.get('persistentkeepalive') ?? '0';
+    const keepalive = peer.get('persistentkeepalive') ?? '1';
     if (!/^\d{1,5}$/.test(keepalive) || Number(keepalive) > 65535) {
         throw new Error('PersistentKeepalive نامعتبر است.');
     }

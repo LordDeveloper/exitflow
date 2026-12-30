@@ -159,7 +159,7 @@ function TunnelForm({ controller, open, close }: { controller: TunnelController;
             <small>{managedPeer ? 'خالی: از نود به ارث می‌رسد.' : sstp ? 'در SSTP از IPv4 منطبق با گواهی سرور استفاده کنید.' : 'آدرس یا نام میزبان سرور تونل.'}</small>
           </label>
           {input('endpoint_port', 'پورت Endpoint اتصال CHR', { type: 'number', min: 1, max: 65535, placeholder: defaults ? String(defaults.port) : 'پورت شنود نود' })}
-          {input('keepalive', 'Persistent Keepalive (ثانیه)', { type: 'number', min: sstp ? 5 : 0, max: sstp ? 3600 : 65535, placeholder: String(defaults?.keepalive ?? (sstp ? 60 : 25)) })}
+          {input('keepalive', 'Persistent Keepalive (ثانیه)', { type: 'number', min: sstp ? 5 : 0, max: sstp ? 3600 : 65535, placeholder: String(defaults?.keepalive ?? (sstp ? 60 : 1)) })}
         </>}
         {(!managedPeer || sstp) && input('port', 'پورت شنود سرور', { type: 'number', min: 1, max: 65535, placeholder: 'انتخاب خودکار پورت آزاد' })}
         {!target && input('mtu', 'MTU', { type: 'number', min: 1280, max: 1500, placeholder: 'مقدار مناسب پروتکل' })}

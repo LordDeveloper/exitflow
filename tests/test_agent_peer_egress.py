@@ -196,6 +196,74 @@ class PeerEgressTests(unittest.TestCase):
         self.assertEqual(len(self.assess()["blockers"]), 2)
 
 
+class BulkPeerEgressTests(unittest.TestCase):
+    def setUp(self):
+        self.peers = [dict(id=f"ef{i:08x}", kind="peer", protocol="wireguard", parent_id="ef00000001",
+                           remote=f"10.245.0.{i}", address=f"8.8.4.{i}") for i in range(2, 6)]
+        self.statuses = {p["id"]: dict(enabled=True, active=True) for p in self.peers}
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(agent, "nodes", return_value=self.peers))
+        stack.enter_context(patch.object(agent.peer_diagnostics, "interfaces", return_value=["ef00000001", "ef00000009"]))
+        stack.enter_context(patch.object(agent.service_manager, "exit_statuses", return_value=self.statuses))
+        self.repair = stack.enter_context(patch.object(agent, "repair_peer_egress_result"))
+        self.repair.side_effect = lambda interface, ip: dict(status="PASS", remaining_issues=[], actual_egress_public_ip="Unverified")
+        self.output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_bulk_repairs_all_eligible_peers_without_prompt_and_returns_one_json(self):
+        with patch("builtins.input", side_effect=AssertionError("Bulk mode must not prompt")):
+            self.assertEqual(agent.repair_all_peer_egress(as_json=True), 0)
+        result = json.loads(self.output.getvalue())
+        self.assertEqual(result["counts"], {"pass": 4, "fail": 0, "skipped": 0})
+        self.assertEqual(self.repair.call_count, 4)
+        self.assertTrue(all(p["actual_egress_public_ip"] == "Unverified" for p in result["peers"]))
+
+    def test_one_peer_failure_does_not_stop_remaining_repairs(self):
+        self.repair.side_effect = [agent.AgentError("foreign rule"), dict(status="PASS", remaining_issues=[]),
+                                   dict(status="FAIL", remaining_issues=["FIB differs"]), dict(status="PASS", remaining_issues=[])]
+        self.assertEqual(agent.repair_all_peer_egress(as_json=True), 1)
+        result = json.loads(self.output.getvalue())
+        self.assertEqual(result["counts"], {"pass": 2, "fail": 2, "skipped": 0})
+        self.assertEqual(result["peers"][0]["reason"], "foreign rule")
+        self.assertEqual(self.repair.call_count, 4)
+
+    def test_suspended_disabled_pending_and_transitioning_peers_are_skipped(self):
+        self.peers[0]["peer_suspended"] = True
+        self.peers[1]["activation_pending"] = True
+        self.statuses[self.peers[2]["id"]]["enabled"] = False
+        self.statuses[self.peers[3]["id"]]["transitioning"] = True
+        self.assertEqual(agent.repair_all_peer_egress(as_json=True), 1)
+        self.repair.assert_not_called()
+        self.assertEqual(json.loads(self.output.getvalue())["counts"]["skipped"], 4)
+
+    def test_interface_scope_excludes_other_interfaces_and_non_wireguard_nodes(self):
+        self.peers[1]["parent_id"] = "ef00000009"
+        self.peers[2]["protocol"] = "sstp"
+        self.peers[3]["kind"] = "interface"
+        self.assertEqual(agent.repair_all_peer_egress("ef00000001", True), 0)
+        self.repair.assert_called_once_with("ef00000001", "10.245.0.2")
+        self.assertEqual(len(json.loads(self.output.getvalue())["peers"]), 1)
+
+    def test_bulk_cli_dispatch(self):
+        with patch.object(agent, "require_root"), patch.object(agent, "repair_all_peer_egress", return_value=0) as bulk, \
+             patch("sys.argv", ["exitflow", "peer-egress-repair", "--all", "--json"]):
+            self.assertEqual(agent.main(), 0)
+        bulk.assert_called_once_with(None, True)
+
+    def test_all_and_peer_ip_are_rejected_before_any_repairs(self):
+        with patch.object(agent, "require_root"), patch("sys.argv", ["exitflow", "peer-egress-repair", "--all", "--peer-ip", "10.245.0.2", "--json"]):
+            self.assertEqual(agent.main(), 1)
+        self.repair.assert_not_called()
+        self.assertIn("cannot be combined", json.loads(self.output.getvalue())["error"])
+
+    def test_interrupt_stops_instead_of_continuing_to_other_peers(self):
+        self.repair.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            agent.repair_all_peer_egress(as_json=True)
+        self.assertEqual(self.repair.call_count, 1)
+
+
+
 class PeerEgressWatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_idle_monitor_checks_firewall_drift_and_cleans_up_on_cancel(self):
         import asyncio

@@ -103,7 +103,7 @@ runtime.saveInterfacePeer = async function saveInterfacePeer(target, wireguardPe
                 throw new Error('Allowed IPها با peer دیگری روی این اینترفیس هم‌پوشانی دارند.');
             }
         }
-        const keepalive = String(data.get('persistent-keepalive') || '0');
+        const keepalive = String(data.get('persistent-keepalive') ?? '1');
         if (!/^\d{1,5}$/.test(keepalive) || Number(keepalive) > 65535) throw new Error('Persistent Keepalive نامعتبر است.');
         const patch = { 'public-key': key, 'endpoint-address': endpoint.replace(/^\[|\]$/g, ''), 'endpoint-port': port,
             'allowed-address': [...new Set(allowed)].join(','), 'persistent-keepalive': keepalive + 's',

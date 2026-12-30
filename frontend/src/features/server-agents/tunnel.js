@@ -73,7 +73,7 @@ export function createTunnelProvisioning(context) {
         return { addresses: draft.addresses.map(row => ({ ...row, needsEndpoint: !sstpPublicIp(row.address) })), total,
             available, used: total - available,
             defaults: draft.parent ? { endpoint: draft.parent.endpoint, port: draft.parent.endpoint_port || draft.parent.port,
-                keepalive: draft.parent.keepalive ?? 25 } : undefined,
+                keepalive: draft.parent.keepalive ?? 1 } : undefined,
             hint: inventory.sstp === false && draft.protocol === 'sstp'
             ? 'SSTP روی این سرور نصب نشده است؛ نصب سرور را با پشتیبانی SSTP تکمیل کنید.'
             : available ? 'برای هر IP فقط یک peer ساخته می‌شود؛ کارت شبکهٔ پیشنهادی سرور نیز کنار آن نمایش داده می‌شود.'

@@ -9,7 +9,7 @@ export function PeerFields({ peer, prefix = '', managed = false }: { peer?: Rout
     <label dir="ltr">Endpoint address<input name={key('endpoint-address')} defaultValue={peer?.['endpoint-address'] || ''} dir="ltr" /></label>
     <label dir="ltr">Endpoint port<input name={key('endpoint-port')} defaultValue={peer?.['endpoint-port'] || '0'} type="number" min="0" max="65535" /></label>
     <label className="interface-wide tunnel-wide" dir="ltr">Allowed IPs<textarea name={key('allowed-address')} defaultValue={peer?.['allowed-address'] || ''} readOnly={Boolean(peer?.comment?.match(/^ExitFlow peer ef[0-9a-f]{8} SNAT /))} dir="ltr" rows={2} required /></label>
-    <label dir="ltr">Persistent Keepalive (seconds)<input name={key('persistent-keepalive')} defaultValue={peer?.keepaliveSeconds || '0'} type="number" min="0" max="65535" required /></label>
+    <label dir="ltr">Persistent Keepalive (seconds)<input name={key('persistent-keepalive')} defaultValue={peer?.keepaliveSeconds ?? '1'} type="number" min="0" max="65535" required /></label>
     <label className="interface-checkbox"><input name={key('disabled')} type="checkbox" defaultChecked={['yes', 'true'].includes(peer?.disabled || '')} /> غیرفعال</label>
   </div>;
 }

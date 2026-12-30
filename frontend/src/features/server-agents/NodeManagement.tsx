@@ -647,7 +647,7 @@ function NameEditDialog({ node, server, session, unavailable, close, saved }: {
         const keepalive = Number(data.get('keepalive'));
         if (endpoint !== node.endpoint) changes.endpoint = endpoint;
         if (port !== String(node.endpoint_port ?? '')) changes.endpoint_port = port ? Number(port) : null;
-        if (keepalive !== (node.keepalive ?? 25)) changes.keepalive = keepalive;
+        if (keepalive !== (node.keepalive ?? 1)) changes.keepalive = keepalive;
         if (node.protocol === 'wireguard' && node.wg_optimization) {
           const settings = networkOptimization(Object.fromEntries(data));
           if (settings.mss_enabled !== (node.mss_enabled ?? false)) changes.mss_enabled = settings.mss_enabled;
@@ -714,7 +714,7 @@ function NameEditDialog({ node, server, session, unavailable, close, saved }: {
           <label>پورت پیش‌فرض Endpoint<input name="endpoint_port" dir="ltr" type="number" min={1} max={65535}
             defaultValue={node.endpoint_port} placeholder={String(node.port)} /></label>
           <label>Persistent Keepalive پیش‌فرض (ثانیه)<input name="keepalive" dir="ltr" type="number" min={0} max={65535}
-            defaultValue={node.keepalive ?? 25} required /></label>
+            defaultValue={node.keepalive ?? 1} required /></label>
           <p className="muted">این پیش‌فرض‌ها هنگام ساخت، شروع یا ریستارت روی Peerهایی که از نود ارث می‌برند اعمال می‌شوند.</p>
           {node.protocol === 'wireguard' && <>
             <NetworkOptimizationFields showProfiles={node.optimization_profile !== undefined} settings={node} disabled={busy || Boolean(unavailable) || !node.wg_optimization} />

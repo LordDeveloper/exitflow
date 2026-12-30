@@ -38,6 +38,7 @@ UNIT = "exitflow-exit@"
 ACCEL = Path("/opt/exitflow-accel-ppp")
 ACCEL_COMMIT = "d80cdc61e82f7beb578f6c8232644f508ec95bb5"
 SYSCTL = Path("/etc/sysctl.d/90-exitflow-agent.conf")
+WIREGUARD_KEEPALIVE = 1
 PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
 
 
@@ -538,7 +539,8 @@ def configure_wireguard_parent(node):
         if peer.get("peer_suspended"):
             continue
         lines.extend(["[Peer]", f"PublicKey = {peer['client_public_key']}",
-                      f"PresharedKey = {peer['preshared_key']}", f"AllowedIPs = {peer['remote']}/32", ""])
+                      f"PresharedKey = {peer['preshared_key']}", f"AllowedIPs = {peer['remote']}/32",
+                      f"PersistentKeepalive = {effective_wireguard_peer(peer, node)['keepalive']}", ""])
     write(directory / (node["id"] + ".conf"), "\n".join(lines))
 
 
@@ -549,13 +551,14 @@ def sync_wireguard_peer(parent, peer, remove=False):
     if remove:
         args.append("remove")
     else:
-        args += ["preshared-key", "/dev/stdin", "allowed-ips", peer["remote"] + "/32"]
+        args += ["preshared-key", "/dev/stdin", "allowed-ips", peer["remote"] + "/32",
+                 "persistent-keepalive", str(effective_wireguard_peer(peer, parent)["keepalive"])]
     command(*args, data=(peer.get("preshared_key", "") + "\n") if not remove else None)
 
 
 def peer_defaults(parent):
     return {"endpoint": parent["endpoint"], "endpoint_port": parent.get("endpoint_port") or parent["port"],
-            "keepalive": parent.get("keepalive", 25)}
+            "keepalive": parent.get("keepalive", WIREGUARD_KEEPALIVE)}
 
 
 def remember_peer_overrides(parent, peer):
@@ -623,7 +626,7 @@ def create_server_interface(data):
     endpoint = endpoint_address(data.get("endpoint") or selected["address"])
     port = select_port(current, "wireguard", selected["address"], endpoint, data.get("port"))
     endpoint_port = exit_port(data["endpoint_port"]) if "endpoint_port" in data else None
-    keepalive = persistent_keepalive(data.get("keepalive", 25))
+    keepalive = persistent_keepalive(data.get("keepalive", WIREGUARD_KEEPALIVE))
     check_server_interface_conflict(current, selected["address"], port)
     pool = select_interface_pool(current)
     node_id = "ef" + secrets.token_hex(4)
@@ -717,7 +720,7 @@ def create_server_peer(data):
     preshared = command("wg", "genpsk").stdout.strip()
     endpoint = endpoint_address(data.get("endpoint") or parent["endpoint"])
     endpoint_port = exit_port(data.get("endpoint_port") or data.get("port") or parent.get("endpoint_port") or parent["port"])
-    keepalive = persistent_keepalive(data.get("keepalive", parent.get("keepalive", 25)))
+    keepalive = persistent_keepalive(data.get("keepalive", parent.get("keepalive", WIREGUARD_KEEPALIVE)))
     allowed_mode = data.get("allowed_mode", "internet")
     if allowed_mode not in ("node", "internet"):
         raise AgentError("Choose node-only or internet routing.")
@@ -766,7 +769,7 @@ PublicKey = {parent.get('public_key', '')}
 PresharedKey = {node['preshared_key']}
 Endpoint = {endpoint}:{node['endpoint_port']}
 AllowedIPs = {allowed}
-PersistentKeepalive = {node.get('keepalive', 25)}
+PersistentKeepalive = {node.get('keepalive', WIREGUARD_KEEPALIVE)}
 """
 
 
@@ -917,6 +920,8 @@ def create_node(data):
             "endpoint": endpoint, "protocol": proto, "port": port, "pool": str(pool),
             "local": local, "remote": remote, "gateway": route[0].get("gateway", ""),
             "table": table, **{key: value for key, value in fields.items() if key not in {"username", "password"}}}
+    if proto == "wireguard":
+        node["keepalive"] = persistent_keepalive(data.get("keepalive", WIREGUARD_KEEPALIVE))
     if parent_id:
         node.update(kind="peer", parent_id=parent_id, keepalive=identity["keepalive"],
                     sstp_overrides=data["sstp_overrides"],
@@ -979,6 +984,7 @@ Table = off
 PublicKey = {client_public}
 PresharedKey = {shared}
 AllowedIPs = {node['remote']}/32
+PersistentKeepalive = {node.get('keepalive', WIREGUARD_KEEPALIVE)}
 """)
     write(directory / "client.conf", f"""[Interface]
 {client_private}Address = {node.get('client_address', node['remote'] + '/32')}
@@ -990,7 +996,7 @@ PublicKey = {server_public}
 PresharedKey = {shared}
 Endpoint = {node['endpoint']}:{node['port']}
 AllowedIPs = 0.0.0.0/0
-PersistentKeepalive = 25
+PersistentKeepalive = {node.get('keepalive', WIREGUARD_KEEPALIVE)}
 """)
 
 
@@ -1606,6 +1612,9 @@ def update_node(node, settings):
             elif parent or updated.get("allowed_mode") != node.get("allowed_mode"):
                 configure_wireguard_peer(updated)
             save_node(updated)
+            if parent and "keepalive" in settings:
+                # Persist the same interval applied by wg set, including an explicit 0.
+                configure_wireguard_parent(parent)
         return public(updated)
     if not settings or set(settings) - {"label", "port", "endpoint", "enabled"}:
         raise AgentError("Only label, port, endpoint, and enabled can be updated.")
@@ -2559,7 +2568,7 @@ def manage_peer(peer):
                 for key, label, default in (
                     ("label", "Name", ""), ("endpoint", "Endpoint", ""),
                     ("endpoint_port", "Endpoint port", peer["port"]),
-                    ("keepalive", "Persistent keepalive", 25),
+                    ("keepalive", "Persistent keepalive", WIREGUARD_KEEPALIVE),
                 ):
                     value = input(f"{label} [{peer.get(key, default)}]: ").strip()
                     if value:
@@ -2812,6 +2821,18 @@ def tui():
 
 def repair_peer_egress(interface=None, peer_ip=None, as_json=False):
     interface, peer_ip = peer_diagnostics.select_target(diagnostics_command, ROOT, interface, peer_ip, as_json)
+    result = repair_peer_egress_result(interface, peer_ip)
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"[{result['status']}] Peer {peer_ip}: routing/SNAT rebuild completed; expected egress {result['expected_egress_public_ip']}.")
+        for issue in result["remaining_issues"]:
+            print("[FAIL] " + issue)
+        print(result["note"])
+    return 1 if result["status"] == "FAIL" else 0
+
+
+def repair_peer_egress_result(interface, peer_ip):
     report = peer_diagnostics.collect(diagnostics_command, ROOT, interface, peer_ip)
     if report["checks"][0]["status"] != "PASS":
         raise AgentError("Peer identity or saved egress configuration is invalid; refusing repair.")
@@ -2852,14 +2873,50 @@ def repair_peer_egress(interface=None, peer_ip=None, as_json=False):
               "actual_egress_public_ip": "Unverified",
               "note": "Routing/SNAT configuration checked; actual egress still needs a live-peer probe. "
                       "Existing connections can retain old NAT mappings; reconnect the selected client."}
+    return result
+
+
+def repair_all_peer_egress(interface=None, as_json=False):
+    live = peer_diagnostics.interfaces(diagnostics_command, ROOT)
+    if interface and interface not in live:
+        raise AgentError("The selected interface is not a live ExitFlow-managed WireGuard interface.")
+    selected = [n for n in nodes() if n.get("kind") == "peer" and n.get("protocol") == "wireguard"
+                and (not interface or n.get("parent_id") == interface)]
+    if not selected:
+        raise AgentError("No managed WireGuard peers found for bulk repair.")
+    statuses = service_manager.exit_statuses(command, [n["id"] for n in selected])
+    results = []
+    for peer in selected:
+        execution.check()
+        status = statuses.get(peer["id"], {})
+        row = {"peer_id": peer["id"], "wireguard_interface": peer.get("parent_id"),
+               "peer_ip": peer.get("remote"), "expected_egress_public_ip": peer.get("address"),
+               "actual_egress_public_ip": "Unverified"}
+        if peer.get("peer_suspended") or peer.get("activation_pending") or not status.get("enabled") or status.get("transitioning"):
+            row.update(status="SKIPPED", reason="Peer is suspended, pending, disabled, transitioning, or its unit status is unavailable.")
+        elif peer.get("parent_id") not in live:
+            row.update(status="FAIL", reason="Managed parent WireGuard interface is not live.")
+        else:
+            try:
+                row.update(repair_peer_egress_result(peer["parent_id"], peer.get("remote", "")))
+                row["reason"] = "; ".join(row["remaining_issues"]) or "Routing/SNAT rebuilt and configuration checks passed."
+            except (AgentError, OSError, ValueError, RuntimeError) as exc:
+                row.update(status="FAIL", reason=str(exc))
+        results.append(row)
+        if not as_json:
+            reason = "".join(c if c.isprintable() else " " for c in row["reason"])[:180]
+            print(f"[{row['status']}] {row['wireguard_interface']} / {row['peer_ip']} -> {row['expected_egress_public_ip']}: {reason}", flush=True)
+    counts = {name.lower(): sum(r["status"] == name for r in results) for name in ("PASS", "FAIL", "SKIPPED")}
+    summary = {"status": "FAIL" if counts["fail"] else "WARN" if counts["skipped"] else "PASS",
+               "counts": counts, "peers": results,
+               "note": "Only selected enabled peer routing units are rebuilt, sequentially. Actual egress remains Unverified. "
+                       "Existing flows can retain old NAT mappings; establish new client connections."}
     if as_json:
-        print(json.dumps(result, indent=2))
+        print(json.dumps(summary, indent=2))
     else:
-        print(f"[{result['status']}] Peer {peer_ip}: routing/SNAT rebuild completed; expected egress {peer['address']}.")
-        for issue in issues:
-            print("[FAIL] " + issue)
-        print(result["note"])
-    return 1 if issues else 0
+        print(f"Bulk repair: {counts['pass']} PASS, {counts['fail']} FAIL, {counts['skipped']} SKIPPED.")
+        print(summary["note"])
+    return 1 if counts["fail"] or not counts["pass"] else 0
 
 
 def diagnostics_command(*args, **kwargs):
@@ -2876,6 +2933,7 @@ def main():
                         help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
     parser.add_argument("--interface", help="Managed WireGuard interface for peer diagnostics or egress repair")
+    parser.add_argument("--all", action="store_true", help="Repair all managed WireGuard peers, optionally limited by --interface")
     parser.add_argument("--peer-ip", help="Internal peer IPv4 address")
     parser.add_argument("--json", action="store_true", help="Machine-readable peer diagnostics or egress repair result")
     parser.add_argument("--wireguard-only", action="store_true")
@@ -2885,7 +2943,11 @@ def main():
     try:
         require_root()
         action = args.command
-        if action == "peer-egress-repair":
+        if args.all and (action != "peer-egress-repair" or args.peer_ip):
+            raise AgentError("--all is only valid for peer-egress-repair and cannot be combined with --peer-ip.")
+        if action == "peer-egress-repair" and args.all:
+            return repair_all_peer_egress(args.interface, args.json)
+        elif action == "peer-egress-repair":
             return repair_peer_egress(args.interface, args.peer_ip, args.json)
         elif action == "peer-diagnostics":
             peer_diagnostics.cli(diagnostics_command, ROOT, args.interface, args.peer_ip, args.json)

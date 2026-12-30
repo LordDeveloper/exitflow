@@ -95,3 +95,37 @@ ownership conflicts are logged for review rather than overwritten.
 No live customer server is modified by publishing this code. Upgrade the Agent
 on the target server to use recovery and the repair command. A repair can briefly
 interrupt the selected peer's traffic while its routing service is rebuilt.
+
+## Repair all managed peers
+
+```sh
+exitflow peer-egress-repair --all
+exitflow peer-egress-repair --all --interface efdc1750e5
+exitflow peer-egress-repair --all --json
+```
+
+Bulk mode does not prompt and cannot be combined with `--peer-ip`. It rebuilds
+eligible managed WireGuard peer routing services sequentially, with the same
+identity, public-address, routing-ownership and post-repair checks as single-peer
+mode. A failure is reported for that peer and the remaining peers are still
+processed. Disabled, suspended, pending and transitioning peers are SKIPPED;
+they are never enabled by bulk repair. An enabled peer with a missing parent
+interface is reported as FAIL. Foreign tables/rules are preserved.
+
+The output has one result per peer and PASS/FAIL/SKIPPED counts. JSON is one
+summary object, not multiple concatenated JSON responses. Exit code 1 means at
+least one failure or no successfully processed peers; intentional skips alongside
+successful repairs produce WARN with exit code 0. Interrupting stops further
+repairs. Each repair can briefly interrupt that peer's traffic. Actual public IP
+remains Unverified, and established flows can retain their old NAT mapping.
+
+## WireGuard Keepalive defaults
+
+New WireGuard configurations default to **1 second** in both the client profile
+and the Agent's server peer configuration. Live peer synchronization sets the
+same server interval; the dashboard uses the same default. Explicit stored
+values, including 0 (off), remain valid and are preserved. SSTP intervals are
+unchanged. Existing client profiles must be updated/reimported to change their
+client-side interval; changing the server does not remotely rewrite a client.
+Keepalive maintains NAT state during idle periods; it does not guarantee reduced
+packet loss or repair routing/SNAT problems.

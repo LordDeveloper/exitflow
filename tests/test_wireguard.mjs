@@ -2227,3 +2227,27 @@ test('client feedback ignores incomplete samples and temporary loss of MAC or pr
   update([], 1, 210000);
   assert.deepEqual(events, [[row.ip, false]]);
 });
+
+test('WireGuard config defaults keepalive to one second and preserves explicit zero', () => {
+  const f = fixture({});
+  const base = `[Interface]\nPrivateKey = ${key}\nAddress = 10.245.0.30/32\n\n[Peer]\nPublicKey = ${otherKey}\nEndpoint = example.test:51820\nAllowedIPs = 0.0.0.0/0\n`;
+  assert.equal(f.runtime.parseExitConfig(base).peer['persistent-keepalive'], '1s');
+  assert.equal(f.runtime.parseExitConfig(base + 'PersistentKeepalive = 0\n').peer['persistent-keepalive'], '0s');
+});
+
+test('node sync uses one second when defaults are absent and preserves a zero override', async () => {
+  const { register } = await import('../frontend/src/features/interfaces/node-sync.js');
+  const server = { id: 's1', host: 'agent.test', port: 8443 };
+  const rows = ['peer-a', 'peer-b'].map((id, i) => ({ '.id': '*' + (i + 1), name: 'wg-' + id,
+    comment: 'Exitflow WireGuard ' + JSON.stringify({ serverExit: { id, parent_id: 'node-a', serverId: server.id } }) }));
+  const f = fixture({ [wg]: rows, [wg + '/peers']: rows.map((row, i) => ({ '.id': '*' + (i + 11), interface: row.name,
+    'endpoint-address': 'example.test', 'endpoint-port': '51820', 'persistent-keepalive': '25s' })) });
+  f.runtime.serverRegistry = { bridge: { inventory: async () => ({ exits: [
+    { id: 'node-a', kind: 'interface', protocol: 'wireguard', endpoint: 'example.test', port: 51820 },
+    { id: 'peer-a', kind: 'peer', protocol: 'wireguard', parent_id: 'node-a', peer_overrides: [] },
+    { id: 'peer-b', kind: 'peer', protocol: 'wireguard', parent_id: 'node-a', peer_overrides: ['keepalive'], keepalive: 0 },
+  ] }) } };
+  register(f.runtime);
+  await f.runtime.syncNodeWireguard(server, 'node-a', f.session);
+  assert.deepEqual(f.calls.filter(call => call.method === 'PATCH').map(call => call.body['persistent-keepalive']), ['1s', '0s']);
+});

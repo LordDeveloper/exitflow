@@ -29,7 +29,7 @@ export function register(runtime) {
         const effective = (key, fallback) => overrides && !overrides.includes(key) ? fallback : child[key] ?? fallback;
         const address = effective('endpoint', parent.endpoint);
         const port = Number(effective('endpoint_port', parent.endpoint_port || parent.port));
-        const keepalive = Number(effective('keepalive', parent.keepalive ?? 25));
+        const keepalive = Number(effective('keepalive', parent.keepalive ?? 1));
         if (typeof address !== 'string' || !address || !Number.isInteger(port) || port < 1 || port > 65535
             || !Number.isInteger(keepalive) || keepalive < 0 || keepalive > 65535) {
           throw new Error('Endpoint یا پورت یا Keepalive در سرور نامعتبر است.');

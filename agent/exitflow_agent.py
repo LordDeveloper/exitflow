@@ -24,7 +24,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from agent import execution, http_service, peer_diagnostics, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
+from agent import execution, http_service, peer_diagnostics, peer_egress, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import tempfile
@@ -1112,12 +1112,36 @@ def policy(node, add):
         used = command(*routes, "show", "table", table, check=False).stdout.strip()
         occupied = command(*rules, "show", "priority", prio).stdout.strip()
         if used or occupied:
-            raise AgentError("ExitFlow routing table or rule priority is already in use.")
-        command(*routes, "add", *default)
+            # A lost policy-owned marker must not strand an otherwise owned peer
+            # policy after restart. Reuse only an exact protocol-242 identity.
+            compatible = node.get("kind") == "peer" and node.get("protocol") == "wireguard"
+            if compatible:
+                try:
+                    route_rows = json.loads(command("ip", "-j", "-4", "route", "show", "table", table).stdout)
+                    rule_rows = json.loads(command("ip", "-j", "-4", "rule", "show", "priority", prio).stdout)
+                    compatible = (isinstance(route_rows, list) and isinstance(rule_rows, list) and
+                        len(route_rows) <= 1 and len(rule_rows) <= 1 and
+                        all(r.get("dst") == "default" and peer_egress.owned_protocol(r.get("protocol")) and
+                            r.get("dev") == node["interface"] and r.get("gateway", "") == node["gateway"] and
+                            not r.get("multipath") and r.get("type", "unicast") == "unicast" for r in route_rows) and
+                        all(r.get("src") in (node["remote"], remote) and str(r.get("table")) == table and
+                            r.get("priority") == node["table"] and peer_egress.owned_protocol(r.get("protocol")) and
+                            r.get("dst", "all") in ("all", "0.0.0.0/0") and
+                            not any(k in r for k in ("fwmark", "fwmask", "iif", "oif", "not", "tos", "ipproto", "sport", "dport"))
+                            for r in rule_rows))
+                    used, occupied = bool(route_rows), bool(rule_rows)
+                except (ValueError, TypeError, AttributeError):
+                    compatible = False
+            if not compatible:
+                raise AgentError("ExitFlow routing table or rule priority is already in use.")
+        if not used:
+            command(*routes, "add", *default)
         try:
-            command(*rules, "add", *exact)
+            if not occupied:
+                command(*rules, "add", *exact)
         except AgentError:
-            command(*routes, "del", *default, check=False)
+            if not used:
+                command(*routes, "del", *default, check=False)
             raise
     else:
         command(*rules, "del", *exact, check=False)
@@ -1948,6 +1972,7 @@ def reconcile_wireguard_egress(addresses=None):
              and node["address"] in hosts]
     statuses = service_manager.exit_statuses(command, [peer["id"] for peer in peers])
     paths = {}
+    live_egress = None
     for peer in peers:
         status = statuses.get(peer["id"], {})
         if not status.get("enabled") or status.get("transitioning"):
@@ -1962,8 +1987,19 @@ def reconcile_wireguard_egress(addresses=None):
             installed = json.loads(saved) if saved.startswith("{") else {
                 key: peer[key] for key in ("interface", "gateway")
             }
-            if not status.get("active") or not saved or installed != current:
-                # Restart this peer's routing unit without replacing its keys or touching the parent tunnel.
+            changed = not status.get("active") or not saved or installed != current
+            if peer.get("remote") and peer.get("table"):
+                if any(n.get("id") != peer["id"] and n.get("table") == peer["table"] for n in current_nodes):
+                    raise AgentError("Routing table is shared with another managed node; refusing automatic repair.")
+                if live_egress is None:
+                    live_egress = peer_egress.snapshot(command)
+                health = peer_egress.assess(live_egress, peer, current)
+                if health["blockers"]:
+                    raise AgentError(" ".join(health["blockers"]))
+                changed |= bool(health["drift"])
+            if changed:
+                # Rebuild missing rules/NAT even if the cached gateway has not changed.
+                # Only this peer's routing unit restarts; its parent and keys stay intact.
                 service(peer, "restart")
         except (AgentError, OSError, ValueError) as error:
             print(f"WireGuard egress reconciliation failed for {peer['id']}: {error}", file=sys.stderr, flush=True)
@@ -1986,7 +2022,15 @@ async def watch_wireguard_network():
             monitor = await asyncio.create_subprocess_exec("ip", "-4", "monitor", "address", "route",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
             await asyncio.to_thread(reconcile_wireguard_egress)
-            while line := await monitor.stdout.readline():
+            while True:
+                try:
+                    line = await asyncio.wait_for(monitor.stdout.readline(), timeout=30)
+                except TimeoutError:
+                    # Firewall edits do not emit ip monitor events.
+                    await asyncio.to_thread(reconcile_wireguard_egress)
+                    continue
+                if not line:
+                    break
                 if not wireguard_network_event(line):
                     continue
                 # Coalesce address and route updates from the same network change.
@@ -2766,6 +2810,58 @@ def tui():
                 input("\nPress Enter to return to the menu...")
 
 
+def repair_peer_egress(interface=None, peer_ip=None, as_json=False):
+    interface, peer_ip = peer_diagnostics.select_target(diagnostics_command, ROOT, interface, peer_ip, as_json)
+    report = peer_diagnostics.collect(diagnostics_command, ROOT, interface, peer_ip)
+    if report["checks"][0]["status"] != "PASS":
+        raise AgentError("Peer identity or saved egress configuration is invalid; refusing repair.")
+    matches = [n for n in nodes() if n.get("kind") == "peer" and n.get("protocol") == "wireguard" and
+               n.get("parent_id") == interface and n.get("remote") == peer_ip and
+               n.get("client_public_key") == report["public_key"]]
+    if len(matches) != 1:
+        raise AgentError("No unique managed WireGuard peer found; refusing repair.")
+    peer = matches[0]
+    if any(n.get("id") != peer["id"] and n.get("table") == peer["table"] for n in nodes()):
+        raise AgentError("Routing table is shared with another managed node; refusing repair.")
+    if peer.get("peer_suspended") or peer.get("activation_pending"):
+        raise AgentError("Suspended or pending peers cannot be repaired.")
+    status = service_manager.exit_statuses(command, [peer["id"]]).get(peer["id"], {})
+    if not status.get("enabled") or status.get("transitioning"):
+        raise AgentError("Peer routing unit is disabled, transitioning or unavailable; refusing repair.")
+    host = next((h for h in inventory() if h["address"] == peer["address"]), None)
+    if not host:
+        raise AgentError("The saved public egress IP is not assigned to this server; no fallback IP will be used.")
+    path = wireguard_peer_egress(peer["address"], host)
+    before = peer_egress.assess(peer_egress.snapshot(command), peer, path)
+    if before["blockers"]:
+        raise AgentError(" ".join(before["blockers"]))
+    # Use existing ExecStopPost/ExecStart ownership cleanup, never flush tables,
+    # restart the shared WireGuard parent, or clear unrelated conntrack entries.
+    service(peer, "restart")
+    after = peer_egress.assess(peer_egress.snapshot(command), peer, path)
+    fib = json.loads(command("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", peer_ip,
+                             "iif", interface).stdout)
+    valid = (bool(fib) and fib[0].get("dev") == path["interface"] and
+             str(fib[0].get("table")) == str(peer["table"]))
+    issues = after["blockers"] + after["drift"]
+    if not valid:
+        issues.append("Forwarded FIB lookup still differs; inspect earlier policy rules or packet marks.")
+    result = {"status": "FAIL" if issues else "PASS", "wireguard_interface": interface, "peer_ip": peer_ip,
+              "expected_egress_public_ip": peer["address"], "outbound_interface": path["interface"],
+              "repaired": before["drift"], "remaining_issues": issues,
+              "actual_egress_public_ip": "Unverified",
+              "note": "Routing/SNAT configuration checked; actual egress still needs a live-peer probe. "
+                      "Existing connections can retain old NAT mappings; reconnect the selected client."}
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"[{result['status']}] Peer {peer_ip}: routing/SNAT rebuild completed; expected egress {peer['address']}.")
+        for issue in issues:
+            print("[FAIL] " + issue)
+        print(result["note"])
+    return 1 if issues else 0
+
+
 def diagnostics_command(*args, **kwargs):
     try:
         return command(*args, **kwargs)
@@ -2776,12 +2872,12 @@ def diagnostics_command(*args, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "start", "stop", "restart", "up", "down",
-                                                       "reset", "uninstall", "update", "upgrade-installed", "peer-diagnostics"),
+                                                       "reset", "uninstall", "update", "upgrade-installed", "peer-diagnostics", "peer-egress-repair"),
                         help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
-    parser.add_argument("--interface", help="WireGuard interface for peer-diagnostics")
-    parser.add_argument("--peer-ip", help="Internal IPv4 address for peer-diagnostics")
-    parser.add_argument("--json", action="store_true", help="Machine-readable peer diagnostics")
+    parser.add_argument("--interface", help="Managed WireGuard interface for peer diagnostics or egress repair")
+    parser.add_argument("--peer-ip", help="Internal peer IPv4 address")
+    parser.add_argument("--json", action="store_true", help="Machine-readable peer diagnostics or egress repair result")
     parser.add_argument("--wireguard-only", action="store_true")
     parser.add_argument("--version", action="version", version=agent_version())
     args = parser.parse_args()
@@ -2789,7 +2885,9 @@ def main():
     try:
         require_root()
         action = args.command
-        if action == "peer-diagnostics":
+        if action == "peer-egress-repair":
+            return repair_peer_egress(args.interface, args.peer_ip, args.json)
+        elif action == "peer-diagnostics":
             peer_diagnostics.cli(diagnostics_command, ROOT, args.interface, args.peer_ip, args.json)
         elif action is None:
             tui()
@@ -2819,7 +2917,7 @@ def main():
             return (up if action == "up" else down)(node) or 0
     except (AgentError, OSError, ValueError, RuntimeError, EOFError, KeyboardInterrupt) as exc:
         error = str(exc) if isinstance(exc, (AgentError, ValueError, RuntimeError)) else "ExitFlow operation could not complete."
-        if args.command == "peer-diagnostics" and args.json:
+        if args.command in {"peer-diagnostics", "peer-egress-repair"} and args.json:
             print(json.dumps({"error": error, "status": "UNVERIFIED"}))
         else:
             print(error, file=sys.stderr)

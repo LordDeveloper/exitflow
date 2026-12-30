@@ -24,6 +24,9 @@ class PeerDiagnosticsTests(unittest.TestCase):
         path = self.root / "exits" / self.node["id"]
         path.mkdir(parents=True)
         (path / "node.json").write_text(json.dumps(self.node))
+        parent = self.root / "exits" / "wg0"
+        parent.mkdir()
+        (parent / "node.json").write_text(json.dumps(dict(id="wg0", kind="interface", protocol="wireguard")))
         self.calls = []
         self.failed = set()
         self.responses = {
@@ -111,6 +114,7 @@ class PeerDiagnosticsTests(unittest.TestCase):
         with sqlite3.connect(db_path) as db:
             db.execute("CREATE TABLE peers(config TEXT)")
             db.execute("INSERT INTO peers VALUES (?)", (json.dumps(self.node),))
+            db.execute("INSERT INTO peers VALUES (?)", (json.dumps(dict(id="wg0", kind="interface", protocol="wireguard")),))
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         self.collect()
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
@@ -173,5 +177,57 @@ class PeerDiagnosticsTests(unittest.TestCase):
         rows.insert(1, dict(priority=100, src="10.245.0.0/24", table="main"))
         self.responses[rules] = json.dumps(rows)
         result = self.collect()
-        self.assertEqual(len(result["potential_routing_conflicts"]), 1)
+        self.assertEqual(len(result["potential_routing_conflicts"]["items"]), 1)
         self.assertEqual(next(c for c in result["checks"] if c["name"] == "Routing conflicts")["status"], "WARN")
+
+    def test_only_live_exitflow_interfaces_are_listed(self):
+        self.responses[("wg", "show", "interfaces")] = "wg0 de uk gre-wg wg1"
+        self.assertEqual(diagnostics.interfaces(self.run_command, self.root), ["wg0"])
+        with self.assertRaisesRegex(ValueError, "ExitFlow-managed"):
+            self.collect(interface="de")
+
+    def test_terminal_is_a_compact_single_peer_table(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            diagnostics.cli(self.run_command, self.root, "wg0", "10.245.0.26")
+        text = output.getvalue()
+        self.assertIn("| Peer Diagnostics", text)
+        self.assertIn("Expected Egress Public IP", text)
+        self.assertIn("8.8.4.4", text)
+        self.assertNotIn("other-key", text)
+        self.assertNotIn("*nat", text)
+        self.assertLess(len(text), 12000)
+        self.assertNotIn("routing_tables", text)
+
+    def test_json_excludes_other_peers_and_full_server_firewall_dump(self):
+        unrelated = "-A POSTROUTING -s 10.245.0.99/32 -o eth1 -j SNAT --to-source 9.9.9.9\n"
+        self.responses[("iptables-save", "-t", "nat")] += unrelated * 10000
+        self.responses[("iptables-save", "-t", "mangle")] += "-A FORWARD -i de -j MARK --set-mark 999\n" * 10000
+        self.responses[("iptables-save", "-t", "filter")] += "-A FORWARD -s 10.245.0.99/32 -j ACCEPT\n" * 10000
+        route_key = ("ip", "-j", "-4", "route", "show", "table", "all")
+        self.responses[route_key] = json.dumps(json.loads(self.responses[route_key]) + [dict(table=99999, dev="de", dst="default")])
+        result = json.dumps(self.collect())
+        self.assertNotIn("10.245.0.99", result)
+        self.assertNotIn("9.9.9.9", result)
+        self.assertNotIn("99999", result)
+        self.assertNotIn("--set-mark 999", result)
+        self.assertNotIn("nft_ruleset", result)
+        self.assertLess(len(result), 12000)
+
+    def test_scoped_custom_chains_exclude_sibling_peer(self):
+        rules = "\n".join(["-A FORWARD -i wg0 -j EFMSS", "-A EFMSS -s 10.245.0.26/32 -j TCPMSS --set-mss 1280",
+                              "-A EFMSS -s 10.245.0.99/32 -j TCPMSS --set-mss 1400"])
+        evidence = diagnostics.scoped_firewall(rules, "wg0", "10.245.0.26", "eth1", self.node["id"])
+        self.assertEqual(len(evidence["items"]), 2)
+        self.assertNotIn("1400", str(evidence))
+
+    def test_table_fits_an_eighty_column_terminal(self):
+        import os
+        with patch.object(diagnostics.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24))), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            diagnostics.cli(self.run_command, self.root, "wg0", "10.245.0.26")
+        self.assertTrue(all(len(line) <= 80 for line in output.getvalue().splitlines()))
+
+    def test_unavailable_inventory_never_falls_back_to_unmanaged_interfaces(self):
+        (self.root / "agent.sqlite3").write_bytes(b"corrupt database")
+        with self.assertRaisesRegex(ValueError, "inventory is unavailable"):
+            diagnostics.interfaces(self.run_command, self.root)

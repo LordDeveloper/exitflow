@@ -2,6 +2,7 @@
 import ipaddress
 import json
 import shlex
+import shutil
 import sqlite3
 from contextlib import closing
 
@@ -18,15 +19,147 @@ def saved_nodes(root):
     return [json.loads(path.read_text()) for path in (root / "exits").glob("*/node.json")]
 
 
-def interfaces(run):
-    return run("wg", "show", "interfaces").stdout.split()
+def interfaces(run, root):
+    try:
+        managed = {n.get("id") for n in saved_nodes(root)
+                   if isinstance(n, dict) and n.get("protocol") == "wireguard" and n.get("kind") != "peer"}
+    except (OSError, ValueError, sqlite3.Error):
+        raise ValueError("ExitFlow interface inventory is unavailable; unmanaged interfaces will not be offered.") from None
+    return [name for name in run("wg", "show", "interfaces").stdout.split() if name in managed]
+
+
+def option(tokens, flag):
+    return tokens[tokens.index(flag) + 1] if flag in tokens and tokens.index(flag) + 1 < len(tokens) else None
+
+
+def scoped_firewall(text, interface, peer_ip, wan, node_id):
+    """Keep matching peer rules and reachable chains, bounded at the report boundary."""
+    if text is None:
+        return None
+    chains = {}
+    for line in text.splitlines():
+        if line.startswith("-A "):
+            tokens = shlex.split(line)
+            chains.setdefault(tokens[1], []).append((line, tokens))
+    result, visited = [], set()
+    def walk(chain):
+        if chain in visited:
+            return
+        visited.add(chain)
+        for line, tokens in chains.get(chain, []):
+            # Both directions of the selected peer, excluding other peer addresses.
+            relevant = True
+            for flag in ("-s", "-d"):
+                value = option(tokens, flag)
+                if value:
+                    try:
+                        if ipaddress.IPv4Address(peer_ip) not in ipaddress.ip_network(value, strict=False):
+                            # Outbound destination restrictions may be public Internet endpoints.
+                            # Do not publish rules explicitly addressed to another private peer.
+                            if flag == "-s" or ipaddress.ip_network(value, strict=False).is_private:
+                                relevant = False
+                    except ValueError:
+                        relevant = False
+            ingress, egress = option(tokens, "-i"), option(tokens, "-o")
+            if ingress and ingress not in (interface, wan):
+                relevant = False
+            if egress and egress not in (interface, wan):
+                relevant = False
+            comment = option(tokens, "--comment") or ""
+            if comment.startswith("ExitFlow Agent ") and comment != "ExitFlow Agent " + node_id:
+                relevant = False
+            if not relevant:
+                continue
+            result.append(line)
+            target = option(tokens, "-j") or option(tokens, "-g")
+            if target in chains:
+                walk(target)
+    for chain in ("PREROUTING", "FORWARD", "POSTROUTING"):
+        walk(chain)
+    return bounded(result)
+
+
+def bounded(rows, limit=20):
+    if rows is None:
+        return None
+    return {"items": rows[:limit], "omitted": max(0, len(rows) - limit)}
+
+
+def render_table(result):
+    """One compact table; raw firewall inventories never belong in the terminal UI."""
+    from datetime import datetime, timezone
+    import textwrap
+
+    checks = {row["name"]: row for row in result["checks"]}
+    def state(name):
+        return checks[name]["status"]
+    def bytes_label(value):
+        try:
+            size = int(value)
+        except (ValueError, TypeError):
+            return str(value)
+        for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+            if size < 1024 or unit == "TiB":
+                return f"{size:.1f} {unit}"
+            size /= 1024
+    handshake = result["latest_handshake"]
+    try:
+        handshake = datetime.fromtimestamp(int(handshake), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if int(handshake) else "Never"
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    rules = (result["routing_rules"] or {}).get("items", [])
+    rule_summary = "; ".join(f"prio {r.get('priority', '?')} from {r.get('src', 'all')} table {r.get('table', '?')}" for r in rules[:3]) or UNKNOWN
+    nat = result["snat_masquerade_rules"]
+    nat_count = len(nat["items"]) if nat is not None else 0
+    mss = result["mss_clamping_status_and_value"]["configured"]
+    rows = [
+        ("WireGuard Interface", "", result["wireguard_interface"]),
+        ("Peer IP", state("Peer configuration"), result["peer_ip"]),
+        ("Public Key", "", result["public_key"]),
+        ("Allowed IPs", "", result["allowed_ips"]),
+        ("Endpoint", "", result["endpoint"]),
+        ("Latest Handshake", "", handshake),
+        ("Received / Transmitted", "", bytes_label(result["received_bytes"]) + " / " + bytes_label(result["transmitted_bytes"])),
+        ("Persistent Keepalive", "", str(result["persistent_keepalive"]) + " seconds"),
+        ("Expected Egress Public IP", state("Public IP assigned"), result["expected_egress_public_ip"]),
+        ("Actual Egress Public IP", "UNVERIFIED", "Unverified: no probe from the live peer"),
+        ("Outbound Interface (FIB)", state("Policy routing"), result["outbound_interface"]),
+        ("Routing Table (expected/FIB)", state("Policy routing"), f"{result['routing_table']} / {result['predicted_routing_table']}"),
+        ("Routing Rules", state("Policy routing"), rule_summary),
+        ("Packet / Connection Mark", "UNVERIFIED", "Live marks unavailable; peer-scoped rule evidence in --json"),
+        ("SNAT / MASQUERADE", state("NAT / SNAT"), f"{nat_count} relevant rules; expected SNAT to {result['expected_egress_public_ip']}"),
+        ("Default Gateway (FIB)", "", result["default_gateway"]),
+        ("IP Forwarding", state("IP forwarding"), (result["ip_forwarding_status"] or UNKNOWN).strip()),
+        ("MSS Clamping (configured)", "UNVERIFIED", f"Enabled: {mss['mss_enabled']}; value: {mss['mss_value']}"),
+        ("QUIC Blocking (configured)", "UNVERIFIED", result["quic_blocking_status"]["configured"]),
+    ]
+    for name in ("Peer configuration", "Policy routing", "NAT / SNAT", "Routing conflicts", "Internet access", "Egress IP match"):
+        row = checks[name]
+        reason = row["reason"] if name not in ("Internet access", "Egress IP match") else "Requires a verified probe from the live peer."
+        rows.append((name, row["status"], reason))
+    if result["collection_errors"]:
+        rows.append(("Collection errors", "WARN", "; ".join(result["collection_errors"])))
+    widths = (29, 10, max(28, min(68, shutil.get_terminal_size((110, 24)).columns - 49)))
+    border = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+    def emit(values):
+        wrapped = [textwrap.wrap("".join(c if c.isprintable() else " " for c in str(value))[:240], width) or [""]
+                   for value, width in zip(values, widths)]
+        for i in range(max(map(len, wrapped))):
+            print("| " + " | ".join((parts[i] if i < len(parts) else "").ljust(width)
+                                    for parts, width in zip(wrapped, widths)) + " |")
+    print(border)
+    emit(("Peer Diagnostics", "Status", "Value / Reason"))
+    print(border)
+    for row in rows:
+        emit(row)
+    print(border)
 
 
 def collect(run, root, interface, peer_ip):
     address = ipaddress.IPv4Address(peer_ip)
     peer_ip = str(address)
-    if interface not in interfaces(run):
-        raise ValueError("The selected WireGuard interface does not exist.")
+    if interface not in interfaces(run, root):
+        raise ValueError("The selected interface is not a live ExitFlow-managed WireGuard interface.")
     # Query only public fields: wg dump/showconf also expose secret keys.
     fields = {}
     for field in ("allowed-ips", "endpoints", "latest-handshakes", "transfer", "persistent-keepalive"):
@@ -93,7 +226,6 @@ def collect(run, root, interface, peer_ip):
     nat = read("iptables-save", "-t", "nat")
     mangle = read("iptables-save", "-t", "mangle")
     filtering = read("iptables-save", "-t", "filter")
-    nft = read("nft", "-j", "list", "ruleset", json_data=True)
     forwarding = read("sysctl", "-n", "net.ipv4.ip_forward")
     table = node.get("table")
     route = (lookup or [{}])[0]
@@ -111,12 +243,10 @@ def collect(run, root, interface, peer_ip):
     check("Policy routing", policy_status, "Expected source rule and table default " +
           ("found with matching FIB prediction; packet marks and earlier rules still require review." if policy_status == "PASS" else
            "not established; traffic may fall through to the main table (eth0)."))
-    assigned = any(a.get("local") == expected for row in addresses or [] for a in row.get("addr_info", []))
+    assigned = any(a.get("local") == expected for row in addresses or [] for a in (row.get("addr_info") or []) if isinstance(a, dict))
     check("Public IP assigned", "UNVERIFIED" if addresses is None or not node else "PASS" if assigned else "FAIL",
           "Saved egress IP " + ("is assigned on the host." if assigned else "was not found on the host."))
     nat_lines = [shlex.split(line) for line in (nat or "").splitlines() if line.startswith("-A ")]
-    def option(tokens, flag):
-        return tokens[tokens.index(flag) + 1] if flag in tokens and tokens.index(flag) + 1 < len(tokens) else None
     snat = [t for t in nat_lines if t[:2] == ["-A", "POSTROUTING"] and
             option(t, "-s") in (peer_ip, peer_ip + "/32") and option(t, "-o") == node.get("interface") and
             option(t, "-j") == "SNAT" and option(t, "--to-source") == expected]
@@ -148,13 +278,10 @@ def collect(run, root, interface, peer_ip):
     check("Egress IP match", "UNVERIFIED", reason)
     parent = next((n for n in nodes if n.get("id") == interface), node if node.get("kind") != "peer" else {})
     optimization = {k: parent.get(k, UNKNOWN) for k in ("mss_enabled", "mss_value", "block_quic")}
-    mss_evidence = [line for line in (mangle or "").splitlines() if "TCPMSS" in line]
-    quic_evidence = [line for line in (filtering or "").splitlines() if "--dport 443" in line and
-                     ("REJECT" in line or "DROP" in line)]
     for name in ("MSS clamping", "QUIC blocking"):
         check(name, "UNVERIFIED", "Configured intent and live rule evidence are included; chain reachability requires traffic verification.")
     transfer = fields["transfer"].get(key, "").split()
-    return dict(schema_version=1, wireguard_interface=interface, peer_ip=peer_ip, public_key=key,
+    return dict(schema_version=2, wireguard_interface=interface, peer_ip=peer_ip, public_key=key,
                 allowed_ips=allowed, endpoint=fields["endpoints"].get(key, UNKNOWN),
                 latest_handshake=fields["latest-handshakes"].get(key, UNKNOWN),
                 received_bytes=transfer[0] if len(transfer) == 2 else UNKNOWN,
@@ -163,26 +290,27 @@ def collect(run, root, interface, peer_ip):
                 expected_egress_public_ip=expected, actual_egress_public_ip=UNKNOWN,
                 active_probe=dict(status="UNVERIFIED", classification="not_performed", reason=reason),
                 outbound_interface=route.get("dev", UNKNOWN), routing_table=table or UNKNOWN,
-                default_gateway=route.get("gateway", "Direct/on-link" if route.get("dev") else UNKNOWN), routing_rules=rules,
+                default_gateway=route.get("gateway", "Direct/on-link" if route.get("dev") else UNKNOWN), routing_rules=bounded([r for r in rules or [] if r in exact or r in conflicts]) if rules is not None else None,
                 predicted_routing_table=route.get("table", "main" if route.get("dev") else UNKNOWN),
-                routing_tables=routes, potential_routing_conflicts=conflicts, forwarding_route_lookup=lookup,
+                routing_tables=bounded([r for r in routes or [] if str(r.get("table")) == str(table)]) if routes is not None else None,
+                potential_routing_conflicts=bounded(conflicts), forwarding_route_lookup=lookup,
                 route_lookup_classification="FIB prediction only; not an active probe",
-                packet_mark_connection_mark=dict(status="UNVERIFIED", mangle_rules=mangle, nft_ruleset=nft),
-                snat_masquerade_rules=nat, ip_forwarding_status=forwarding,
+                packet_mark_connection_mark=dict(status="UNVERIFIED", mangle_rules=scoped_firewall(mangle, interface, peer_ip, node.get("interface"), node.get("id", "")),
+                                                  reason="Live marks and native nftables enforcement are not verified."),
+                snat_masquerade_rules=scoped_firewall(nat, interface, peer_ip, node.get("interface"), node.get("id", "")), ip_forwarding_status=forwarding,
                 mss_clamping_status_and_value=dict(configured=optimization, status="UNVERIFIED",
-                                                   observed_rules=mss_evidence), quic_blocking_status=dict(
-                    configured=optimization["block_quic"], status="UNVERIFIED", observed_rules=quic_evidence,
-                    live_filter_rules=filtering),
+                                                   observed_rules=scoped_firewall(mangle, interface, peer_ip, node.get("interface"), node.get("id", ""))), quic_blocking_status=dict(
+                    configured=optimization["block_quic"], status="UNVERIFIED", observed_rules=scoped_firewall(filtering, interface, peer_ip, node.get("interface"), node.get("id", ""))),
                 checks=checks, collection_errors=errors)
 
 
-def cli(run, root, interface=None, peer_ip=None, as_json=False):
+def select_target(run, root, interface=None, peer_ip=None, as_json=False):
     if as_json and (not interface or not peer_ip):
         raise ValueError("--json requires --interface and --peer-ip.")
     if not interface:
-        available = interfaces(run)
+        available = interfaces(run, root)
         if not available:
-            raise ValueError("No WireGuard interfaces found.")
+            raise ValueError("No live ExitFlow-managed WireGuard interfaces found.")
         for index, name in enumerate(available, 1):
             print(f"{index}. {name}")
         choice = input("WireGuard Interface: ").strip()
@@ -191,13 +319,14 @@ def cli(run, root, interface=None, peer_ip=None, as_json=False):
         interface = available[int(choice) - 1]
     if not peer_ip:
         peer_ip = input("Peer IP: ").strip()
+    return interface, peer_ip
+
+
+def cli(run, root, interface=None, peer_ip=None, as_json=False):
+    interface, peer_ip = select_target(run, root, interface, peer_ip, as_json)
     result = collect(run, root, interface, peer_ip)
     if as_json:
         print(json.dumps(result, indent=2))
     else:
-        for name, value in result.items():
-            if name != "checks":
-                print(f"{name.replace('_', ' ').title()}: {json.dumps(value) if isinstance(value, (dict, list)) else value}")
-        for row in result["checks"]:
-            print(f"[{row['status']}] {row['name']}: {row['reason']}")
+        render_table(result)
     return result

@@ -173,4 +173,4 @@ Installers and binaries are published on [GitHub Releases](https://github.com/Lo
 
 See the [repository architecture](docs/ARCHITECTURE.md) for the application layout.
 
-Use [Peer Diagnostics](docs/peer-diagnostics.md) from the Agent menu or `exitflow peer-diagnostics` to inspect peer egress without changing network settings.
+Use [Peer Diagnostics](docs/peer-diagnostics.md) from the Agent menu or `exitflow peer-diagnostics` to inspect one managed peer in a compact table without changing network settings. Use the separate `exitflow peer-egress-repair` command to rebuild that peer’s routing/SNAT after validation.

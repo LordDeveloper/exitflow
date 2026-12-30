@@ -24,7 +24,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from agent import execution, http_service, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
+from agent import execution, http_service, peer_diagnostics, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import tempfile
@@ -2736,6 +2736,9 @@ def tui():
         try:
             if interactive:
                 print("\nExitFlow / " + next((row[1] for row in terminal.MENU if row[0] == choice), "Menu"))
+            if choice == "d":
+                peer_diagnostics.cli(diagnostics_command, ROOT)
+                continue
             if choice == "p":
                 ping_menu()
                 continue
@@ -2756,19 +2759,29 @@ def tui():
                 continue
             if choice == "1":
                 manage_nodes()
-        except (AgentError, OSError) as exc:
+        except (AgentError, OSError, ValueError, RuntimeError) as exc:
             menu_error(exc)
         finally:
             if interactive and not leaving:
                 input("\nPress Enter to return to the menu...")
 
 
+def diagnostics_command(*args, **kwargs):
+    try:
+        return command(*args, **kwargs)
+    except AgentError as exc:
+        raise RuntimeError("Diagnostic command unavailable.") from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "start", "stop", "restart", "up", "down",
-                                                       "reset", "uninstall", "update", "upgrade-installed"),
+                                                       "reset", "uninstall", "update", "upgrade-installed", "peer-diagnostics"),
                         help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
+    parser.add_argument("--interface", help="WireGuard interface for peer-diagnostics")
+    parser.add_argument("--peer-ip", help="Internal IPv4 address for peer-diagnostics")
+    parser.add_argument("--json", action="store_true", help="Machine-readable peer diagnostics")
     parser.add_argument("--wireguard-only", action="store_true")
     parser.add_argument("--version", action="version", version=agent_version())
     args = parser.parse_args()
@@ -2776,7 +2789,9 @@ def main():
     try:
         require_root()
         action = args.command
-        if action is None:
+        if action == "peer-diagnostics":
+            peer_diagnostics.cli(diagnostics_command, ROOT, args.interface, args.peer_ip, args.json)
+        elif action is None:
             tui()
         elif action == "update":
             update_binary()
@@ -2802,9 +2817,12 @@ def main():
             if wg_optimization.supported(node):
                 install_optimization_script()
             return (up if action == "up" else down)(node) or 0
-    except (AgentError, OSError, ValueError, EOFError, KeyboardInterrupt) as exc:
-        error = str(exc) if isinstance(exc, AgentError) else "ExitFlow operation could not complete."
-        print(error, file=sys.stderr)
+    except (AgentError, OSError, ValueError, RuntimeError, EOFError, KeyboardInterrupt) as exc:
+        error = str(exc) if isinstance(exc, (AgentError, ValueError, RuntimeError)) else "ExitFlow operation could not complete."
+        if args.command == "peer-diagnostics" and args.json:
+            print(json.dumps({"error": error, "status": "UNVERIFIED"}))
+        else:
+            print(error, file=sys.stderr)
         return 1
     return 0
 

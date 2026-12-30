@@ -172,3 +172,5 @@ python desktop.py
 Installers and binaries are published on [GitHub Releases](https://github.com/LordDeveloper/exitflow/releases). The repository and source code are available on [GitHub](https://github.com/LordDeveloper/exitflow).
 
 See the [repository architecture](docs/ARCHITECTURE.md) for the application layout.
+
+Use [Peer Diagnostics](docs/peer-diagnostics.md) from the Agent menu or `exitflow peer-diagnostics` to inspect peer egress without changing network settings.

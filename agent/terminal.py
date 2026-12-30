@@ -18,6 +18,7 @@ MENU = (
     ("9", "Uninstall ExitFlow", "Remove nodes, management services and installed files", "danger"),
     ("l", "Setup Link", "Print the ExitFlow dashboard enrollment link", "normal"),
     ("s", "Status", "Start, restart, stop or inspect the ExitFlow agent service", "normal"),
+    ("d", "Peer Diagnostics", "Inspect live peer routing and egress without changing configuration", "normal"),
     ("p", "Ping", "Install or run the Mullvad relay latency tool", "normal"),
     ("q", "Exit", "Return to the shell", "normal"),
 )

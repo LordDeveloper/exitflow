@@ -1400,7 +1400,7 @@ def list_interfaces(owner=None, local_admin=False):
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["wg_optimization", "optimization_profile", "tcp_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner"]}
+            "create_options": ["wg_optimization", "optimization_profile", "tcp_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner", "bulk_remove"]}
 
 
 def update_sstp_group(node, settings):
@@ -1696,6 +1696,24 @@ def operate(payload, *, local_admin=False):
         raise AgentError("Invalid dashboard owner.")
     if action == "list":
         return list_interfaces(owner, local_admin)
+    if action == "bulk-remove":
+        ids = payload.get("ids")
+        if not owner or not isinstance(ids, list) or not 1 <= len(ids) <= 256 or any(not isinstance(value, str) for value in ids):
+            raise AgentError("Invalid dashboard peer batch.")
+        # Validate the entire batch before making any change. Never delete parents
+        # or peers owned by another dashboard through this endpoint.
+        existing = []
+        for node_id in dict.fromkeys(ids):
+            try:
+                node = read_node(node_id)
+            except ExitNotFound:
+                continue
+            existing.append(node_id)
+            if node.get("kind") != "peer" or node.get("dashboard_owner") != owner:
+                raise ExitConflict("Batch contains a peer outside this dashboard.")
+        for node_id in existing:
+            operate({"action": "remove", "id": node_id, "dashboard_owner": owner})
+        return {"removed_ids": list(dict.fromkeys(ids))}
     if action == "create":
         if payload.get("server_interface"):
             return create_sstp_group(payload) if payload.get("protocol") == "sstp" else create_server_interface(payload)

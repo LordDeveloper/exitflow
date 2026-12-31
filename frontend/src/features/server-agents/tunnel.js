@@ -301,6 +301,7 @@ export function createTunnelProvisioning(context) {
             }
             if (!sstpSessionCurrent(draft.session)) throw new Error('اتصال به روتر تغییر کرده است.');
             if (draft.serverNode || (draft.protocol === 'wireguard' && !draft.target)) {
+                context.rememberNode(draft.connection.id, draft.node.id);
                 live.tunnelDraft = null;
                 draft.values = draft.createRequest = null;
                 await readAgentServers();

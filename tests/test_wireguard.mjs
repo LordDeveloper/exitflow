@@ -1063,12 +1063,13 @@ test('bulk peer provisioning uses every unique free IPv4 and safely retries only
 });
 
 test('creating a server node needs no outbound address, RouterOS queries or export', async () => {
+  const addedNodes = [];
   const server = { id: 'server-a', host: 'agent.example', port: 8443 };
   let optimizationSupported = true;
   const calls = { agent: [], router: [], connect: 0, shown: [] };
   const draft = { protocol: 'wireguard', session: 1 };
   const live = { tunnelDraft: draft, tunnelCreating: false, tunnelInventoryRequest: 0, agentServers: [server] };
-  const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true,
+  const provisioning = createTunnelProvisioning({ live, rememberNode: (...args) => addedNodes.push(args), sstpSessionCurrent: () => true,
     agentCall: async request => {
       if (request.action === 'list') return { create_options: ['request_id', ...(optimizationSupported ? ['wg_optimization'] : [])], interfaces: [{ address: '203.0.113.9', interface: 'eth0' }] };
       calls.agent.push(request); return { id: 'ef12345678', label: 'Node' };
@@ -1103,6 +1104,7 @@ test('creating a server node needs no outbound address, RouterOS queries or expo
   unsupported.connection = server;
   await assert.rejects(provisioning.createTunnel(unsupported, { mss_value: '535' }, () => {}), /536/);
   assert.equal(calls.agent.length, 1, 'Invalid MSS does not create a server node');
+  assert.deepEqual(addedNodes, [['server-a', 'ef12345678']]);
 });
 
 test('network optimization validates MSS and keeps both flags independent', () => {
@@ -2250,4 +2252,30 @@ test('node sync uses one second when defaults are absent and preserves a zero ov
   register(f.runtime);
   await f.runtime.syncNodeWireguard(server, 'node-a', f.session);
   assert.deepEqual(f.calls.filter(call => call.method === 'PATCH').map(call => call.body['persistent-keepalive']), ['1s', '0s']);
+});
+
+test('dashboard node membership starts empty, survives reload and forgets only the selected server node', () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = new EventTarget();
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  try {
+    const registry = () => createServerRegistry({ localDashboard: async () => ({ servers: [] }), ownerStorage: storage }).bridge;
+    const first = registry();
+    assert.equal(first.hasNode('a', 'ef00000001'), false);
+    first.addNode('a', 'ef00000001');
+    first.addNode('a', 'ef00000001');
+    first.addNode('b', 'ef00000001');
+    assert.equal(JSON.parse(values.get('exitflow.dashboard-nodes')).length, 2);
+    const reloaded = registry();
+    assert.equal(reloaded.hasNode('a', 'ef00000001'), true);
+    reloaded.forgetNode('a', 'ef00000001');
+    assert.equal(reloaded.hasNode('a', 'ef00000001'), false);
+    assert.equal(reloaded.hasNode('b', 'ef00000001'), true);
+    reloaded.addNode('a', 'ef00000001');
+    assert.equal(reloaded.hasNode('a', 'ef00000001'), true);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
 });

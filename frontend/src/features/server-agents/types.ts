@@ -21,6 +21,9 @@ export interface AgentInventory { host: string; exits: (AgentParent | AgentPeer 
 declare global {
   interface Window {
     exitflowServers: {
+      hasNode(serverId: string, id: string): boolean;
+      addNode(serverId: string, id: string): void;
+      forgetNode(serverId: string, id: string): void;
       getServers: () => AgentServer[];
       getSelected: () => string;
       select: (id: string) => void;

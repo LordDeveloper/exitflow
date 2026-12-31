@@ -21,7 +21,7 @@ from agent import execution, journal
 TERMINAL = {"completed", "failed", "timed_out", "cancelled"}
 READ_ACTIONS = {"list", "get", "export"}
 DEADLINES = {"list": 20, "get": 15, "export": 15, "create": 60, "update": 60,
-             "start": 45, "stop": 45, "restart": 60, "remove": 60}
+             "start": 45, "stop": 45, "restart": 60, "remove": 60, "bulk-remove": 300}
 LOGGER = logging.getLogger("exitflow.operations")
 JOURNAL_TIMEOUT = 3
 

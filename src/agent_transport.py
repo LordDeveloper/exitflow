@@ -13,7 +13,7 @@ from secrets import compare_digest
 from urllib.parse import parse_qs, unquote, urlsplit
 
 LEGACY_ACTIONS = {"list", "create", "start", "stop", "restart", "remove", "export"}
-ACTIONS = LEGACY_ACTIONS | {"get", "update", "agent-status", "agent-update"}
+ACTIONS = LEGACY_ACTIONS | {"bulk-remove", "get", "update", "agent-status", "agent-update"}
 NODE_ID = re.compile(r"ef[0-9a-f]{8}")
 MAX_REQUEST = 8192
 MAX_RESPONSE = 2 * 1024 * 1024
@@ -80,6 +80,8 @@ def interface_request(request):
         return "GET", root, None
     if action == "create":
         return "POST", root, fields
+    if action == "bulk-remove":
+        return "DELETE", root, fields
     node_id = request.get("id")
     if not isinstance(node_id, str) or not NODE_ID.fullmatch(node_id):
         raise ValueError("Invalid exit ID.")
@@ -220,6 +222,8 @@ def dispatch(payload):
             status, response = send("POST", "/v1/exits", {"action": "list"})
         elif action == "agent-update":
             raise AgentTransportError("این ایجنت از به‌روزرسانی راه دور پشتیبانی نمی‌کند.")
+        elif action == "bulk-remove":
+            raise AgentTransportError("Update the server agent before bulk peer removal.")
         elif action not in LEGACY_ACTIONS:
             raise AgentTransportError("Update the server agent to edit a peer.")
         else:

@@ -16,6 +16,20 @@ export function createServerRegistry({ localDashboard, requestTimeout = 80000, o
         }
         return { dashboard_owner: owner };
     }
+    const nodesKey = 'exitflow.dashboard-nodes';
+    function savedNodes() {
+        const value = JSON.parse(ownerStorage.getItem(nodesKey) || '[]');
+        if (!Array.isArray(value)) throw new Error('Invalid dashboard node list.');
+        return value;
+    }
+    function hasNode(serverId, id) { return savedNodes().includes(String(serverId) + ':' + id); }
+    function saveNode(serverId, id, added) {
+        const key = String(serverId) + ':' + id;
+        const nodes = savedNodes().filter(value => value !== key);
+        if (added) nodes.push(key);
+        ownerStorage.setItem(nodesKey, JSON.stringify(nodes));
+        window.dispatchEvent(new Event('exitflow:servers-update'));
+    }
     let servers = [];
     let selected = '';
     let readRequest = 0;
@@ -160,6 +174,9 @@ export function createServerRegistry({ localDashboard, requestTimeout = 80000, o
         return call(payload, connection);
     }
     const bridge = {
+        hasNode,
+        addNode: (serverId, id) => saveNode(serverId, id, true),
+        forgetNode: (serverId, id) => saveNode(serverId, id, false),
         getServers: () => servers.map(({ id, label, host, port }) => ({ id: String(id), label, host, port })),
         getSelected: () => selected,
         select: id => { selected = String(id); }, read,
@@ -214,6 +231,7 @@ export function createServerRegistry({ localDashboard, requestTimeout = 80000, o
                 readRequest += 1;
                 servers = [];
                 peerInventories.clear();
+                ownerStorage?.removeItem?.(nodesKey);
                 publish();
             });
         }

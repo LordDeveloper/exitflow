@@ -46,7 +46,10 @@ def update_inventory(server_id, link, action, result):
     with closing(storage.connect_database()) as db, db:
         row = db.execute("SELECT snapshot FROM server_agent_inventory WHERE server_id=?", (server_id,)).fetchone()
         snapshot = json.loads(row[0]) if row else {"host": "", "exits": [], "peer_slots": []}
-        if action == "remove":
+        if action == "bulk-remove":
+            removed = set(result.get("removed_ids", []))
+            snapshot["exits"] = [node for node in snapshot["exits"] if node["id"] not in removed]
+        elif action == "remove":
             removed = result.get("removed")
             if not removed:
                 return
@@ -147,7 +150,7 @@ def dispatch(method, payload):
                 return {"connection": "unreachable", "detail": str(error)}
         operation = request.get("action") if isinstance(request, dict) else None
         args = {"link": row[0], "request": request}
-        if operation not in ("list", "create", "update", "start", "stop", "restart", "remove"):
+        if operation not in ("list", "create", "update", "start", "stop", "restart", "remove", "bulk-remove"):
             return agent_transport.dispatch(args)
         lock = INVENTORY_LOCKS[server_id % len(INVENTORY_LOCKS)]
         if operation == "list":

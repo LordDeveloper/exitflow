@@ -22,6 +22,7 @@ export function createSstpService({ live: shared, hooks, registry }) {
         ) ?? false,
         agentCall: (...args) => registry.call(...args),
         publicServers: () => registry.bridge.getServers(),
+        rememberNode: (serverId, id) => registry.bridge.addNode(serverId, id),
         readAgentServers: () => registry.read(),
         agentPeerSlots: info => registry.slots(info)
     };

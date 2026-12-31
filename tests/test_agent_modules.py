@@ -46,6 +46,13 @@ class HTTPModuleTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/api/interfaces/ef00000002", headers=self.headers)
         self.assertEqual(response.status, 404)
 
+    async def test_bulk_delete_accepts_json_and_preserves_dashboard_scope(self):
+        owner = 'a' * 32
+        response = await self.client.delete('/api/interfaces', json={'ids': ['ef00000001']},
+            headers={**self.headers, 'X-ExitFlow-Dashboard': owner})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.calls[-1], {'action': 'bulk-remove', 'ids': ['ef00000001'], 'dashboard_owner': owner})
+
     async def test_rejects_invalid_and_oversized_bodies(self):
         for body in ("[]", "{", json.dumps({"label": "x" * MAX_REQUEST})):
             response = await self.client.post("/api/interfaces", data=body,

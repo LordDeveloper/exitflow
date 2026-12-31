@@ -82,7 +82,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   const mounted = useRef(true);
   const [snapshot, setSnapshot] = useState<InterfacesSnapshot>(() => window.exitflowInterfaces?.snapshot() ?? emptySnapshot);
 
-  const nodes = inventoryNodes.map(node => dashboardNode(node, snapshot.cards));
+  const nodes = inventoryNodes.filter(node => bridge.hasNode(node.server.id, node.id)).map(node => dashboardNode(node, snapshot.cards));
   const managing = managedNode && dashboardNode(managedNode, snapshot.cards);
 
   async function refresh() {
@@ -181,7 +181,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   }, [routerSession, view]);
 
   useEffect(() => {
-    if (!managingId && view !== 'interfaces') return;
+    if (view === 'hidden') return;
     let current = true;
     setRouterRead('pending');
     const read = async () => {
@@ -245,7 +245,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     finally { setBusy(false); }
   }
 
-  const allPeers = nodes.flatMap(node => node.peers.map(peer => ({ node, peer, key: peerKey(node, peer) })));
+  const allPeers = inventoryNodes.map(node => dashboardNode(node, snapshot.cards)).flatMap(node => node.peers.map(peer => ({ node, peer, key: peerKey(node, peer) })));
   const filterTokens = filters.search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const peerDetails = view === 'interfaces' ? allPeers.map(item => ({ ...item, card: peerCard(snapshot.cards, item.node, item.peer) })) : [];
   const serverOptions = new Map(peerDetails.map(({ node }) => [String(node.server.id), node.server.label]));
@@ -387,21 +387,19 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
 
   async function remove(node: NodeRecord) {
     if (node.unavailable) return;
-    const original = inventoryNodes.find(row => row.server.id === node.server.id && row.id === node.id);
-    if (!original || original.has_other_dashboard_peers || original.peers.length !== node.peers.length) {
-      reportError('حذف نود انجام نشد', new Error('این نود Peerهایی خارج از این داشبورد دارد.'));
-      return;
-    }
-    if (!await confirmRemoval(`نود «${label(node)}» و Peerهای وابسته حذف شوند؟`
-      + (node.peers.length ? ' کلاینت‌های متصل به خروجی‌های حذف‌شده به اینترنت عادی منتقل می‌شوند.' : ''))) return;
+    if (!await confirmRemoval(`نود «${label(node)}» از این داشبورد حذف شود؟ Peerهای همین داشبورد در سرور و روتر پاک می‌شوند؛ نود سرور و Peerهای داشبوردهای دیگر حفظ می‌شوند.`)) return;
     setBusy(true);
     try {
-      if (node.peers.length) {
-        if (!snapshot.connected) throw new Error('برای پاک‌سازی خروجی‌های peer، ابتدا به RouterOS وصل شوید.');
-        const interfaces = window.exitflowInterfaces;
-        if (!await interfaces.refresh(snapshot.session)) throw new Error('وضعیت خروجی‌های Peer از RouterOS دریافت نشد.');
-        const current = interfaces.snapshot();
-        if (!current.connected || current.session !== snapshot.session) throw new Error('اتصال به روتر تغییر کرد.');
+      if (!snapshot.connected) throw new Error('برای پاک‌سازی خروجی‌های Peer، ابتدا به RouterOS وصل شوید.');
+      const interfaces = window.exitflowInterfaces;
+      if (!await interfaces.refresh(snapshot.session)) throw new Error('وضعیت خروجی‌های Peer از RouterOS دریافت نشد.');
+      const current = interfaces.snapshot();
+      if (!current.connected || current.session !== snapshot.session) throw new Error('اتصال به روتر تغییر کرد.');
+      const linkedCards = current.cards.filter(card => card.serverParentExitId === node.id && matchesAgentPeer({
+        serverPeerId: card.serverPeerId, serverParentExitId: card.serverParentExitId,
+        serverExit: { id: card.serverExitId, serverId: card.serverId, host: card.serverHost, port: card.serverPort },
+      }, node.server, node.id, card.serverPeerId || card.serverExitId));
+      if (node.peers.length || linkedCards.length) {
         const linked = new Map<string, string>();
         const unlinked: AgentPeer[] = [];
         for (const peer of node.peers) {
@@ -410,15 +408,19 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
           else if (peer.dashboard_owned) unlinked.push(peer);
           else throw new Error('اینترفیس Peer قدیمی روی این روتر پیدا نشد.');
         }
+        const owned = node.peers.filter(peer => peer.dashboard_owned);
+        for (let offset = 0; offset < owned.length; offset += 256) {
+          await bridge.request(node.server.id, { action: 'bulk-remove', ids: owned.slice(offset, offset + 256).map(peer => peer.id) });
+        }
+        for (const card of linkedCards) {
+          if (current.cards.some(row => row.name === card.name)) linked.set(card.name, card.serverPeerId || card.serverExitId || '');
+        }
         if (linked.size) {
           await interfaces.removeNodePeerExits(current.session, [...linked.keys()], name => applyRemoval(node, linked.get(name)!));
         }
-        for (const peer of unlinked) {
-          await bridge.request(node.server.id, { action: 'remove', id: peer.id });
-          applyRemoval(node, peer.id);
-        }
+        for (const peer of unlinked) applyRemoval(node, peer.id);
       }
-      await bridge.request(node.server.id, { action: 'remove', id: node.id });
+      bridge.forgetNode(node.server.id, node.id);
       applyRemoval(node);
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
     finally { setBusy(false); }
@@ -434,7 +436,17 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
       {view === 'nodes' && <section className="card node-management" aria-busy={busy}>
           <div className="relay-board-head"><h2>مدیریت نودهای WireGuard</h2>
             <button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={async () => {
-              try { await window.exitflowInterfaces.action('createTunnel', snapshot.session); }
+              try {
+                const available = inventoryNodes.filter(node => !node.unavailable && !node.activation_pending && !bridge.hasNode(node.server.id, node.id));
+                if (available.length && await window.exitflowFeedback?.confirm('آیا از نودهای قبلی استفاده شود؟', {
+                  title: 'افزودن نودهای موجود', acceptLabel: 'افزودن نودهای قبلی',
+                  items: available.map(node => `${node.server.label} · ${label(node)}`),
+                })) {
+                  for (const node of available) bridge.addNode(node.server.id, node.id);
+                  return;
+                }
+                await window.exitflowInterfaces.action('createTunnel', snapshot.session);
+              }
               catch (error) { reportError('ساخت نود انجام نشد', error); }
             }}>ایجاد نود WireGuard</button>
           </div>
@@ -507,7 +519,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
               action={(kind, target, value) => void peerAction(node, target, kind, value)} />)}
         </div>
         {!busy && allPeers.length > 0 && !visiblePeers.length && <p className="empty">اینترفیسی با این فیلترها پیدا نشد.</p>}
-        {!busy && !inventoryError && !nodes.some(node => node.peers.length) && <p className="empty">Peer وایرگارد وجود ندارد.</p>}
+        {!busy && !inventoryError && !allPeers.length && <p className="empty">Peer وایرگارد وجود ندارد.</p>}
         {feedback}
       </section>}
     </div>

@@ -82,6 +82,11 @@ At the end of installation, the agent prints a private server enrollment link. I
 
 The agent discovers IPv4 addresses configured on the server and can provide one WireGuard exit and one SSTP exit per address. Assigning additional addresses to the server and configuring provider networking are the server administrator's responsibility. Allow the selected VPN protocol and port in the provider firewall.
 
+The Nodes view starts empty for each dashboard profile. Choose **Create WireGuard node** to reuse existing server nodes that are not already in the list, or decline the suggestion to create a new node. The dashboard remembers this list across reloads. Existing dashboard Peer interfaces remain accessible independently of this list.
+
+Removing a node from the dashboard deletes that dashboard's associated Peers from the server in batches and cleans up their RouterOS exits. The server node and other dashboards' Peers remain intact. Connect to the same RouterOS instance before removing a node. Update the server agent to this release for bulk Peer removal; if cleanup fails, the node stays listed so you can retry.
+
+
 To change the agent settings, edit the configuration as root and restart the management service:
 
 ```sh

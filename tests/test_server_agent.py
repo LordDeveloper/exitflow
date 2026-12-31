@@ -1654,6 +1654,10 @@ class AgentTransportTests(unittest.IsolatedAsyncioTestCase):
                 agent_registry.dispatch("POST", {"action": "request", "id": server,
                                                 "request": {"action": "update", "id": peer["id"]}})
                 self.assertEqual(agent_registry.dispatch("POST", cached)["inventory"]["exits"][-1]["label"], "Renamed")
+                call.return_value = {"removed_ids": [peer["id"]]}
+                agent_registry.dispatch("POST", {"action": "request", "id": server,
+                                                "request": {"action": "bulk-remove", "ids": [peer["id"]]}})
+                self.assertEqual([node["id"] for node in agent_registry.dispatch("POST", cached)["inventory"]["exits"]], [parent["id"]])
                 call.return_value = {"removed": parent["id"]}
                 agent_registry.dispatch("POST", {"action": "request", "id": server,
                                                 "request": {"action": "remove", "id": parent["id"]}})

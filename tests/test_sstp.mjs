@@ -546,6 +546,7 @@ function provisioningFixture({ managed = false, target = false } = {}) {
     const iface = { '.id': '*A', name: 'wireguard-1', 'public-key': 'B'.repeat(43) + '=',
         ...(managed ? { comment: 'Exitflow WireGuard interface' } : {}) };
     const context = {
+        rememberNode() {},
         live: { monitoring: true, tunnelCreating: false, wireguardPath: '/interface/wireguard', wireguardPeersPath: '/interface/wireguard/peers' },
         sstpSessionCurrent: () => true,
         sstpList: async (session, path) => path.startsWith('/interface/wireguard/peers?') ? structuredClone(peers)

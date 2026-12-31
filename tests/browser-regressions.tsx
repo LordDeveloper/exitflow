@@ -518,19 +518,29 @@ async function agentNodeLifecycle() {
       { parent_id: parent.id, address: '203.0.113.10', available: true }] });
   let request: Record<string, unknown> | undefined;
   const removed: string[] = [];
+  const savedNodes = new Set<string>();
+  const forgotten: string[] = [];
   const groupCalls: string[] = [];
   const confirmations: string[] = [];
   let confirmBatch = true;
+  let failBulk = false;
   window.exitflowFeedback = { ...originalFeedback, toast: () => {}, confirm: async (message) => {
     confirmations.push(message);
     return confirmBatch;
   } } as typeof window.exitflowFeedback;
   let load: (id: string) => Promise<AgentInventory> = async id => inventory(id === 'server-a' ? 'Node A' : 'Node B');
   window.exitflowServers = { ...originalServers, getServers: () => servers,
+    hasNode: (server, id) => savedNodes.has(server + ':' + id),
+    addNode: (server, id) => { savedNodes.add(server + ':' + id); window.dispatchEvent(new Event('exitflow:servers-update')); },
+    forgetNode: (server, id) => { savedNodes.delete(server + ':' + id); forgotten.push(server + ':' + id); },
     read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id),
     request: async (id, fields) => {
       request = fields;
       if (fields.action === 'remove') removed.push(id + ':' + fields.id);
+      if (fields.action === 'bulk-remove') {
+        if (failBulk) throw new Error('Bulk deletion failed');
+        for (const peer of fields.ids as string[]) removed.push(id + ':' + peer);
+      }
     } };
   const routerSnapshot: InterfacesSnapshot = { session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
   let peerInterface: string | undefined;
@@ -561,6 +571,15 @@ async function agentNodeLifecycle() {
     } };
   try {
     await act(async () => root.render(<NodeManagement />));
+    check(!document.querySelector('.node-card'), 'Server nodes stay hidden before explicit import');
+    confirmBatch = false;
+    await act(async () => container.querySelector<HTMLButtonElement>('.relay-board-head button')!.click());
+    check(savedNodes.size === 0 && groupCalls.at(-1)?.startsWith('createTunnel:'), 'Declining reuse starts new node creation without importing existing nodes');
+    groupCalls.length = 0;
+    confirmBatch = true;
+    await act(async () => container.querySelector<HTMLButtonElement>('.relay-board-head button')!.click());
+    check(confirmations.at(-1)?.includes('آیا از نودهای قبلی استفاده شود؟'), 'Creating offers existing server nodes');
+    check(savedNodes.size === 2 && !groupCalls.length, 'Accepting imports existing nodes without creating new ones');
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
     check([...container.querySelectorAll('.node-card')].every(card => card.getAttribute('data-presence') === 'on'),
       'Enabled WireGuard node cards expose the active background state');
@@ -790,10 +809,15 @@ async function agentNodeLifecycle() {
     load = async id => id === 'server-a' ? { ...inventory('Empty node'), exits: [parent] } : inventory('Node with unlinked peer');
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="remove"]')!.click());
-    check(removed.join(',') === 'server-a:' + parent.id, 'Empty nodes can be deleted without removing any peers');
+    check(!removed.includes('server-a:' + parent.id) && forgotten.includes('server-a:' + parent.id), 'Removing an empty node only forgets its dashboard membership');
+    parent.has_other_dashboard_peers = true;
+    failBulk = true;
     await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="remove"]')!.click());
-    check(removed.join(',') === ['server-a:' + parent.id, 'server-b:' + peer.id, 'server-b:' + parent.id].join(','),
-      'Unlinked server peers are deleted before their node');
+    check(savedNodes.has('server-b:' + parent.id) && container.querySelector('.node-card'), 'Failed peer cleanup preserves node membership for retry');
+    failBulk = false;
+    await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="remove"]')!.click());
+    check(removed.includes('server-b:' + peer.id) && !removed.includes('server-b:' + parent.id) && forgotten.includes('server-b:' + parent.id),
+      'Node removal deletes dashboard peers in bulk and preserves the server parent');
     check(!container.querySelector('.node-card'), 'Successfully removed nodes leave the inventory cards');
     results.push('Agent nodes preserve partial inventories, mark unavailable state and reject stale responses');
   } finally {

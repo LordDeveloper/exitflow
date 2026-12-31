@@ -43,7 +43,7 @@ def interface_operation(method, path, body):
         return 404, {"error": "Route not found."}
     node_id, resource = match.groups()
     if not node_id:
-        actions = {b"GET": "list", b"POST": "create"}
+        actions = {b"GET": "list", b"POST": "create", b"DELETE": "bulk-remove"}
     elif resource == b"config":
         actions = {b"GET": "export"}
     elif resource == b"restart":
@@ -147,6 +147,7 @@ class AgentHTTP:
                 raise ValueError
             has_body = int(size) > 0
             needs_body = ((method == b"POST" and path in {b"/v1/exits", b"/api/interfaces"})
+                          or (method == b"DELETE" and path == b"/api/interfaces")
                           or (method == b"PATCH" and INTERFACE_ROUTE.fullmatch(path)))
             if has_body != bool(needs_body) or (has_body and fields.get(b"content-type") != b"application/json"):
                 raise ValueError

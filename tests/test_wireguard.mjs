@@ -2279,3 +2279,37 @@ test('dashboard node membership starts empty, survives reload and forgets only t
     else globalThis.window = previousWindow;
   }
 });
+
+test('custom peer IPv4 bypasses inventory slots only with agent capability and a valid address', async () => {
+  const server = { id: '1' };
+  const parent = { id: 'ef12345678', endpoint: '203.0.113.1' };
+  for (const [capable, address] of [[false, '203.0.113.25'], [true, '203.0.113.999'], [true, '203.0.113.25']]) {
+    const requests = [];
+    const draft = { protocol: 'wireguard', session: 1, target: parent, targetId: parent.id, targetKind: 'agent-interface', customAddress: true };
+    const live = { tunnelDraft: draft, tunnelCreating: false, tunnelInventoryRequest: 0, agentServers: [server] };
+    const provisioning = createTunnelProvisioning({ live, sstpSessionCurrent: () => true, isIpv4,
+      agentCall: async request => {
+        if (request.action === 'list') return { create_options: ['request_id', 'dashboard_owner', ...(capable ? ['custom_address'] : [])], server_interfaces: [parent], peer_slots: [] };
+        if (request.action === 'create') { requests.push(request); return { id: 'ef87654321' }; }
+        return { config: 'server-generated' };
+      },
+      validateInterfaceName: value => value, connectProvisionedTunnel: async () => {},
+      readAgentServers: async () => {}, showTab() {}, loadInterfacePanel: async () => {}, showRelayToast() {},
+    });
+    if (!capable) {
+      await assert.rejects(provisioning.loadTunnelAddresses(draft, server.id), /به‌روزرسانی/);
+    } else {
+      await provisioning.loadTunnelAddresses(draft, server.id);
+      if (address.endsWith('999')) {
+        await assert.rejects(provisioning.createTunnel(draft, { custom_address: address }, () => {}), /IPv4/);
+        assert.equal(requests.length, 0);
+      } else {
+        assert.equal(await provisioning.createTunnel(draft, { custom_address: address }, () => {}), true);
+        assert.equal(requests[0].address, address);
+        assert.equal(requests[0].ensure_address, true);
+        assert.equal(requests[0].parent_id, parent.id);
+        assert.equal(Object.hasOwn(requests[0], 'interface'), false);
+      }
+    }
+  }
+});

@@ -14,6 +14,7 @@ export interface TunnelController {
   createAll?: (progress: (items: BulkPeerProgress[]) => void) => Promise<BulkPeerProgress[]>;
   protocol: 'wireguard' | 'sstp';
   serverNode?: boolean;
+  customAddress?: boolean;
   targetName: string;
   targetId?: string;
   targetKind?: 'interface' | 'peer' | 'agent-interface';

@@ -820,6 +820,40 @@ class AgentTests(unittest.TestCase):
                            "confirm_dependents": True})
         self.assertEqual(len(agent.operate({"action": "list"}, local_admin=True)["exits"]), 3)
 
+    def test_custom_peer_assigns_address_once_and_retries_with_same_identity(self):
+        command = self.provisioning_host()
+        parent = self.create_server_interface()
+        original = command.side_effect
+        units = self.root / "units"
+        self.enterContext(patch.object(agent, "SYSTEMD_DIR", units))
+
+        def custom_command(*args, **kwargs):
+            if args == ("ip", "-j", "-4", "address", "show"):
+                rows = [{"ifname": row["interface"], "addr_info": [{"local": row["address"], "prefixlen": 32}]}
+                        for row in self.addresses]
+                return subprocess.CompletedProcess(args, 0, json.dumps(rows))
+            if args == ("ip", "-j", "-4", "route", "show", "table", "main", "default"):
+                return subprocess.CompletedProcess(args, 0, '[{"dev":"eth0"}]')
+            if args[:4] == ("ip", "-4", "address", "add"):
+                self.addresses.append({"address": args[4].split('/')[0], "interface": args[6]})
+                return subprocess.CompletedProcess(args, 0, '')
+            return original(*args, **kwargs)
+
+        command.side_effect = custom_command
+        request = {"action": "create", "protocol": "wireguard", "parent_id": parent["id"],
+                   "address": "203.0.113.10", "ensure_address": True, "request_id": "c" * 32,
+                   "dashboard_owner": "a" * 32, "label": "Custom IP"}
+        first = agent.operate(request)
+        retry = agent.operate(request)
+        self.assertEqual(first["id"], retry["id"])
+        self.assertEqual(first["address"], "203.0.113.10")
+        self.assertEqual(agent.read_node(first["id"])["interface"], "eth0")
+        self.assertEqual(len([call for call in command.call_args_list if call.args[:4] == ("ip", "-4", "address", "add")]), 1)
+        self.assertTrue((units / agent.host_addresses.UNIT).is_file())
+        self.assertEqual(agent.host_addresses.records(self.root), [{"address": "203.0.113.10/32", "interface": "eth0"}])
+        agent.operate({"action": "remove", "id": first["id"], "dashboard_owner": "a" * 32})
+        self.assertTrue((self.root / agent.host_addresses.MANIFEST).is_file(), "Peer removal keeps host address persistence")
+
     def test_server_peer_retry_keeps_one_stable_public_ip_allocation(self):
         command = self.provisioning_host()
         parent = self.create_server_interface()

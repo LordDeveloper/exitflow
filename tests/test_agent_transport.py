@@ -23,6 +23,20 @@ class AgentTransportLifecycleTests(unittest.TestCase):
             result = agent_transport.dispatch({"link": LINK, "request": request or {"action": "create"}})
             return result, https
 
+    def test_custom_address_requires_new_capability_and_preserves_create_payload(self):
+        request = {"action": "create", "protocol": "wireguard", "parent_id": "ef12345678",
+                   "address": "203.0.113.10", "ensure_address": True}
+        result, https = self.dispatch([
+            response(200, {"result": {"create_options": ["custom_address"]}}),
+            response(201, {"result": {"id": "ef87654321"}}),
+        ], request)
+        self.assertEqual(result["id"], "ef87654321")
+        calls = https.return_value.request.call_args_list
+        self.assertEqual([call.args[:2] for call in calls], [("GET", "/api/interfaces"), ("POST", "/api/interfaces")])
+        self.assertTrue(json.loads(calls[-1].kwargs["body"])["ensure_address"])
+        with self.assertRaisesRegex(agent_transport.AgentTransportError, "Update the server agent"):
+            self.dispatch([response(200, {"result": {"create_options": []}})], request)
+
     def test_pending_create_returns_only_completed_node(self):
         result, https = self.dispatch([
             response(202, {"operation": {"id": OPERATION, "state": "queued"}}),

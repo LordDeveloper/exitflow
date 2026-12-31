@@ -375,12 +375,12 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     } finally { setBusy(false); }
   }
 
-  async function addPeer(node: NodeRecord, bulkPeers = false) {
+  async function addPeer(node: NodeRecord, bulkPeers = false, customAddress = false) {
     if (node.unavailable || node.activation_pending) return;
     setStatus('');
     try {
       await window.exitflowInterfaces.openTunnelCreate(snapshot.session, node.protocol, {
-        ...node, agentParent: true, serverId: node.server.id, bulkPeers
+        ...node, agentParent: true, serverId: node.server.id, bulkPeers, customAddress
       });
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
   }
@@ -525,7 +525,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     </div>
     {editing && <NameEditDialog node={editing} server={editing.server} session={snapshot.session} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} routerRead={routerRead} busy={busy || Boolean(managing.unavailable) || routerRead === 'pending'}
-      status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)} addAllPeers={() => void addPeer(managing, true)} pingAll={() => void pingAllPeers(managing)}
+      status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)} addAllPeers={() => void addPeer(managing, true)} addCustomPeer={() => void addPeer(managing, false, true)} pingAll={() => void pingAllPeers(managing)}
       action={(kind, peer, value) => void peerAction(managing, peer, kind, value)} />}
     {peerEditing && <NameEditDialog node={peerEditing.peer} server={peerEditing.node.server} session={snapshot.session}
       close={() => setPeerEditing(null)} saved={() => { setPeerEditing(null); void refresh(); }} />}
@@ -538,8 +538,8 @@ const routerActions = [
 type PeerAction = (typeof routerActions)[number][0] | 'install' | 'modem' | 'download' | 'edit' | 'power' | 'restart' | 'remove';
 
 
-function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, addPeer, addAllPeers, pingAll, action }: {
-  node: NodeRecord; snapshot: InterfacesSnapshot; routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; status: string; close(): void; addPeer(): void; addAllPeers(): void; pingAll(): void;
+function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, addPeer, addAllPeers, addCustomPeer, pingAll, action }: {
+  node: NodeRecord; snapshot: InterfacesSnapshot; routerRead: 'pending' | 'ready' | 'unavailable'; busy: boolean; status: string; close(): void; addPeer(): void; addAllPeers(): void; addCustomPeer(): void; pingAll(): void;
   action(action: PeerAction, peer: AgentPeer, value?: string): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -548,7 +548,8 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
     element.showModal();
     return () => element.close();
   }, []);
-  const canAdd = !busy && snapshot.connected && !node.activation_pending && node.capacity > node.peers.length;
+  const canCreate = !busy && !snapshot.busy && snapshot.connected && !node.activation_pending;
+  const canAdd = canCreate && node.capacity > node.peers.length;
   return <dialog ref={dialog} className="interface-tool-dialog node-peer-dialog" aria-labelledby="nodePeersTitle"
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="peer-manager-header">
@@ -561,7 +562,7 @@ function PeerEgressDialog({ node, snapshot, routerRead, busy, status, close, add
         routerRead={routerRead} busy={busy} action={action} />)}
       {!node.peers.length && <p className="empty">هنوز Peerای برای این نود ساخته نشده است.</p>}
     </div></div>
-    <footer className="interface-edit-footer"><p role="status">{status}</p><div className="interface-edit-actions"><button type="button" className="success" disabled={!canAdd} onClick={addPeer}>افزودن Peer و خروجی</button><button type="button" disabled={!canAdd} onClick={addAllPeers}>افزودن تمام ظرفیت</button><button type="button" onClick={close}>بستن</button></div></footer>
+    <footer className="interface-edit-footer"><p role="status">{status}</p><div className="interface-edit-actions"><button type="button" className="success" disabled={!canAdd} onClick={addPeer}>افزودن Peer و خروجی</button><button type="button" disabled={!canCreate} onClick={addCustomPeer}>افزودن Peer با IP سفارشی</button><button type="button" disabled={!canAdd} onClick={addAllPeers}>افزودن تمام ظرفیت</button><button type="button" onClick={close}>بستن</button></div></footer>
   </dialog>;
 }
 

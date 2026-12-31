@@ -86,6 +86,11 @@ The Nodes view starts empty for each dashboard profile. Choose **Create WireGuar
 
 Removing a node from the dashboard deletes that dashboard's associated Peers from the server in batches and cleans up their RouterOS exits. The server node and other dashboards' Peers remain intact. Connect to the same RouterOS instance before removing a node. Update the server agent to this release for bulk Peer removal; if cleanup fails, the node stays listed so you can retry.
 
+In a node's Peer manager, **Add Peer with custom IP** accepts an IPv4 even when there are no free listed addresses. Update the agent first. The agent checks all server interfaces and adds a missing address as `/32` on the preferred main-table default-route interface. Existing addresses keep their interface and prefix. The address must be allocated/routed to the server by its provider.
+
+Custom addresses are saved in `/etc/exitflow/host-addresses.json`. The enabled `exitflow-host-addresses.service` restores missing addresses after the network comes online and before the agent/Peer services start. Removing a Peer keeps its host address; uninstalling ExitFlow removes the restoration service and saved configuration.
+
+
 
 To change the agent settings, edit the configuration as root and restart the management service:
 

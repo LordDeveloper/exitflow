@@ -37,6 +37,9 @@ export function createTunnelProvisioning(context) {
             && !inventory.create_options.includes('wg_optimization')) {
             throw new Error('برای بهینه‌سازی شبکهٔ نود جدید، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
         }
+        if (draft.customAddress && !inventory.create_options.includes('custom_address')) {
+            throw new Error('برای افزودن IP سفارشی و ماندگار، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
+        }
         if (draft.targetKind === 'agent-interface') {
             if (draft.protocol === 'wireguard' && !inventory.create_options.includes('dashboard_owner')) {
                 throw new Error('برای ساخت Peer اختصاصی این داشبورد، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
@@ -90,6 +93,7 @@ export function createTunnelProvisioning(context) {
             if (pending.protocol !== protocol || Boolean(pending.bulk) !== bulk
                 || pending.targetId !== (target?.['.id'] || target?.id || '')
                 || String(pending.target?.serverId || '') !== String(target?.serverId || '')
+                || Boolean(pending.customAddress) !== Boolean(target?.customAddress)
                 || Boolean(pending.serverNode) !== serverNode) {
                 throw new Error('ابتدا افزودن Peerهای قبلی را تکمیل کنید یا از ادامهٔ آن صرف‌نظر کنید.');
             }
@@ -99,11 +103,11 @@ export function createTunnelProvisioning(context) {
         const session = sstpSession();
         await readAgentServers();
         if (!sstpSessionCurrent(session)) throw new Error('اتصال به روتر تغییر کرده است.');
-        const draft = live.tunnelDraft = { protocol, session, target, serverNode, bulk,
+        const draft = live.tunnelDraft = { protocol, session, target, serverNode, bulk, customAddress: Boolean(target?.customAddress),
             targetId: target?.['.id'] || target?.id || '',
             targetKind: target?.agentParent ? 'agent-interface' : target?.kind || (target ? 'interface' : undefined) };
         draft.controller = {
-             protocol, serverNode, bulk, targetName: target?.label || target?.name || '', targetId: target?.['.id'] || target?.id || '',
+             protocol, serverNode, bulk, customAddress: draft.customAddress, targetName: target?.label || target?.name || '', targetId: target?.['.id'] || target?.id || '',
              targetKind: target?.agentParent ? 'agent-interface' : target?.kind || (target ? 'interface' : undefined),
               servers: context.publicServers ? context.publicServers() : [], selected: String(target?.serverId || live.selectedAgentId || ''),
             isCurrent: () => live.tunnelDraft === draft && sstpSessionCurrent(session),
@@ -218,7 +222,16 @@ export function createTunnelProvisioning(context) {
             if (!draft.node && !draft.createRequest) {
                 const values = submitted;
                 const serverInterface = draft.serverNode || (draft.protocol === 'wireguard' && !draft.target);
-                const address = values.address === '' ? null : draft.addresses?.[Number(values.address)];
+                const customAddress = values.custom_address?.trim();
+                if (draft.customAddress || customAddress) {
+                    if (draft.protocol !== 'wireguard' || draft.targetKind !== 'agent-interface'
+                        || !isIpv4(customAddress)) throw new Error('یک IPv4 معتبر برای Peer وارد کنید.');
+                    if (!draft.inventory?.create_options?.includes('custom_address')) {
+                        throw new Error('برای افزودن IP سفارشی و ماندگار، ابتدا ایجنت سرور را به‌روزرسانی کنید.');
+                    }
+                }
+                const address = customAddress ? { address: customAddress }
+                    : values.address === '' ? null : draft.addresses?.[Number(values.address)];
                 if (!draft.connection) throw new Error('سرور را انتخاب کنید.');
                 if (!serverInterface && !address) throw new Error('آدرس خروجی peer را انتخاب کنید.');
                 const interfaces = serverInterface || draft.targetKind === 'agent-interface' ? [] : await sstpList(draft.session, '/interface?.proplist=name');
@@ -282,6 +295,7 @@ export function createTunnelProvisioning(context) {
                         draft.targetKind === 'agent-interface' ? { parent_id: draft.targetId } :
                             draft.targetKind === 'peer' ? { parent_id: draft.targetId } : {}),
                     ...(!serverInterface ? address : {}),
+                    ...(customAddress ? { ensure_address: true } : {}),
                     ...(endpoint ? { endpoint } : {}), ...optional,
                     ...(clientPublicKey ? { client_public_key: clientPublicKey } : {}),
                     request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('') };

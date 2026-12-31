@@ -24,7 +24,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from agent import execution, http_service, peer_conntrack, peer_diagnostics, peer_egress, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
+from agent import execution, host_addresses, http_service, peer_conntrack, peer_diagnostics, peer_egress, release_metadata, service_manager, state, tcp_optimization, terminal, wg_optimization
 from src.agent_transport import parse_link
 from src.desktop_update import LATEST, RELEASES, digest, read_url, version
 import tempfile
@@ -682,9 +682,9 @@ def create_server_peer(data):
     parent = parent_for({"parent_id": data.get("parent_id")})
     label = exit_label(data.get("label"))
     address = public_ipv4(data.get("address"))
-    host = next((row for row in inventory() if row["address"] == address), None)
-    if not host:
-        raise AgentError("Assign the selected public IPv4 to the host before creating a peer.")
+    ensure_address = data.get("ensure_address", False)
+    if type(ensure_address) is not bool:
+        raise AgentError("ensure_address must be a boolean.")
     request_id = data.get("request_id")
     if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
         raise AgentError("Invalid provisioning request ID.")
@@ -700,9 +700,6 @@ def create_server_peer(data):
     if any(item.get("kind") == "peer" and item.get("parent_id") == parent["id"] and item.get("address") == address
            and item.get("dashboard_owner") == data.get("dashboard_owner") for item in current):
         raise ExitConflict("That public IPv4 is already assigned to this server interface.")
-    if data.get("interface") and data["interface"] != host["interface"]:
-        raise AgentError("The selected IPv4 is not assigned to the selected host interface.")
-    egress = wireguard_peer_egress(address, host)
     fields = provisioning_fields(data, "wireguard")
     remote = parent_peer_address(parent, data.get("client_address"),
                                  [item for item in current if item.get("parent_id") == parent["id"]])
@@ -724,6 +721,19 @@ def create_server_peer(data):
     allowed_mode = data.get("allowed_mode", "internet")
     if allowed_mode not in ("node", "internet"):
         raise AgentError("Choose node-only or internet routing.")
+    if ensure_address:
+        try:
+            configure_host_address_service()
+            host = host_addresses.ensure(ROOT, address, command, write)
+        except (OSError, ValueError) as error:
+            raise AgentError(str(error)) from None
+    else:
+        host = next((row for row in inventory() if row["address"] == address), None)
+    if not host:
+        raise AgentError("Assign the selected public IPv4 to the host before creating a peer.")
+    if data.get("interface") and data["interface"] != host["interface"]:
+        raise AgentError("The selected IPv4 is not assigned to the selected host interface.")
+    egress = wireguard_peer_egress(address, host)
     node = {"id": node_id, "kind": "peer", "parent_id": parent["id"], "label": label, "protocol": "wireguard",
             "address": address, **egress, "endpoint": endpoint, "endpoint_port": endpoint_port,
             "port": parent["port"], "pool": parent["pool"], "local": parent["local"], "remote": remote,
@@ -1400,7 +1410,7 @@ def list_interfaces(owner=None, local_admin=False):
                            for address in by_address for uplinks in [by_address[address]]],
             "slots": slots,
             "sstp": sstp, "host": socket.gethostname(),
-            "create_options": ["wg_optimization", "optimization_profile", "tcp_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner", "bulk_remove"]}
+            "create_options": ["wg_optimization", "optimization_profile", "tcp_optimization", "sstp_nodes", "server_interface", "parent_id", "endpoint_port", "keepalive", "allowed_mode", "port", "dns", "mtu", "client_address", "client_public_key", "listen_port", "username", "password", "request_id", "dashboard_owner", "bulk_remove", "custom_address"]}
 
 
 def update_sstp_group(node, settings):
@@ -1892,6 +1902,16 @@ def random_management_port():
         return str(listener.getsockname()[1])
 
 
+def configure_host_address_service():
+    # Remote upgrades preserve management units, so install this lazily too.
+    path = SYSTEMD_DIR / host_addresses.UNIT
+    content = host_addresses.unit(BINARY)
+    if not path.is_file() or path.read_text() != content:
+        write(path, content, 0o644)
+        command("systemctl", "daemon-reload")
+    command("systemctl", "enable", host_addresses.UNIT)
+
+
 def configure_http():
     env = ROOT / ".env"
     if not env.exists():
@@ -1908,10 +1928,11 @@ def configure_http():
     if not certificate.exists():
         command("openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
                 "-subj", "/CN=ExitFlow Agent", "-keyout", str(key), "-out", str(certificate))
+    write(SYSTEMD_DIR / host_addresses.UNIT, host_addresses.unit(BINARY), 0o644)
     write(SYSTEMD_DIR / "exitflow-agent.service", f"""[Unit]
 Description=ExitFlow asynchronous HTTPS management agent
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target {host_addresses.UNIT}
+After=network-online.target {host_addresses.UNIT}
 
 [Service]
 Type=notify
@@ -2140,7 +2161,8 @@ def cleanup_installation(uninstall=False):
         raise AgentError("Refusing cleanup through a symlinked exits directory.")
     units = []
     binaries = set()
-    for name, operation in (("exitflow-agent.service", "serve"), ("exitflow-exit@.service", "up %i")):
+    for name, operation in (("exitflow-agent.service", "serve"), ("exitflow-exit@.service", "up %i"),
+                            (host_addresses.UNIT, "host-addresses-up")):
         path = SYSTEMD_DIR / name
         if path.is_symlink():
             raise AgentError(f"Refusing to remove a symlinked service: {name}.")
@@ -2153,6 +2175,8 @@ def cleanup_installation(uninstall=False):
             binaries.update(owned)
     if uninstall and (SYSTEMD_DIR / "exitflow-agent.service") in units:
         command("systemctl", "disable", "--now", "exitflow-agent.service")
+    if uninstall and (SYSTEMD_DIR / host_addresses.UNIT) in units:
+        command("systemctl", "disable", "--now", host_addresses.UNIT)
     current = nodes()
     if current and (SYSTEMD_DIR / "exitflow-exit@.service") not in units:
         raise AgentError("The ExitFlow exit service template is missing. Restore it before cleanup.")
@@ -3034,7 +3058,7 @@ def diagnostics_command(*args, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=("install", "serve", "http-down", "link", "start", "stop", "restart", "up", "down",
-                                                       "reset", "uninstall", "update", "upgrade-installed", "peer-diagnostics", "peer-egress-repair"),
+                                                       "reset", "uninstall", "update", "upgrade-installed", "peer-diagnostics", "peer-egress-repair", "host-addresses-up"),
                         help="reset removes all exits; uninstall also removes the agent (typed confirmation required)")
     parser.add_argument("id", nargs="?")
     parser.add_argument("--interface", help="Managed WireGuard interface for peer diagnostics or egress repair")
@@ -3069,6 +3093,11 @@ def main():
             wizard(args.wireguard_only)
         elif action == "serve":
             serve_http()
+        elif action == "host-addresses-up":
+            try:
+                host_addresses.restore(ROOT, command)
+            except (OSError, ValueError) as error:
+                raise AgentError(str(error)) from None
         elif action == "http-down":
             stop_http()
         elif action == "link":

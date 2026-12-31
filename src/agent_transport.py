@@ -186,6 +186,19 @@ def dispatch(payload):
                 watchdog.cancel()
             connection.close()
 
+    if "ensure_address" in request:
+        if type(request["ensure_address"]) is not bool:
+            raise ValueError("ensure_address must be a boolean.")
+        if request["ensure_address"]:
+            if action != "create" or request.get("protocol") != "wireguard" or not NODE_ID.fullmatch(str(request.get("parent_id", ""))):
+                raise ValueError("Custom addresses require a WireGuard server peer.")
+            capability_status, capability = send("GET", "/api/interfaces", None)
+            options = capability.get("result", {}).get("create_options", []) if isinstance(capability.get("result"), dict) else []
+            if capability_status == 401:
+                raise AgentTransportError("Agent authentication failed. Import its current connection link.")
+            if capability_status != 200 or not isinstance(options, list) or "custom_address" not in options:
+                raise AgentTransportError("Update the server agent before adding persistent custom IPv4 addresses.")
+
     host_tcp = {"tcp_bbr", "tcp_mtu_probing"}.intersection(request)
     optimization = {key: request[key] for key in ("mss_enabled", "mss_value", "block_quic", "optimization_profile", *host_tcp) if key in request}
     if optimization:

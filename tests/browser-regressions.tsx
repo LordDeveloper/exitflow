@@ -452,6 +452,25 @@ async function tunnelCreation() {
     await act(async () => [...peerForm.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
     current = true;
     await act(async () => window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', {
+      detail: { ...controller, targetName: 'Node', targetId: 'ef12345678', targetKind: 'agent-interface', customAddress: true,
+        addresses: async () => ({ addresses: [], hint: '', total: 0, available: 0, used: 0 }) },
+    })));
+    const customForm = document.getElementById('tunnelCreateForm') as HTMLFormElement;
+    const customInput = customForm.elements.namedItem('custom_address') as HTMLInputElement;
+    const customSubmit = customForm.querySelector<HTMLButtonElement>('[type="submit"]')!;
+    check(customInput && !customForm.elements.namedItem('address') && customSubmit.disabled,
+      'Custom peer mode accepts an IP field even when the server has no free listed addresses');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(customInput, '203.0.113.25');
+      customInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    check(!customSubmit.disabled, 'Entering a custom IPv4 enables peer creation');
+    await act(async () => customForm.requestSubmit());
+    check(submissions.at(-1)?.custom_address === '203.0.113.25' && !Object.hasOwn(submissions.at(-1)!, 'address'),
+      'Custom peer submission carries its IPv4 without an inventory slot index');
+    await act(async () => [...customForm.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
+    current = true;
+    await act(async () => window.dispatchEvent(new CustomEvent('exitflow:tunnel-open', {
       detail: { ...controller, protocol: 'sstp', serverNode: true },
     })));
     const sstpNode = document.getElementById('tunnelCreateForm') as HTMLFormElement;

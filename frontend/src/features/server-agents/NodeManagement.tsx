@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
 import { ExistingNodesDialog } from './ExistingNodesDialog';
+import { previousDashboardNodes } from './node-membership.js';
 import { Icon } from '../../shared/Icon';
 import { downloadInterfaceConfig } from '../interfaces/download';
 import { InterfaceDnsButton, InterfaceDnsCard, InterfaceDnsUsage } from '../interfaces/InterfaceDns';
@@ -87,6 +88,13 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   const nodes = inventoryNodes.filter(node => bridge.hasNode(node.server.id, node.id)).map(node => dashboardNode(node, snapshot.cards));
   const managing = managedNode && dashboardNode(managedNode, snapshot.cards);
   const availableNodes = inventoryNodes.filter(node => !node.unavailable && !node.activation_pending && !bridge.hasNode(node.server.id, node.id));
+
+  useEffect(() => {
+    try {
+      bridge.recoverNodes(previousDashboardNodes(inventoryNodes,
+        snapshot.connected && routerRead === 'ready' ? snapshot.cards : []));
+    } catch (error) { reportError('بازیابی نودهای قبلی انجام نشد', error); }
+  }, [bridge, inventoryNodes, snapshot.connected, snapshot.cards, routerRead]);
 
   async function refresh() {
     const token = ++refreshRequest.current;

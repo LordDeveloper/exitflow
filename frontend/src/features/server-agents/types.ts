@@ -22,6 +22,7 @@ declare global {
   interface Window {
     exitflowServers: {
       hasNode(serverId: string, id: string): boolean;
+      recoverNodes(candidates: { serverId: string; id: string }[]): void;
       addNode(serverId: string, id: string): void;
       forgetNode(serverId: string, id: string): void;
       getServers: () => AgentServer[];

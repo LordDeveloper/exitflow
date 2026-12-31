@@ -16,6 +16,7 @@ import { TunnelCreateDialog } from '../frontend/src/features/server-agents/Tunne
 import type { TunnelController } from '../frontend/src/features/server-agents/tunnel-types';
 import { register as registerNavigation } from '../frontend/src/features/navigation/runtime.js';
 import { NodeManagement } from '../frontend/src/features/server-agents/NodeManagement';
+import { createServerRegistry } from '../frontend/src/features/server-agents/registry.js';
 import { ExistingNodesDialog, type ExistingNode } from '../frontend/src/features/server-agents/ExistingNodesDialog';
 import { ServerAgentsPanel } from '../frontend/src/features/server-agents/ServerAgentsPanel';
 import type { AgentInventory, AgentParent, AgentServerUpdate } from '../frontend/src/features/server-agents/types';
@@ -566,6 +567,50 @@ async function existingNodePicker() {
   } finally { await act(async () => root.render(null)); }
 }
 
+async function previousNodeMigration() {
+  const originalServers = window.exitflowServers;
+  const originalInterfaces = window.exitflowInterfaces;
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
+  const servers = ['a', 'b', 'c'].map(id => ({ id, label: `Server ${id}`, host: `${id}.example`, port: 8443 }));
+  const parent: AgentParent = { id: 'ef00000001', label: 'Previous node', kind: 'interface', protocol: 'wireguard',
+    address: '', interface: 'eth0', endpoint: '203.0.113.1', port: 51820, active: true, enabled: true };
+  const peer = { id: 'ef00000002', parent_id: parent.id, label: 'Previous peer', kind: 'peer', protocol: 'wireguard',
+    address: '203.0.113.2', interface: 'eth0', active: true, enabled: true };
+  const makeBridge = () => createServerRegistry({ ownerStorage: storage, localDashboard: async (_area: string, payload?: { id: string }) => {
+    if (!payload) return { servers };
+    return { exits: [parent, ...(payload.id === 'c' ? [] : [{ ...peer, dashboard_owned: payload.id === 'a' }])] };
+  } }).bridge;
+  const snapshot = { session: 8, connected: true, busy: false, pingAllBusy: false, status: '', modems: [], cards: [] } as InterfacesSnapshot;
+  window.exitflowInterfaces = { ...originalInterfaces, snapshot: () => snapshot, refresh: async () => {
+    snapshot.cards = [{ serverId: 'b', serverPeerId: peer.id, serverParentExitId: parent.id, serverExitId: peer.id }] as InterfacesSnapshot['cards'];
+    window.dispatchEvent(new CustomEvent('exitflow:interfaces', { detail: { ...snapshot } }));
+    return true;
+  } };
+  window.exitflowServers = makeBridge();
+  try {
+    await act(async () => root.render(<NodeManagement />));
+    check(window.exitflowServers.hasNode('a', parent.id) && window.exitflowServers.hasNode('b', parent.id),
+      'Pre-update nodes recover from dashboard-owned peers and legacy RouterOS links');
+    check(!window.exitflowServers.hasNode('c', parent.id) && container.querySelectorAll('.node-card').length === 2,
+      'Migration keeps unrelated server nodes hidden');
+    await act(async () => window.exitflowServers.forgetNode('b', parent.id));
+    check(!window.exitflowServers.hasNode('b', parent.id) && container.querySelectorAll('.node-card').length === 1,
+      'A stale router link cannot restore an explicitly forgotten node');
+    await act(async () => root.render(null));
+    window.exitflowServers = makeBridge();
+    await act(async () => root.render(<NodeManagement />));
+    check(!window.exitflowServers.hasNode('b', parent.id), 'Forgotten nodes remain forgotten after profile reload');
+    await act(async () => window.exitflowServers.addNode('b', parent.id));
+    check(container.querySelectorAll('.node-card').length === 2, 'The node picker can explicitly add a forgotten node again');
+    results.push('Pre-update node migration restores owned/linked nodes and preserves explicit removals across reloads');
+  } finally {
+    await act(async () => root.render(null));
+    window.exitflowServers = originalServers;
+    window.exitflowInterfaces = originalInterfaces;
+  }
+}
+
 async function agentNodeLifecycle() {
   const originalFeedback = window.exitflowFeedback;
   const originalServers = window.exitflowServers;
@@ -599,6 +644,7 @@ async function agentNodeLifecycle() {
   let load: (id: string) => Promise<AgentInventory> = async id => inventory(id === 'server-a' ? 'Node A' : 'Node B');
   window.exitflowServers = { ...originalServers, getServers: () => servers,
     hasNode: (server, id) => savedNodes.has(server + ':' + id),
+    recoverNodes() {},
     addNode: (server, id) => { savedNodes.add(server + ':' + id); window.dispatchEvent(new Event('exitflow:servers-update')); },
     forgetNode: (server, id) => { savedNodes.delete(server + ':' + id); forgotten.push(server + ':' + id); },
     read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id),
@@ -1056,6 +1102,7 @@ try {
   await tunnelCreation();
   await bulkPeerProgress();
   await existingNodePicker();
+  await previousNodeMigration();
   await agentNodeLifecycle();
   await serverCards();
   Object.assign(window, { regressionResult: { passed: results } });

@@ -17,6 +17,12 @@ export function createServerRegistry({ localDashboard, requestTimeout = 80000, o
         return { dashboard_owner: owner };
     }
     const nodesKey = 'exitflow.dashboard-nodes';
+    const dismissedNodesKey = 'exitflow.dismissed-dashboard-nodes';
+    function dismissedNodes() {
+        const value = JSON.parse(ownerStorage.getItem(dismissedNodesKey) || '[]');
+        if (!Array.isArray(value)) throw new Error('Invalid dismissed dashboard node list.');
+        return value;
+    }
     function savedNodes() {
         const value = JSON.parse(ownerStorage.getItem(nodesKey) || '[]');
         if (!Array.isArray(value)) throw new Error('Invalid dashboard node list.');
@@ -27,7 +33,25 @@ export function createServerRegistry({ localDashboard, requestTimeout = 80000, o
         const key = String(serverId) + ':' + id;
         const nodes = savedNodes().filter(value => value !== key);
         if (added) nodes.push(key);
+        const dismissed = dismissedNodes().filter(value => value !== key);
+        if (!added) dismissed.push(key);
+        ownerStorage.setItem(dismissedNodesKey, JSON.stringify(dismissed));
         ownerStorage.setItem(nodesKey, JSON.stringify(nodes));
+        window.dispatchEvent(new Event('exitflow:servers-update'));
+    }
+    function recoverNodes(candidates) {
+        if (!candidates.length) return;
+        const saved = new Set(savedNodes());
+        const dismissed = new Set(dismissedNodes());
+        let changed = false;
+        for (const { serverId, id } of candidates) {
+            const key = String(serverId) + ':' + id;
+            if (saved.has(key) || dismissed.has(key)) continue;
+            saved.add(key);
+            changed = true;
+        }
+        if (!changed) return;
+        ownerStorage.setItem(nodesKey, JSON.stringify([...saved]));
         window.dispatchEvent(new Event('exitflow:servers-update'));
     }
     let servers = [];
@@ -175,6 +199,7 @@ export function createServerRegistry({ localDashboard, requestTimeout = 80000, o
     }
     const bridge = {
         hasNode,
+        recoverNodes,
         addNode: (serverId, id) => saveNode(serverId, id, true),
         forgetNode: (serverId, id) => saveNode(serverId, id, false),
         getServers: () => servers.map(({ id, label, host, port }) => ({ id: String(id), label, host, port })),
@@ -232,6 +257,7 @@ export function createServerRegistry({ localDashboard, requestTimeout = 80000, o
                 servers = [];
                 peerInventories.clear();
                 ownerStorage?.removeItem?.(nodesKey);
+                ownerStorage?.removeItem?.(dismissedNodesKey);
                 publish();
             });
         }

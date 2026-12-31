@@ -13,6 +13,7 @@ import { createProbe } from '../frontend/src/features/network/probe.js';
 import { createDiscovery } from '../frontend/src/features/network/discovery.js';
 import { register as peerProbes } from '../frontend/src/features/diagnostics/peer-probes.js';
 import { createServerRegistry } from '../frontend/src/features/server-agents/registry.js';
+import { previousDashboardNodes } from '../frontend/src/features/server-agents/node-membership.js';
 import { createRelaySnapshot } from '../frontend/src/features/relays/snapshot.js';
 import { register as routingModel } from '../frontend/src/features/devices/routing-model.js';
 import { register as modemSelection } from '../frontend/src/features/interfaces/modem-selection.js';
@@ -2311,5 +2312,52 @@ test('custom peer IPv4 bypasses inventory slots only with agent capability and a
         assert.equal(Object.hasOwn(requests[0], 'interface'), false);
       }
     }
+  }
+});
+
+test('previous node recovery uses owned peers or unique router associations, never the whole server inventory', () => {
+  const a = { id: 'a', host: 'a.example', port: 8443 };
+  const b = { id: 'b', host: 'b.example', port: 8443 };
+  const node = { id: 'ef00000001', peers: [{ id: 'ef00000002' }], server: a };
+  const nodes = [node, { ...node, server: b }, { id: 'ef00000003', server: a, peers: [] }];
+  assert.deepEqual(previousDashboardNodes(nodes, []), []);
+  assert.deepEqual(previousDashboardNodes([{ ...node, peers: [{ id: 'ef00000002', dashboard_owned: true }] }, nodes[1]], []),
+    [{ serverId: 'a', id: node.id }]);
+  assert.deepEqual(previousDashboardNodes(nodes, [{ serverPeerId: 'ef00000002' }]), [], 'Ambiguous old IDs never import both servers');
+  assert.deepEqual(previousDashboardNodes(nodes, [{ serverExitId: 'ef00000002', serverId: 'b' }]), [{ serverId: 'b', id: node.id }]);
+  assert.deepEqual(previousDashboardNodes(nodes, [{ serverPeerId: 'ef00000002', serverParentExitId: 'ef00000009', serverId: 'a' }]), []);
+  assert.deepEqual(previousDashboardNodes(nodes, [{ serverExitId: 'ef00000003', serverNode: true, serverHost: 'A.EXAMPLE.', serverPort: 8443 }]),
+    [{ serverId: 'a', id: 'ef00000003' }]);
+});
+
+test('recovered node membership is idempotent and explicit removals survive recovery and reload', () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = new EventTarget();
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  let changes = 0;
+  window.addEventListener('exitflow:servers-update', () => changes++);
+  try {
+    const bridge = () => createServerRegistry({ ownerStorage: storage, localDashboard: async () => ({ servers: [] }) }).bridge;
+    const first = bridge();
+    first.addNode('a', 'existing');
+    first.recoverNodes([{ serverId: 'a', id: 'previous' }, { serverId: 'b', id: 'previous' }]);
+    assert.equal(first.hasNode('a', 'existing'), true);
+    assert.equal(first.hasNode('a', 'previous'), true);
+    assert.equal(first.hasNode('b', 'previous'), true);
+    const before = changes;
+    first.recoverNodes([{ serverId: 'a', id: 'previous' }]);
+    assert.equal(changes, before, 'No repeated inventory refresh on an unchanged recovery');
+    first.forgetNode('a', 'previous');
+    const reloaded = bridge();
+    reloaded.recoverNodes([{ serverId: 'a', id: 'previous' }, { serverId: 'b', id: 'previous' }]);
+    assert.equal(reloaded.hasNode('a', 'previous'), false);
+    assert.equal(reloaded.hasNode('b', 'previous'), true);
+    reloaded.addNode('a', 'previous');
+    assert.equal(reloaded.hasNode('a', 'previous'), true);
+    assert.deepEqual(JSON.parse(values.get('exitflow.dismissed-dashboard-nodes')), []);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
   }
 });

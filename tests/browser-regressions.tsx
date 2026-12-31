@@ -16,6 +16,7 @@ import { TunnelCreateDialog } from '../frontend/src/features/server-agents/Tunne
 import type { TunnelController } from '../frontend/src/features/server-agents/tunnel-types';
 import { register as registerNavigation } from '../frontend/src/features/navigation/runtime.js';
 import { NodeManagement } from '../frontend/src/features/server-agents/NodeManagement';
+import { ExistingNodesDialog, type ExistingNode } from '../frontend/src/features/server-agents/ExistingNodesDialog';
 import { ServerAgentsPanel } from '../frontend/src/features/server-agents/ServerAgentsPanel';
 import type { AgentInventory, AgentParent, AgentServerUpdate } from '../frontend/src/features/server-agents/types';
 import { themeRegressions } from './theme-regressions';
@@ -517,6 +518,54 @@ async function bulkPeerProgress() {
   } finally { await act(async () => root.render(null)); }
 }
 
+async function existingNodePicker() {
+  const serverA = { id: 'a', label: 'Server A', host: 'a.example', port: 8443 };
+  const serverB = { id: 'b', label: 'Server B', host: 'b.example', port: 8443 };
+  const base: ExistingNode = { id: 'ef00000001', label: 'Amsterdam', kind: 'interface', protocol: 'wireguard',
+    address: '', interface: 'wg-main', endpoint: '203.0.113.1', port: 51820, enabled: true, active: true,
+    server: serverA, peers: [], capacity: 8 };
+  const nodes = [base, { ...base, id: 'ef00000002', label: 'Berlin' }, { ...base, label: 'London', server: serverB }];
+  let added: ExistingNode[] = [];
+  let closed = false;
+  const render = () => root.render(<ExistingNodesDialog nodes={nodes} disabled={false} close={() => { closed = true; }}
+    add={selection => { added = selection; }} createNew={() => { throw new Error('Unexpected creation'); }} />);
+  try {
+    await act(async () => render());
+    let picker = container.querySelector<HTMLDialogElement>('.existing-nodes-dialog')!;
+    check(picker.matches(':modal') && picker.querySelectorAll('.existing-node-group').length === 2,
+      'Existing nodes are grouped by server in a native modal');
+    check(picker.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled, 'Import requires at least one selection');
+    await act(async () => picker.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    const search = picker.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'b.example');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    check(picker.querySelectorAll('.existing-node-option').length === 1 && picker.textContent?.includes('London'),
+      'Search filters by server address');
+    await act(async () => picker.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await act(async () => picker.querySelector('form')!.requestSubmit());
+    check(added.length === 2 && added[0]?.server.id === 'a' && added[1]?.server.id === 'b',
+      'Multi-select preserves hidden selections and distinguishes equal node IDs on different servers');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'no-match');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    check(!picker.querySelector('.existing-node-option') && picker.textContent?.includes('پیدا نشد'), 'Empty search has a local empty state');
+    await act(async () => picker.querySelector<HTMLButtonElement>('[aria-label="بستن انتخاب نودها"]')!.click());
+    check(closed, 'Cancel closes the picker without importing another node');
+    await act(async () => root.render(null));
+    added = [];
+    await act(async () => render());
+    picker = container.querySelector<HTMLDialogElement>('.existing-nodes-dialog')!;
+    check(!picker.querySelector('input:checked'), 'Reopening starts with no stale selections');
+    await act(async () => picker.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]!.click());
+    await act(async () => picker.querySelector('form')!.requestSubmit());
+    check(added.length === 1 && added[0]?.id === 'ef00000002', 'A single selected node can be imported independently');
+    results.push('Existing node picker supports single/multiple selection, server groups, search and cancellation');
+  } finally { await act(async () => root.render(null)); }
+}
+
 async function agentNodeLifecycle() {
   const originalFeedback = window.exitflowFeedback;
   const originalServers = window.exitflowServers;
@@ -591,14 +640,18 @@ async function agentNodeLifecycle() {
   try {
     await act(async () => root.render(<NodeManagement />));
     check(!document.querySelector('.node-card'), 'Server nodes stay hidden before explicit import');
-    confirmBatch = false;
     await act(async () => container.querySelector<HTMLButtonElement>('.relay-board-head button')!.click());
-    check(savedNodes.size === 0 && groupCalls.at(-1)?.startsWith('createTunnel:'), 'Declining reuse starts new node creation without importing existing nodes');
+    let picker = container.querySelector<HTMLDialogElement>('.existing-nodes-dialog')!;
+    check(picker.matches(':modal') && picker.querySelectorAll('input[type="checkbox"]').length === 2,
+      'Creating opens a node picker with only nodes not already added');
+    await act(async () => [...picker.querySelectorAll('button')].find(button => button.textContent === 'ساخت نود جدید')!.click());
+    check(savedNodes.size === 0 && groupCalls.at(-1)?.startsWith('createTunnel:'), 'Choosing a new node does not import existing nodes');
     groupCalls.length = 0;
-    confirmBatch = true;
     await act(async () => container.querySelector<HTMLButtonElement>('.relay-board-head button')!.click());
-    check(confirmations.at(-1)?.includes('آیا از نودهای قبلی استفاده شود؟'), 'Creating offers existing server nodes');
-    check(savedNodes.size === 2 && !groupCalls.length, 'Accepting imports existing nodes without creating new ones');
+    picker = container.querySelector<HTMLDialogElement>('.existing-nodes-dialog')!;
+    await act(async () => [...picker.querySelectorAll('button')].find(button => button.textContent === 'انتخاب همه')!.click());
+    await act(async () => picker.querySelector('form')!.requestSubmit());
+    check(savedNodes.size === 2 && !groupCalls.length, 'Selected nodes are imported without creating new ones');
     check(document.querySelectorAll('.node-card').length === 2, 'Equal node IDs on different servers remain separate');
     check([...container.querySelectorAll('.node-card')].every(card => card.getAttribute('data-presence') === 'on'),
       'Enabled WireGuard node cards expose the active background state');
@@ -1002,6 +1055,7 @@ try {
   await desktopUpdate();
   await tunnelCreation();
   await bulkPeerProgress();
+  await existingNodePicker();
   await agentNodeLifecycle();
   await serverCards();
   Object.assign(window, { regressionResult: { passed: results } });

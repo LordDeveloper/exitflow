@@ -7,6 +7,7 @@ import { reportError } from '../../shared/feedback/report-error';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
+import { ExistingNodesDialog } from './ExistingNodesDialog';
 import { Icon } from '../../shared/Icon';
 import { downloadInterfaceConfig } from '../interfaces/download';
 import { InterfaceDnsButton, InterfaceDnsCard, InterfaceDnsUsage } from '../interfaces/InterfaceDns';
@@ -78,12 +79,14 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   const [peerEditing, setPeerEditing] = useState<{ node: NodeRecord; peer: AgentPeer } | null>(null);
   const [routerRead, setRouterRead] = useState<'pending' | 'ready' | 'unavailable'>('pending');
   const [managedNode, setManaging] = useState<NodeRecord | null>(null);
+  const [choosingNodes, setChoosingNodes] = useState(false);
   const refreshRequest = useRef(0);
   const mounted = useRef(true);
   const [snapshot, setSnapshot] = useState<InterfacesSnapshot>(() => window.exitflowInterfaces?.snapshot() ?? emptySnapshot);
 
   const nodes = inventoryNodes.filter(node => bridge.hasNode(node.server.id, node.id)).map(node => dashboardNode(node, snapshot.cards));
   const managing = managedNode && dashboardNode(managedNode, snapshot.cards);
+  const availableNodes = inventoryNodes.filter(node => !node.unavailable && !node.activation_pending && !bridge.hasNode(node.server.id, node.id));
 
   async function refresh() {
     const token = ++refreshRequest.current;
@@ -437,12 +440,8 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
           <div className="relay-board-head"><h2>مدیریت نودهای WireGuard</h2>
             <button type="button" className="success compact" disabled={busy || !snapshot.connected} onClick={async () => {
               try {
-                const available = inventoryNodes.filter(node => !node.unavailable && !node.activation_pending && !bridge.hasNode(node.server.id, node.id));
-                if (available.length && await window.exitflowFeedback?.confirm('آیا از نودهای قبلی استفاده شود؟', {
-                  title: 'افزودن نودهای موجود', acceptLabel: 'افزودن نودهای قبلی',
-                  items: available.map(node => `${node.server.label} · ${label(node)}`),
-                })) {
-                  for (const node of available) bridge.addNode(node.server.id, node.id);
+                if (availableNodes.length) {
+                  setChoosingNodes(true);
                   return;
                 }
                 await window.exitflowInterfaces.action('createTunnel', snapshot.session);
@@ -523,6 +522,18 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
         {feedback}
       </section>}
     </div>
+    {choosingNodes && <ExistingNodesDialog nodes={availableNodes.map(node => dashboardNode(node, snapshot.cards))}
+      disabled={busy || snapshot.busy || !snapshot.connected} close={() => setChoosingNodes(false)}
+      add={selected => {
+        try {
+          for (const node of selected) bridge.addNode(node.server.id, node.id);
+          setChoosingNodes(false);
+        } catch (error) { reportError('افزودن نودها انجام نشد', error); }
+      }}
+      createNew={() => {
+        setChoosingNodes(false);
+        void window.exitflowInterfaces.action('createTunnel', snapshot.session).catch(error => reportError('ساخت نود انجام نشد', error));
+      }} />}
     {editing && <NameEditDialog node={editing} server={editing.server} session={snapshot.session} unavailable={editing.unavailable} close={() => setEditing(null)} saved={() => { setEditing(null); void refresh(); }} />}
     {managing && <PeerEgressDialog node={managing} snapshot={snapshot} routerRead={routerRead} busy={busy || Boolean(managing.unavailable) || routerRead === 'pending'}
       status={status} close={() => setManaging(null)} addPeer={() => void addPeer(managing)} addAllPeers={() => void addPeer(managing, true)} addCustomPeer={() => void addPeer(managing, false, true)} pingAll={() => void pingAllPeers(managing)}

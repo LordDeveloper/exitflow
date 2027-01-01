@@ -651,6 +651,10 @@ async function agentNodeLifecycle() {
     read: async () => { window.dispatchEvent(new Event('exitflow:servers-update')); }, inventory: id => load(id),
     request: async (id, fields) => {
       request = fields;
+      if (fields.id === parent.id && ['start', 'stop', 'restart'].includes(String(fields.action))) {
+        parent.enabled = parent.active = fields.action !== 'stop';
+        parent.node_suspended = fields.action === 'stop';
+      }
       if (fields.action === 'remove') removed.push(id + ':' + fields.id);
       if (fields.action === 'bulk-remove') {
         if (bulkWait) await bulkWait;
@@ -710,6 +714,21 @@ async function agentNodeLifecycle() {
       'Disabled WireGuard node cards expose the inactive background state even before runtime activity changes');
     parent.enabled = true;
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    parent.last_error = 'wg-quick failed: Interface configuration is unavailable';
+    parent.last_error_at = 1700000000;
+    await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
+    check(container.querySelector('.node-last-error')?.textContent?.includes(parent.last_error)
+      && container.querySelector('.node-last-error time'), 'Node cards show the latest failure with its timestamp');
+    let nodeFooter = container.querySelector<HTMLElement>('.node-actions')!;
+    check(nodeFooter.querySelector('[data-icon="restart"] svg') && nodeFooter.querySelector('[data-icon="power"] svg'),
+      'Node lifecycle controls reuse the existing icon footer');
+    await act(async () => nodeFooter.querySelector<HTMLButtonElement>('[data-icon="power"]')!.click());
+    check(request?.action === 'stop' && request.id === parent.id, 'Stop icon targets the selected server node');
+    nodeFooter = container.querySelector<HTMLElement>('.node-actions')!;
+    await act(async () => nodeFooter.querySelector<HTMLButtonElement>('[data-icon="start"]')!.click());
+    check(String(request?.action) === 'start', 'A manually stopped node exposes its start icon');
+    await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="restart"]')!.click());
+    check(String(request?.action) === 'restart' && request?.id === parent.id, 'Restart icon restarts the server node');
     const openNodeEditor = async () => {
       await act(async () => container.querySelector<HTMLButtonElement>('.node-actions button[aria-label^="ویرایش"]')!.click());
       return container.querySelector<HTMLDialogElement>('[aria-labelledby="nodeEditTitle"]')!;

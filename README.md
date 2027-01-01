@@ -90,6 +90,11 @@ In a node's Peer manager, **Add Peer with custom IP** accepts an IPv4 even when 
 
 Custom addresses are saved in `/etc/exitflow/host-addresses.json`. The enabled `exitflow-host-addresses.service` restores missing addresses after the network comes online and before the agent/Peer services start. Removing a Peer keeps its host address; uninstalling ExitFlow removes the restoration service and saved configuration.
 
+Enabled WireGuard nodes recover automatically when their service fails or their managed interface disappears. Failed exit services also retry through systemd. Recovery respects disabled units, provisioning in progress and explicit dashboard stops, with a cooldown between monitor attempts. A live, healthy interface is preserved even if systemd temporarily reports its service inactive.
+
+Node cards keep start/stop and restart controls in the icon footer and display the latest error with its timestamp. Status refreshes every 15 seconds while the view is open. Errors persist through recovery and are cached for offline display; private WireGuard keys are redacted. Update the server agent to install the recovery service settings.
+
+
 
 
 To change the agent settings, edit the configuration as root and restart the management service:

@@ -187,6 +187,18 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     };
   }, []);
 
+  const refreshLatest = useRef(refresh);
+  refreshLatest.current = refresh;
+  const busyLatest = useRef(busy);
+  busyLatest.current = busy;
+  useEffect(() => {
+    if (view === 'hidden') return;
+    const timer = window.setInterval(() => {
+      if (!busyLatest.current && !removalRunning.current && !batchRunning.current) void refreshLatest.current();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [view]);
+
   const managingId = managing?.id;
   const routerSession = snapshot.session;
   const routerConnected = snapshot.connected;
@@ -400,6 +412,19 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
   }
 
+  async function nodeAction(node: NodeRecord, action: 'start' | 'stop' | 'restart') {
+    if (busy || node.unavailable || removalRunning.current) return;
+    if (action !== 'start' && !await window.exitflowFeedback?.confirm(
+      `نود «${label(node)}» ${action === 'stop' ? 'متوقف' : 'ریستارت'} شود؟ اتصال Peerهای این نود موقتاً قطع می‌شود.`,
+      { title: action === 'stop' ? 'توقف نود' : 'ریستارت نود', acceptLabel: action === 'stop' ? 'توقف' : 'ریستارت', destructive: action === 'stop' }
+    )) return;
+    setBusy(true);
+    try {
+      await bridge.request(node.server.id, { action, id: node.id });
+    } catch (error) { reportError('تغییر وضعیت نود انجام نشد', error); }
+    finally { await refresh(); }
+  }
+
   async function remove(node: NodeRecord, retry = false) {
     if (node.unavailable || removalRunning.current || busy) return;
     if (!retry && !await confirmRemoval(`نود «${label(node)}» از این داشبورد حذف شود؟ Peerهای همین داشبورد در سرور و روتر پاک می‌شوند؛ نود سرور و Peerهای داشبوردهای دیگر حفظ می‌شوند.`)) return;
@@ -494,6 +519,7 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
               <div className="relay-metric-wide"><strong>{node.service_active === undefined
                 ? (node.enabled ? 'فعال در راه‌اندازی' : 'غیرفعال در راه‌اندازی')
                 : (node.service_active ? 'در حال اجرا' : 'متوقف')}</strong><span>سرویس systemd</span></div>
+              {node.auto_recovery !== undefined && <div><strong>{node.node_suspended ? 'توقف دستی' : node.auto_recovery ? 'فعال' : 'غیرفعال'}</strong><span>بازیابی خودکار</span></div>}
               {node.wg_optimization && <>
                 <div className="relay-metric-wide"><strong>{optimizationProfileLabel(node.optimization_profile)}</strong><span>پروفایل بهینه‌سازی</span></div>
                 <div><strong>{node.mss_enabled ? (node.mss_value ?? 1240) : 'خاموش'}</strong><span>TCP MSS</span></div>
@@ -504,7 +530,15 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
                 <div><strong>{node.tcp_mtu_probing === 2 ? 'همیشه' : node.tcp_mtu_probing === 1 ? 'خودکار' : 'خاموش'}</strong><span>کشف MTU سرور</span></div>
               </>}
             </div>
-            <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(inventoryNodes.find(row => row.server.id === node.server.id && row.id === node.id) ?? node)}><Icon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><Icon name="edit" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><Icon name="remove" /></button></footer>
+            {node.last_error && <div className="node-last-error"><strong><Icon name="alert" size={14} />آخرین خطای نود</strong>
+              <p dir="auto">{node.last_error}</p>{node.last_error_at && <time dateTime={new Date(node.last_error_at * 1000).toISOString()}>
+                {new Date(node.last_error_at * 1000).toLocaleString('fa-IR')}</time>}</div>}
+            <footer className="relay-actions node-actions"><button type="button" className="relay-icon" title={`مدیریت peerهای ${label(node)}`} aria-label={`مدیریت peerهای ${label(node)}`} disabled={busy} onClick={() => setManaging(inventoryNodes.find(row => row.server.id === node.server.id && row.id === node.id) ?? node)}><Icon name="peers" /></button><button type="button" className="relay-icon" title={`ویرایش ${label(node)}`} aria-label={`ویرایش ${label(node)}`} disabled={busy || node.unavailable} onClick={() => setEditing(node)}><Icon name="edit" /></button><button type="button" className="relay-icon" data-icon={node.node_suspended || !node.enabled ? 'start' : 'power'}
+              title={node.node_suspended || !node.enabled ? 'شروع نود' : 'توقف نود'} aria-label={`${node.node_suspended || !node.enabled ? 'شروع' : 'توقف'} نود ${label(node)}`}
+              disabled={busy || node.unavailable || node.activation_pending} onClick={() => void nodeAction(node, node.node_suspended || !node.enabled ? 'start' : 'stop')}>
+              <Icon name={node.node_suspended || !node.enabled ? 'start' : 'power'} /></button>
+            <button type="button" className="relay-icon" data-icon="restart" title="ریستارت نود" aria-label={`ریستارت نود ${label(node)}`}
+              disabled={busy || node.unavailable || node.activation_pending} onClick={() => void nodeAction(node, 'restart')}><Icon name="restart" /></button><button type="button" className="relay-icon" data-icon="remove" title={`حذف ${label(node)}`} aria-label={`حذف ${label(node)}`} disabled={busy || node.unavailable} onClick={() => { void remove(node); }}><Icon name="remove" /></button></footer>
           </article>)}{!nodes.length && !busy && !inventoryError && <p className="empty">نود WireGuard وجود ندارد.</p>}</div>
           {feedback}
       </section>}

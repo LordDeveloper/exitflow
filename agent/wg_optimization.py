@@ -34,6 +34,8 @@ def interface_up(node_id):
         return None
     try:
         return bool(int((Path("/sys/class/net") / node_id / "flags").read_text().strip(), 16) & 1)
+    except FileNotFoundError:
+        return False
     except (OSError, ValueError):
         return None
 

@@ -292,7 +292,37 @@ def node_dir(node):
 
 
 def service(node, *args, **kwargs):
-    return command("systemctl", *args, UNIT + node["id"] + ".service", **kwargs)
+    try:
+        return command("systemctl", *args, UNIT + node["id"] + ".service", **kwargs)
+    except AgentError as error:
+        try:
+            logs = service_manager.exit_journal(command, node["id"])
+            detail = next((line for line in reversed(logs) if re.search(
+                r"wg-quick failed|AgentError|Error:|permission denied|unable to|not found|already exists", line, re.I)), "")
+        except AgentError:
+            detail = ""
+        record_node_error(node, detail or str(error))
+        raise
+
+
+def record_node_error(node, message):
+    directory = node_dir(node)
+    if not directory.is_dir():
+        return
+    try:
+        write(directory / "last-error.json", json.dumps({"message": diagnostic_text(message)[:1200], "at": time.time()}) + "\n")
+    except (AgentError, OSError):
+        pass
+
+
+def last_node_error(node):
+    try:
+        value = json.loads((node_dir(node) / "last-error.json").read_text())
+        if isinstance(value, dict) and isinstance(value.get("message"), str) and isinstance(value.get("at"), (int, float)):
+            return {"last_error": diagnostic_text(value["message"])[:1200], "last_error_at": value["at"]}
+    except (OSError, ValueError):
+        pass
+    return {}
 
 
 def accel_binary():
@@ -464,6 +494,9 @@ def provisioning_fingerprint(values):
 
 
 def activate_node(node):
+    if wg_optimization.supported(node):
+        node["node_suspended"] = False
+        save_node(node)
     service(node, "enable", "--now")
     node["activation_pending"] = False
     save_node(node)
@@ -577,6 +610,9 @@ def refresh_peer_config(peer, parent):
 
 
 def stop_node(node):
+    if wg_optimization.supported(node):
+        node["node_suspended"] = True
+        save_node(node)
     service(node, "disable", "--now")
     if node.get("kind") == "peer" and node["protocol"] == "wireguard":
         parent = parent_for(node)
@@ -1362,6 +1398,11 @@ def public(node, statuses=None, sstp_available=None):
         if link_up is not None:
             out["active"] = link_up
         out.update(optimization_settings(node), wg_optimization=True, optimization_profile=node.get("optimization_profile"))
+        out["auto_recovery"] = bool(out["enabled"] and not node.get("node_suspended") and not node.get("activation_pending"))
+        out.update(last_node_error(node))
+        result = status.get("result")
+        if not out.get("last_error") and result and result != "success":
+            out["last_error"] = f"systemd: {result} (exit status {status.get('exit_status') or 'unknown'})"
     return out
 
 
@@ -1797,8 +1838,11 @@ def operate(payload, *, local_admin=False):
     elif action == "stop":
         stop_node(node)
     elif action == "restart":
+        if wg_optimization.supported(node):
+            node["node_suspended"] = False
+            save_node(node)
         if service(node, "is-active", check=False).returncode != 0:
-            if node.get("kind") != "peer":
+            if node.get("kind") != "peer" and not wg_optimization.supported(node):
                 raise AgentError("Start the node before restarting.")
             return public(resume_node(node))
         if node.get("kind") == "peer" and node["protocol"] == "wireguard":
@@ -1977,6 +2021,7 @@ Wants=network-online.target
 Requisite=exitflow-agent.service
 PartOf=exitflow-agent.service
 After=network-online.target exitflow-agent.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
@@ -1985,6 +2030,8 @@ NotifyAccess=all
 UMask=0077
 ExecStart={BINARY} up %i
 ExecStopPost={BINARY} down %i
+Restart=on-failure
+RestartSec=10
 TimeoutStartSec=45
 TimeoutStopSec=30
 
@@ -2016,6 +2063,9 @@ def management_firewall(port, add):
         command(*prefix, "-D", "INPUT", *rule)
 
 
+_node_recovery_attempts = {}
+
+
 def reconcile_wireguard_egress(addresses=None):
     if addresses is None:
         addresses = inventory()
@@ -2023,18 +2073,49 @@ def reconcile_wireguard_egress(addresses=None):
     current_nodes = nodes()
     parents = [node for node in current_nodes if wg_optimization.supported(node)]
     parent_statuses = service_manager.exit_statuses(command, [node["id"] for node in parents]) if parents else {}
+    unavailable_parents = set()
     for parent in parents:
         status = parent_statuses.get(parent["id"], {})
+        if parent.get("node_suspended") or status.get("enabled") is False:
+            unavailable_parents.add(parent["id"])
         if status.get("transitioning"):
+            unavailable_parents.add(parent["id"])
             continue
         link_up = wg_optimization.interface_up(parent["id"])
         if link_up is None and not status:
             continue
+        attempt_started = time.time()
         try:
-            optimize_wireguard(parent, bool(status.get("active")) if link_up is None else link_up)
+            if status and (link_up is False or (link_up is None and not status.get("active"))):
+                unavailable_parents.add(parent["id"])
+                key = (str(ROOT), parent["id"])
+                now = time.monotonic()
+                if (status.get("enabled") and not parent.get("node_suspended") and not parent.get("activation_pending")
+                        and now - _node_recovery_attempts.get(key, float('-inf')) >= 30):
+                    # Re-read intent immediately before recovery: a user may
+                    # have stopped or deleted the node since inventory was read.
+                    fresh = read_node(parent["id"])
+                    if not fresh.get("node_suspended") and not fresh.get("activation_pending"):
+                        _node_recovery_attempts[key] = now
+                        reason = "WireGuard interface is missing or down." if link_up is False else "Node service stopped unexpectedly."
+                        service(fresh, "restart")
+                        if not last_node_error(parent) or status.get("result", "success") in {"", "success"}:
+                            record_node_error(parent, reason + (" systemd: " + status["result"] if status.get("result") else ""))
+                        unavailable_parents.discard(parent["id"])
+                        link_up = True
         except (AgentError, OSError, ValueError) as error:
+            if last_node_error(parent).get("last_error_at", 0) < attempt_started:
+                record_node_error(parent, str(error))
+            print(f"WireGuard node recovery failed for {parent['id']}: {error}", file=sys.stderr, flush=True)
+            continue
+        try:
+            active = bool(status.get("active")) if link_up is None else link_up
+            optimize_wireguard(parent, active and not parent.get("node_suspended", False))
+        except (AgentError, OSError, ValueError) as error:
+            record_node_error(parent, str(error))
             print(f"WireGuard optimization reconciliation failed for {parent['id']}: {error}", file=sys.stderr, flush=True)
     peers = [node for node in current_nodes if node["protocol"] == "wireguard" and node.get("kind") == "peer"
+             and node.get("parent_id") not in unavailable_parents
              and not node.get("peer_suspended") and not node.get("activation_pending")
              and node["address"] in hosts]
     statuses = service_manager.exit_statuses(command, [peer["id"] for peer in peers])
@@ -3134,6 +3215,8 @@ def main():
                 install_optimization_script()
             return (up if action == "up" else down)(node) or 0
     except (AgentError, OSError, ValueError, RuntimeError, EOFError, KeyboardInterrupt) as exc:
+        if args.command in {"up", "down"} and args.id and state.NODE_ID.fullmatch(args.id):
+            record_node_error({"id": args.id}, str(exc))
         error = str(exc) if isinstance(exc, (AgentError, ValueError, RuntimeError)) else "ExitFlow operation could not complete."
         if args.command in {"peer-diagnostics", "peer-egress-repair"} and args.json:
             print(json.dumps({"error": error, "status": "UNVERIFIED"}))

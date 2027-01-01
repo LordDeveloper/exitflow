@@ -39,7 +39,7 @@ def exit_statuses(command, ids):
     if not ids:
         return {}
     units = {f"exitflow-exit@{node_id}.service": node_id for node_id in ids}
-    result = command("systemctl", "show", "--no-pager", "--property=Id,ActiveState,UnitFileState",
+    result = command("systemctl", "show", "--no-pager", "--property=Id,ActiveState,UnitFileState,Result,ExecMainStatus",
                      "--", *units, check=False)
     statuses = {}
     for block in (result.stdout or "").strip().split("\n\n"):
@@ -52,5 +52,7 @@ def exit_statuses(command, ids):
                 "enabled": fields.get("UnitFileState") in {
                     "enabled", "enabled-runtime", "static", "indirect", "generated", "transient", "alias"
                 },
+                "result": fields.get("Result", ""),
+                "exit_status": fields.get("ExecMainStatus", ""),
             }
     return statuses

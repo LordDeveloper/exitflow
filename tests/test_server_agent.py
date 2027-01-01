@@ -651,7 +651,7 @@ class AgentTests(unittest.TestCase):
                 patch.object(agent, "command", return_value=subprocess.CompletedProcess([], 0, output)) as command:
             exits = agent.list_interfaces()["exits"]
         self.assertEqual([(item["active"], item["enabled"]) for item in exits], [(True, True), (False, False)])
-        command.assert_called_once_with("systemctl", "show", "--no-pager", "--property=Id,ActiveState,UnitFileState",
+        command.assert_called_once_with("systemctl", "show", "--no-pager", "--property=Id,ActiveState,UnitFileState,Result,ExecMainStatus",
                                        "--", "exitflow-exit@ef00000001.service", "exitflow-exit@ef00000002.service",
                                        check=False)
 

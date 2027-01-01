@@ -850,3 +850,8 @@
     .node-removal-stages li[data-state="running"] svg { animation: node-removal-spin 1.8s linear infinite; }
     @keyframes node-removal-spin { to { transform: rotate(360deg); } }
 }
+
+.node-last-error { display: grid; gap: 6px; padding: 10px 12px; border-inline-start: 2px solid var(--red); border-radius: 8px; background: var(--card-inner); font-size: 12px; }
+.node-last-error > strong { display: flex; align-items: center; gap: 6px; color: var(--red); font-size: 12px; }
+.node-last-error > p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.node-last-error > time { color: var(--muted); font-size: 11px; }

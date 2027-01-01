@@ -67,6 +67,7 @@ class OptimizationSettingsTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "linux", "Linux agent lifecycle")
 class OptimizationLifecycleTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(wg_optimization, 'interface_up', return_value=None))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(agent, "ROOT", self.root))
         self.node = {"id": "ef12345678", "kind": "interface", "protocol": "wireguard", "label": "Node",
@@ -222,6 +223,7 @@ class OptimizationLifecycleTests(unittest.TestCase):
         self.assertEqual([call.args for call in apply.call_args_list], [(node, True), (node, False)])
         with patch.object(agent, "nodes", return_value=[node]), \
                 patch.object(agent.service_manager, "exit_statuses", return_value={node["id"]: {"active": True}}), \
+                patch.object(agent.wg_optimization, "interface_up", return_value=True), \
                 patch.object(agent, "optimize_wireguard") as apply, patch.object(agent, "service") as service:
             agent.reconcile_wireguard_egress([])
         apply.assert_called_once_with(node, True)

@@ -94,7 +94,7 @@ runtime.interfaceController = createInterfaceController({
           showRelayToast: runtime.showRelayToast, applyInterfaceDns: runtime.applyInterfaceDns, pingAllInterfaces: runtime.pingAllInterfaces, changeInterfaceModem: runtime.changeInterfaceModem, testUplinkInternetPing: runtime.testUplinkInternetPing,
           testPeerTraffic: runtime.testPeerTraffic, testUplinkPublicIp: runtime.testUplinkPublicIp, saveMullvadUpstream: runtime.saveMullvadUpstream, setPeerDisabledState: runtime.setPeerDisabledState,
            restartWireguardInterfaces: runtime.restartWireguardInterfaces, syncNodeWireguard: runtime.syncNodeWireguard,
-           bounceWireGuardInterface: runtime.bounceWireGuardInterface, removeUplink: runtime.removeUplink, refreshAll: (...args) => runtime.refreshAll(...args), loadWireguardSection: runtime.loadWireguardSection, setPollStatus: runtime.setPollStatus,
+           bounceWireGuardInterface: runtime.bounceWireGuardInterface, removeUplink: runtime.removeUplink, finishNodePeerRemoval: runtime.finishNodePeerRemoval, refreshAll: (...args) => runtime.refreshAll(...args), loadWireguardSection: runtime.loadWireguardSection, setPollStatus: runtime.setPollStatus,
            openTunnelCreate: (...args) => runtime.sstpService.openTunnelCreate(...args),
            requestAgentPeer: (...args) => runtime.serverRegistry.bridge.request(...args),
            attachAgentPeer: (...args) => runtime.sstpService.attachAgentPeer(...args) }

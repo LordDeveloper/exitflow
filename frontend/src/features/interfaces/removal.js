@@ -8,7 +8,8 @@ runtime.confirmPanel = function confirmPanel(message, options = {}) {
     return window.exitflowFeedback?.confirm(message, options) || Promise.resolve(false);
 };
 
-runtime.removeUplink = async function removeUplink(target, session = runtime.interfaceToolSession(target), { confirm = true, refresh = true } = {}) {
+runtime.finishNodePeerRemoval = session => syncEndpointRoutes(runtime, session, [], null, true);
+runtime.removeUplink = async function removeUplink(target, session = runtime.interfaceToolSession(target), { confirm = true, refresh = true, serverRemoved = false, deferEndpointSync = false } = {}) {
     const { apiList, deleteById } = runtime.interfaceRequests(session);
     const assignmentsPath = '/ip/firewall/address-list';
     const readAssignments = () => apiList(assignmentsPath + '?.proplist=.id,list,address,disabled');
@@ -49,7 +50,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
         }
         const ownedPeers = peers.filter(row => row.interface === iface.name
             && (runtime.isNewWireguardInterface(iface) || String(row.comment || '').startsWith('ExitFlow peer ')));
-        const serverExits = await runtime.serverExitsForRemoval({
+        const serverExits = serverRemoved ? [] : await runtime.serverExitsForRemoval({
             protocol: 'wireguard', name: iface.name, serverExit, peers: ownedPeers
         });
         const current = await readAssignments();
@@ -114,7 +115,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
             apiList('/routing/rule?.proplist=.id,action,comment,table,routing-mark'),
             apiList('/ip/firewall/filter?.proplist=.id,chain,action,comment,src-address-list')
         ]);
-        await runtime.removeServerExits(serverExits);
+        if (serverExits.length) await runtime.removeServerExits(serverExits);
         runtime.assertInterfaceSession(session);
         await runtime.deleteIfaceModemRule(iface.name, mangles, session);
         await runtime.writeIfaceModemEntry('iface', iface.name, '', session);
@@ -149,7 +150,7 @@ runtime.removeUplink = async function removeUplink(target, session = runtime.int
             await deleteById('/ip/firewall/filter', row['.id']);
         }
         await deleteById(runtime.wireguardPath, iface['.id']);
-        await syncEndpointRoutes(runtime, session, [], null, true);
+        if (!deferEndpointSync) await syncEndpointRoutes(runtime, session, [], null, true);
         if (refresh) void runtime.refreshAll().catch(error => runtime.setPollStatus(error.message));
         return true;
     } finally {

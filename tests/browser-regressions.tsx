@@ -637,6 +637,7 @@ async function agentNodeLifecycle() {
   const confirmations: string[] = [];
   let confirmBatch = true;
   let failBulk = false;
+  let bulkWait: Promise<void> | null = null;
   window.exitflowFeedback = { ...originalFeedback, toast: () => {}, confirm: async (message) => {
     confirmations.push(message);
     return confirmBatch;
@@ -652,8 +653,10 @@ async function agentNodeLifecycle() {
       request = fields;
       if (fields.action === 'remove') removed.push(id + ':' + fields.id);
       if (fields.action === 'bulk-remove') {
+        if (bulkWait) await bulkWait;
         if (failBulk) throw new Error('Bulk deletion failed');
         for (const peer of fields.ids as string[]) removed.push(id + ':' + peer);
+        return { removed_ids: fields.ids };
       }
     } };
   const routerSnapshot: InterfacesSnapshot = { session: 1, connected: true, busy: false, pingAllBusy: false, status: '', cards: [], modems: [] };
@@ -928,12 +931,24 @@ async function agentNodeLifecycle() {
     await act(async () => window.dispatchEvent(new Event('exitflow:servers-update')));
     await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="remove"]')!.click());
     check(!removed.includes('server-a:' + parent.id) && forgotten.includes('server-a:' + parent.id), 'Removing an empty node only forgets its dashboard membership');
+    const finishedRemoval = container.querySelector<HTMLDialogElement>('.node-removal-dialog')!;
+    check(finishedRemoval.matches(':modal') && finishedRemoval.querySelector('progress')?.value === 100,
+      'Completed node deletion stays visible at 100 percent');
+    await act(async () => [...finishedRemoval.querySelectorAll('button')].find(button => button.textContent === 'بستن')!.click());
     parent.has_other_dashboard_peers = true;
     failBulk = true;
     await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="remove"]')!.click());
     check(savedNodes.has('server-b:' + parent.id) && container.querySelector('.node-card'), 'Failed peer cleanup preserves node membership for retry');
+    const failedRemoval = container.querySelector<HTMLDialogElement>('.node-removal-dialog')!;
+    check(failedRemoval.querySelector('[role="alert"]')?.textContent?.includes('Bulk deletion failed'), 'Removal failures show actionable detail');
     failBulk = false;
-    await act(async () => container.querySelector<HTMLButtonElement>('.node-actions [data-icon="remove"]')!.click());
+    let releaseBatch: () => void = () => {};
+    bulkWait = new Promise(resolve => { releaseBatch = resolve; });
+    await act(async () => [...failedRemoval.querySelectorAll('button')].find(button => button.textContent === 'تلاش مجدد')!.click());
+    check(failedRemoval.querySelector('[data-state="running"]') && failedRemoval.querySelector<HTMLButtonElement>('footer button')?.disabled,
+      'Retry displays real pending progress and prevents closing during deletion');
+    await act(async () => { releaseBatch(); });
+    bulkWait = null;
     check(removed.includes('server-b:' + peer.id) && !removed.includes('server-b:' + parent.id) && forgotten.includes('server-b:' + parent.id),
       'Node removal deletes dashboard peers in bulk and preserves the server parent');
     check(!container.querySelector('.node-card'), 'Successfully removed nodes leave the inventory cards');

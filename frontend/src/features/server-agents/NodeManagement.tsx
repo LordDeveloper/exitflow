@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { matchesAgentPeer } from './peer-link.js';
 import { DialogPicker } from './DialogPicker';
 import { ExistingNodesDialog } from './ExistingNodesDialog';
+import { NodeRemovalDialog, type NodeRemovalProgress } from './NodeRemovalDialog';
 import { previousDashboardNodes } from './node-membership.js';
 import { Icon } from '../../shared/Icon';
 import { downloadInterfaceConfig } from '../interfaces/download';
@@ -81,6 +82,9 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
   const [routerRead, setRouterRead] = useState<'pending' | 'ready' | 'unavailable'>('pending');
   const [managedNode, setManaging] = useState<NodeRecord | null>(null);
   const [choosingNodes, setChoosingNodes] = useState(false);
+  const removalRunning = useRef(false);
+  const [removalTarget, setRemovalTarget] = useState<NodeRecord | null>(null);
+  const [removalProgress, setRemovalProgress] = useState<NodeRemovalProgress | null>(null);
   const refreshRequest = useRef(0);
   const mounted = useRef(true);
   const [snapshot, setSnapshot] = useState<InterfacesSnapshot>(() => window.exitflowInterfaces?.snapshot() ?? emptySnapshot);
@@ -396,9 +400,15 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
     } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
   }
 
-  async function remove(node: NodeRecord) {
-    if (node.unavailable) return;
-    if (!await confirmRemoval(`نود «${label(node)}» از این داشبورد حذف شود؟ Peerهای همین داشبورد در سرور و روتر پاک می‌شوند؛ نود سرور و Peerهای داشبوردهای دیگر حفظ می‌شوند.`)) return;
+  async function remove(node: NodeRecord, retry = false) {
+    if (node.unavailable || removalRunning.current || busy) return;
+    if (!retry && !await confirmRemoval(`نود «${label(node)}» از این داشبورد حذف شود؟ Peerهای همین داشبورد در سرور و روتر پاک می‌شوند؛ نود سرور و Peerهای داشبوردهای دیگر حفظ می‌شوند.`)) return;
+    if (removalRunning.current) return;
+    removalRunning.current = true;
+    setRemovalTarget(node);
+    setRemovalProgress({ name: label(node), stage: 'prepare', state: 'running', serverDone: 0, serverTotal: 0,
+      routerDone: 0, routerTotal: 0, detail: 'در حال بررسی اتصال روتر و Peerهای وابسته…', startedAt: Date.now() });
+    const progress = (changes: Partial<NodeRemovalProgress>) => setRemovalProgress(current => current && ({ ...current, ...changes }));
     setBusy(true);
     try {
       if (!snapshot.connected) throw new Error('برای پاک‌سازی خروجی‌های Peer، ابتدا به RouterOS وصل شوید.');
@@ -420,21 +430,39 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
           else throw new Error('اینترفیس Peer قدیمی روی این روتر پیدا نشد.');
         }
         const owned = node.peers.filter(peer => peer.dashboard_owned);
-        for (let offset = 0; offset < owned.length; offset += 256) {
-          await bridge.request(node.server.id, { action: 'bulk-remove', ids: owned.slice(offset, offset + 256).map(peer => peer.id) });
+        for (const card of linkedCards) linked.set(card.name, card.serverPeerId || card.serverExitId || '');
+        progress({ stage: 'server', serverTotal: owned.length, routerTotal: linked.size,
+          detail: owned.length ? `در حال حذف گروهی ${owned.length} Peer از سرور…` : 'Peer جدیدی برای حذف از سرور وجود ندارد.' });
+        const removedIds = new Set<string>();
+        for (let offset = 0; offset < owned.length; offset += 32) {
+          const chunk = owned.slice(offset, offset + 32).map(peer => peer.id);
+          const result = await bridge.request(node.server.id, { action: 'bulk-remove', ids: chunk }) as { removed_ids?: string[] } | undefined;
+          const acknowledged = result?.removed_ids;
+          if (!Array.isArray(acknowledged) || chunk.some(id => !acknowledged.includes(id))) {
+            throw new Error('سرور حذف تمام Peerهای این گروه را تأیید نکرد. برای بررسی وضعیت دوباره تلاش کنید.');
+          }
+          for (const id of chunk) removedIds.add(id);
+          progress({ serverDone: removedIds.size });
         }
-        for (const card of linkedCards) {
-          if (current.cards.some(row => row.name === card.name)) linked.set(card.name, card.serverPeerId || card.serverExitId || '');
-        }
-        if (linked.size) {
-          await interfaces.removeNodePeerExits(current.session, [...linked.keys()], name => applyRemoval(node, linked.get(name)!));
+        progress({ stage: 'router', detail: 'در حال انتقال کلاینت‌ها و پاک‌سازی خروجی‌های روتر…' });
+        if (linked.size || retry) {
+          let completed = 0;
+          await interfaces.removeNodePeerExits(current.session, [...linked.keys()], name => {
+            applyRemoval(node, linked.get(name)!);
+            progress({ routerDone: ++completed, detail: `خروجی ${name} حذف شد · ${completed} از ${linked.size}` });
+          }, { serverRemoved: [...linked].filter(([, id]) => removedIds.has(id)).map(([name]) => name) });
         }
         for (const peer of unlinked) applyRemoval(node, peer.id);
       }
+      progress({ stage: 'finish', detail: 'در حال به‌روزرسانی فهرست نودها…' });
+      const final = interfaces.snapshot();
+      if (!final.connected || final.session !== snapshot.session) throw new Error('اتصال به روتر تغییر کرد.');
       bridge.forgetNode(node.server.id, node.id);
       applyRemoval(node);
-    } catch (error) { reportError('عملیات نود یا Peer انجام نشد', error); }
-    finally { setBusy(false); }
+      progress({ state: 'done', detail: 'نود از فهرست این داشبورد حذف شد.' });
+    } catch (error) {
+      progress({ state: 'failed', error: error instanceof Error ? error.message : String(error), detail: 'حذف کامل نشد؛ نود برای تلاش مجدد در فهرست باقی مانده است.' });
+    } finally { removalRunning.current = false; setBusy(false); }
   }
 
   const feedback = <>
@@ -530,6 +558,9 @@ export function NodeManagement({ view = 'nodes' }: { view?: 'nodes' | 'interface
         {feedback}
       </section>}
     </div>
+    {removalProgress && <NodeRemovalDialog progress={removalProgress}
+      close={() => { setRemovalProgress(null); setRemovalTarget(null); }}
+      retry={() => { if (removalTarget) void remove(removalTarget, true); }} />}
     {choosingNodes && <ExistingNodesDialog nodes={availableNodes.map(node => dashboardNode(node, snapshot.cards))}
       disabled={busy || snapshot.busy || !snapshot.connected} close={() => setChoosingNodes(false)}
       add={selected => {

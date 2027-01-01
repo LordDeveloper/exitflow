@@ -522,7 +522,7 @@ def parent_peer_address(parent, requested, current):
     return address
 
 
-def configure_wireguard_parent(node):
+def configure_wireguard_parent(node, excluded_peers=()):
     directory = node_dir(node)
     private = node.get("private_key")
     if not private:
@@ -536,7 +536,7 @@ def configure_wireguard_parent(node):
     lines = ["[Interface]", *optimization_hooks(node), f"Address = {node['local']}/{ipaddress.IPv4Network(node['pool']).prefixlen}",
              f"ListenPort = {node['port']}", f"MTU = {node.get('mtu', 1420)}", f"PrivateKey = {private}", "Table = off", ""]
     for peer in child_nodes(node["id"]):
-        if peer.get("peer_suspended"):
+        if peer.get("peer_suspended") or peer["id"] in excluded_peers:
             continue
         lines.extend(["[Peer]", f"PublicKey = {peer['client_public_key']}",
                       f"PresharedKey = {peer['preshared_key']}", f"AllowedIPs = {peer['remote']}/32",
@@ -1324,8 +1324,9 @@ def down(node):
         (directory / "cleanup-complete").touch(mode=0o600)
 
 
-def remove_exit(node):
-    service(node, "disable", "--now")
+def remove_exit(node, *, service_stopped=False):
+    if not service_stopped:
+        service(node, "disable", "--now")
     directory = node_dir(node)
     # The unit's ExecStopPost does the same cleanup. Retry it here for
     # already-stopped legacy units or when cleanup did not complete.
@@ -1718,11 +1719,29 @@ def operate(payload, *, local_admin=False):
                 node = read_node(node_id)
             except ExitNotFound:
                 continue
-            existing.append(node_id)
+            existing.append(node)
             if node.get("kind") != "peer" or node.get("dashboard_owner") != owner:
                 raise ExitConflict("Batch contains a peer outside this dashboard.")
-        for node_id in existing:
-            operate({"action": "remove", "id": node_id, "dashboard_owner": owner})
+        parents = {}
+        for node in existing:
+            if node.get("protocol") == "wireguard":
+                parent = parent_for(node)
+                parents[parent["id"]] = parent
+        # Write each parent once, before deleting metadata, so interruption
+        # cannot leave removed peers in the configuration used on reboot.
+        for parent in parents.values():
+            configure_wireguard_parent(parent, excluded_peers=set(ids))
+            save_node(parent)
+        if existing:
+            execution.report(f"Stopping {len(existing)} peer services")
+            # Bound concurrent ExecStopPost workers on small servers.
+            for offset in range(0, len(existing), 8):
+                command("systemctl", "disable", "--now", *(UNIT + node["id"] + ".service" for node in existing[offset:offset + 8]))
+        for index, node in enumerate(existing):
+            execution.report(f"Removing peer {index + 1}/{len(existing)}")
+            if node.get("protocol") == "wireguard":
+                sync_wireguard_peer(parents[node["parent_id"]], node, remove=True)
+            remove_exit(node, service_stopped=True)
         return {"removed_ids": list(dict.fromkeys(ids))}
     if action == "create":
         if payload.get("server_interface"):

@@ -868,13 +868,15 @@ test('node removal refreshes the router once and reports each deleted peer', asy
   const removed = [];
   let panelReads = 0;
   let monitoringRefreshes = 0;
+  let endpointSyncs = 0;
   Object.assign(f.runtime, {
     removeUplink: async (target, session, options) => {
       assert.equal(session, f.session);
-      assert.deepEqual(options, { confirm: false, refresh: false });
+      assert.deepEqual(options, { confirm: false, refresh: false, deferEndpointSync: true, ...(target.name === iface.name ? { serverRemoved: true } : {}) });
       removed.push(target.name);
       return true;
     },
+    finishNodePeerRemoval: async () => { endpointSyncs++; },
     loadInterfacePanel: async () => { panelReads++; },
     refreshAll: async () => { monitoringRefreshes++; },
   });
@@ -882,10 +884,11 @@ test('node removal refreshes the router once and reports each deleted peer', asy
     state: { monitoring: true, clientConnectionGeneration: 1, interfaceRows: [iface, second] }, hooks: f.runtime,
   });
   const completed = [];
-  await bridge.removeNodePeerExits(1, [iface.name, second.name], name => completed.push(name));
+  await bridge.removeNodePeerExits(1, [iface.name, second.name], name => completed.push(name), { serverRemoved: [iface.name] });
   assert.deepEqual(removed, [iface.name, second.name]);
   assert.deepEqual(completed, removed);
   assert.equal(panelReads, 1);
+  assert.equal(endpointSyncs, 1);
   assert.equal(monitoringRefreshes, 1);
 });
 

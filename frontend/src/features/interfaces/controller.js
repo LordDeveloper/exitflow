@@ -237,22 +237,29 @@ export function createInterfaceController(ctx) {
         progress(peers.length, peers.length);
       });
     },
-    async removeNodePeerExits(generation, names, onRemoved) {
+    async removeNodePeerExits(generation, names, onRemoved, options = {}) {
       const session = capture(generation);
       await operation(session, async () => {
         try {
           for (const name of names) {
             check(session);
-            if (!await hooks.removeUplink(target(name), session, { confirm: false, refresh: false })) {
+            if (!await hooks.removeUplink(target(name), session, { confirm: false, refresh: false,
+              ...(options.serverRemoved?.includes(name) ? { serverRemoved: true } : {}),
+              ...(hooks.finishNodePeerRemoval ? { deferEndpointSync: true } : {}) })) {
               throw new Error('حذف خروجی Peer کامل نشد.');
             }
             onRemoved(name);
           }
         } finally {
           check(session);
-          await hooks.loadInterfacePanel({}, session);
-          check(session);
-          void hooks.refreshAll().catch(error => hooks.setPollStatus(error.message));
+          try {
+            if (hooks.finishNodePeerRemoval) await hooks.finishNodePeerRemoval(session);
+          } finally {
+            check(session);
+            await hooks.loadInterfacePanel({}, session);
+            check(session);
+            void hooks.refreshAll().catch(error => hooks.setPollStatus(error.message));
+          }
         }
       });
     },

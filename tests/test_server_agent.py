@@ -854,6 +854,28 @@ class AgentTests(unittest.TestCase):
         agent.operate({"action": "remove", "id": first["id"], "dashboard_owner": "a" * 32})
         self.assertTrue((self.root / agent.host_addresses.MANIFEST).is_file(), "Peer removal keeps host address persistence")
 
+    def test_bulk_removal_groups_services_and_preserves_parent_and_foreign_peer_config(self):
+        command = self.provisioning_host()
+        parent = self.create_server_interface()
+        request = {"action": "create", "protocol": "wireguard", "parent_id": parent["id"], "label": "Batch peer"}
+        keys = [base64.b64encode(bytes([value]) * 32).decode() for value in (1, 2, 3)]
+        own = [agent.operate({**request, **address, "dashboard_owner": "a" * 32,
+                              "client_public_key": public_key})
+               for address, public_key in zip(self.addresses, keys[:2])]
+        other = agent.operate({**request, **self.addresses[0], "dashboard_owner": "b" * 32,
+                               "client_public_key": keys[2]})
+        command.reset_mock()
+        result = agent.operate({"action": "bulk-remove", "ids": [peer["id"] for peer in own], "dashboard_owner": "a" * 32})
+        self.assertEqual(result["removed_ids"], [peer["id"] for peer in own])
+        self.assertEqual([peer["id"] for peer in agent.child_nodes(parent["id"])], [other["id"]])
+        config = (agent.node_dir(parent) / (parent["id"] + ".conf")).read_text()
+        self.assertIn(keys[2], config)
+        for public_key in keys[:2]:
+            self.assertNotIn(public_key, config)
+        self.assertTrue(agent.read_node(parent["id"]))
+        service_calls = [call.args for call in command.call_args_list if call.args[:3] == ("systemctl", "disable", "--now")]
+        self.assertEqual(service_calls, [("systemctl", "disable", "--now", *(agent.UNIT + peer["id"] + ".service" for peer in own))])
+
     def test_server_peer_retry_keeps_one_stable_public_ip_allocation(self):
         command = self.provisioning_host()
         parent = self.create_server_interface()
